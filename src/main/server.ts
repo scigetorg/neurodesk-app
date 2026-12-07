@@ -392,14 +392,17 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   // Fix ownership of /home/jovyan on the persistent volume before launching.
   // The volume may have .cache or other dirs owned by root from a previous run
-  // (e.g. when --user=root processes create files before the entrypoint chowns).
+  // (e.g. when --user=root processes create files before the entrypoint chowns),
+  // or by uid 1000 when created from a non-root image such as scidesktop.
+  // Run explicitly as --user=root so chown succeeds even on non-root images.
   // This prevents "Permission denied" errors like: mkdir: cannot create directory '/home/jovyan/.cache/run-one'
+  // or Permission denied: '/home/jovyan/.local'.
   // This runs in a separate container (no FUSE/CVMFS active), so chown -R is safe.
   const fixPermissionsCmd = isTinyRange
     ? ''
     : isWin
-    ? `${engineType} run --rm --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R 1000:100 /home/jovyan >NUL 2>NUL`
-    : `${engineType} run --rm --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R "$(id -u):100" /home/jovyan 2>/dev/null || true`;
+    ? `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R 1000:100 /home/jovyan >NUL 2>NUL`
+    : `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R "$(id -u):100" /home/jovyan 2>/dev/null || true`;
 
   const removeCmd = isWin
     ? `${engineType} container exists ${containerName} >NUL 2>&1 && ${engineType} rm -f ${containerName} >NUL 2>&1`
