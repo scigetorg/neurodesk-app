@@ -889,7 +889,8 @@ describe('generateLaunchScript', () => {
       const script = generateLaunchScript(baseParams({ platform: 'win32' }));
       expect(script).toContain('--user=root --entrypoint chown');
       expect(script).toContain('-R 1000:100 /home/jovyan >NUL 2>NUL');
-      const [existsBranch, pullBranch] = script.split(') else (');
+      const afterImageCheck = script.split('if "%IMAGE_EXISTS%"=="exists" (')[1];
+      const [existsBranch, pullBranch] = afterImageCheck.split(') else (');
       expect(existsBranch.indexOf('rm -f')).toBeLessThan(
         existsBranch.indexOf('--entrypoint chown')
       );
