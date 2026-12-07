@@ -468,18 +468,19 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
-        ${fixPermissionsCmd}
         if "%IMAGE_EXISTS%"=="exists" (
             echo "Image exists. Starting container..."
             FOR /F "usebackq delims=" %%i IN (\`${engineType} container inspect -f "{{.State.Status}}" ${containerName}\`) DO SET CONTAINER_STATUS=%%i
               ${stopCmd}
               ${volumeCreate}
+              ${fixPermissionsCmd}
               ${launchCmd}
         ) else (
             echo "Image does not exist. Start downloading..."
             ${stopCmd}
             ${volumeCreate}
             ${engineType} pull ${imageName}
+            ${fixPermissionsCmd}
             ${launchCmd}
         )
         ${engineType} logs -f ${containerName}
