@@ -885,10 +885,23 @@ describe('generateLaunchScript', () => {
       );
     });
 
-    it('uses --user=root, literal 1000:100 and NUL redirection on Windows', () => {
+    it('uses --user=root, literal 1000:100 and NUL redirection on Windows after stop and pull', () => {
       const script = generateLaunchScript(baseParams({ platform: 'win32' }));
       expect(script).toContain('--user=root --entrypoint chown');
       expect(script).toContain('-R 1000:100 /home/jovyan >NUL 2>NUL');
+      const [existsBranch, pullBranch] = script.split(') else (');
+      expect(existsBranch.indexOf('rm -f')).toBeLessThan(
+        existsBranch.indexOf('--entrypoint chown')
+      );
+      expect(existsBranch.indexOf('--entrypoint chown')).toBeLessThan(
+        existsBranch.indexOf('docker run -d')
+      );
+      expect(pullBranch.indexOf('docker pull')).toBeLessThan(
+        pullBranch.indexOf('--entrypoint chown')
+      );
+      expect(pullBranch.indexOf('--entrypoint chown')).toBeLessThan(
+        pullBranch.indexOf('docker run -d')
+      );
     });
 
     it('runs before the container launch, not after', () => {
