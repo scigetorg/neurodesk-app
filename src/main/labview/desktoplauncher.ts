@@ -32,11 +32,11 @@ export function installDesktopLauncher(
   };
   const update = () => {
     document.querySelectorAll('.jp-Launcher-content').forEach(content => {
-      if (content.querySelector('[data-neurodesk-native-desktop]')) {
+      if (content.querySelector('[data-sciget-native-desktop]')) {
         return;
       }
       const section = document.createElement('section');
-      section.dataset.neurodeskNativeDesktop = 'true';
+      section.dataset.scigetNativeDesktop = 'true';
       section.className = 'jp-Launcher-section';
       const header = document.createElement('div');
       header.className = 'jp-Launcher-sectionHeader';
@@ -78,7 +78,7 @@ export function installDesktopLauncher(
     starting = value;
     document
       .querySelectorAll<HTMLButtonElement>(
-        '[data-neurodesk-native-desktop] button'
+        '[data-sciget-native-desktop] button'
       )
       .forEach(updateButton);
   };

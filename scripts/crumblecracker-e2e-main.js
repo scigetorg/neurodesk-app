@@ -136,11 +136,11 @@ app.whenReady().then(async () => {
     });
     await until('native launcher card', () =>
       lab.executeJavaScript(
-        "!!document.querySelector('[data-neurodesk-native-desktop] button')"
+        "!!document.querySelector('[data-sciget-native-desktop] button')"
       )
     );
     await lab.executeJavaScript(
-      "document.querySelector('[data-neurodesk-native-desktop]').scrollIntoView({block: 'center'})"
+      "document.querySelector('[data-sciget-native-desktop]').scrollIntoView({block: 'center'})"
     );
     await sleep(3000);
     stage('jupyter-launcher-visible');
@@ -160,7 +160,7 @@ app.whenReady().then(async () => {
       );
     const openLauncher = () =>
       lab.executeJavaScript(
-        "document.querySelector('[data-neurodesk-native-desktop] button').click()"
+        "document.querySelector('[data-sciget-native-desktop] button').click()"
       );
     await (gpu ? openTopBar() : openLauncher());
     await until('native frame presentation', async () => {
