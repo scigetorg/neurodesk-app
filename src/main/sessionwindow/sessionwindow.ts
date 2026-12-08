@@ -484,6 +484,9 @@ export class SessionWindow implements IDisposable {
         ) {
           return;
         }
+        // The titlebar is loaded as a data: URI by TitleBarView. If the
+        // loading scheme ever changes (e.g. to file:// or app://), this
+        // guard will silently reject Desktop-open requests from the titlebar.
         const fromTitlebar =
           event.sender === this._titleBarView?.view.webContents &&
           event.sender.getURL().startsWith('data:text/html');
