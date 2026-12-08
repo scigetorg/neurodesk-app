@@ -255,6 +255,7 @@ export class ProgressView {
       const childProcessLog = document.getElementById('child-process-log');
       const legacy = document.getElementById('legacy-progress');
       const startup = document.getElementById('startup-progress');
+      const brandLabel = document.querySelector('.startup-brand span');
       const heading = document.getElementById('startup-heading');
       const description = document.getElementById('startup-detail');
       const amount = document.getElementById('startup-amount');
@@ -318,6 +319,7 @@ export class ProgressView {
         legacy.hidden = true;
         legacy.style.display = 'none';
         progressSvg.pauseAnimations();
+        if (status.brand && brandLabel) brandLabel.textContent = status.brand;
         if (heading.textContent !== status.title) heading.textContent = status.title;
         if (description.textContent !== status.detail) description.textContent = status.detail;
         const steps = Array.from(sessionSteps.children);

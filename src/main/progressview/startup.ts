@@ -11,6 +11,8 @@ export interface IStartupProgress {
   step: 'image' | 'vm' | 'jupyter';
   title: string;
   detail: string;
+  /** Mini app display name shown in the progress brand label. */
+  brand?: string;
   transfer?: {
     fraction?: number;
     amount: string;
@@ -21,20 +23,22 @@ export interface IStartupProgress {
 
 export function imageProgress(
   phase: string,
-  progress?: ITransferProgress
+  progress?: ITransferProgress,
+  appTitle = 'Neurodesktop'
 ): IStartupProgress {
   const download = phase === 'downloading';
   const preparing = phase === 'preparing';
   const result: IStartupProgress = {
     step: 'image',
+    brand: appTitle,
     title: download
-      ? 'Downloading Neurodesktop'
+      ? `Downloading ${appTitle}`
       : preparing
-      ? 'Preparing Neurodesktop'
+      ? `Preparing ${appTitle}`
       : 'Checking the desktop image',
     detail: download
       ? 'Downloading the files required for this session.'
-      : 'Preparing the Neurodesktop image and Linux kernel.'
+      : `Preparing the ${appTitle} image and Linux kernel.`
   };
   if (!progress) {
     return result;
@@ -42,7 +46,7 @@ export function imageProgress(
   const { completed_bytes: received, total_bytes: total } = progress;
   const knownTotal = progress.planning_complete && total > 0;
   const artifacts = [
-    { prefix: 'image:', name: 'Neurodesktop image' },
+    { prefix: 'image:', name: `${appTitle} image` },
     { prefix: 'kernel:', name: 'Linux kernel' }
   ].flatMap(({ prefix, name }) => {
     const states = progress.artifacts
@@ -90,46 +94,58 @@ export function imageProgress(
   return result;
 }
 
-export function vmProgress(phase: string): IStartupProgress {
+export function vmProgress(
+  phase: string,
+  appTitle = 'Neurodesktop'
+): IStartupProgress {
+  const brand = appTitle;
   switch (phase) {
     case 'preparing_storage':
       return {
         step: 'vm',
+        brand,
         title: 'Preparing the virtual machine',
         detail: 'Preparing storage and shared folders.'
       };
     case 'connecting_cvmfs':
       return {
         step: 'vm',
+        brand,
         title: 'Connecting to CVMFS',
-        detail: 'Finding a mirror for the Neurodesk tools.'
+        detail: `Finding a mirror for the ${appTitle} tools.`
       };
     case 'configuring_graphics':
       return {
         step: 'vm',
+        brand,
         title: 'Configuring graphics',
         detail: 'Preparing hardware acceleration in the virtual machine.'
       };
     case 'starting_jupyter':
       return {
         step: 'jupyter',
+        brand,
         title: 'Starting JupyterLab',
         detail: 'Starting the Jupyter server inside the virtual machine.'
       };
     default:
       return {
         step: 'vm',
+        brand,
         title: 'Starting the virtual machine',
         detail: 'Waiting for the Linux guest to boot.'
       };
   }
 }
 
-export const loadingJupyter: IStartupProgress = {
-  step: 'jupyter',
-  title: 'Opening JupyterLab',
-  detail: 'Waiting for the workspace to appear.'
-};
+export function loadingJupyter(appTitle = 'Neurodesktop'): IStartupProgress {
+  return {
+    step: 'jupyter',
+    brand: appTitle,
+    title: 'Opening JupyterLab',
+    detail: 'Waiting for the workspace to appear.'
+  };
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) {

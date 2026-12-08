@@ -794,19 +794,17 @@ export class JupyterServer {
     this._info.engine = EngineType.CrumbleCracker;
     // Automatic local sessions and file/folder launches omit a named config.
     this._info.containerConfigName ||= DEFAULT_CONTAINER_ID;
+    const entry = requireContainerEntry(this._info.containerConfigName);
+    const appTitle = entry.title;
+    this._info.appTitle = appTitle;
     const config = new ContainerConfigParser(
       path.join(__dirname, 'config/baseContainerConfig.yml'),
-      requireContainerEntry(this._info.containerConfigName),
+      entry,
       this._info.imageVersion
     );
     if (!config.isValid) {
       throw new Error(
         `Invalid container config: ${this._info.containerConfigName}`
-      );
-    }
-    if (config.getDefaultStorageMount() !== 'neurodesktop-storage') {
-      throw new Error(
-        'CrumbleCracker requires the neurodesktop-storage guest mount'
       );
     }
     const binary =
@@ -831,7 +829,9 @@ export class JupyterServer {
     fs.mkdirSync(cache, { recursive: true });
     this._crumble = new CrumbleCracker({ binary, cache });
     this._info.port = port || this._options.port || (await getFreePort());
-    this._progressView?.setStartupProgress(imageProgress('resolving'));
+    this._progressView?.setStartupProgress(
+      imageProgress('resolving', undefined, appTitle)
+    );
     const windowsDefaultImage =
       process.platform === 'win32' &&
       this._info.containerConfigName === DEFAULT_CONTAINER_ID &&
@@ -857,7 +857,8 @@ export class JupyterServer {
           : '',
         gpu: userSettings.getGPUAccelerationPreference(),
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
-        env: this._info.serverEnvVars
+        env: this._info.serverEnvVars,
+        appTitle
       },
       status => this._progressView?.setStartupProgress(status)
     );
@@ -1359,6 +1360,8 @@ export namespace JupyterServer {
     token: string;
     workingDirectory: string;
     containerConfigName?: string;
+    /** Display name from the catalog entry (e.g. "Microscopy"). */
+    appTitle?: string;
     imageVersion?: string;
     containerName?: string;
     serverArgs?: string;

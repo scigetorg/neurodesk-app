@@ -24,6 +24,8 @@ export interface ICrumbleStart {
   memory?: number;
   cpus?: number;
   env?: { [name: string]: string };
+  /** Display name for progress messages (e.g. "Microscopy"). */
+  appTitle?: string;
 }
 interface IReady {
   event: string;
@@ -254,6 +256,7 @@ export class CrumbleCracker {
           'This CrumbleCracker build does not support the selected configuration'
         );
       }
+      const title = options.appTitle;
       const image = await this.operation(
         '/v1/images/pull',
         {
@@ -264,10 +267,12 @@ export class CrumbleCracker {
         },
         {
           progress: operation =>
-            progress(imageProgress(operation.phase, operation.progress))
+            progress(
+              imageProgress(operation.phase, operation.progress, title)
+            )
         }
       );
-      progress(vmProgress('preparing_storage'));
+      progress(vmProgress('preparing_storage', title));
       const result = await this.operation(
         '/v1/vms',
         {
@@ -297,7 +302,7 @@ export class CrumbleCracker {
           env: options.env || {},
           boot_timeout_seconds: 600
         },
-        { progress: operation => progress(vmProgress(operation.phase)) }
+        { progress: operation => progress(vmProgress(operation.phase, title)) }
       );
       if (
         !result.jupyter ||

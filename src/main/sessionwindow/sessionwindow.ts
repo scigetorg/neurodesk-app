@@ -585,7 +585,10 @@ export class SessionWindow implements IDisposable {
         this._sessionConfigChanged.emit();
 
         if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
-          void this._finishCrumbleLabStartup();
+          void this._finishCrumbleLabStartup(
+            false,
+            this._server.server.info.appTitle
+          );
         } else if (type === 'notebook') {
           this.labView.labUIReady.then(() => {
             // this.labView.newNotebook();
@@ -1001,7 +1004,10 @@ export class SessionWindow implements IDisposable {
     this._sessionConfigChanged.emit();
 
     if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
-      void this._finishCrumbleLabStartup(sessionConfig.filesToOpen.length > 0);
+      void this._finishCrumbleLabStartup(
+        sessionConfig.filesToOpen.length > 0,
+        this._server.server.info.appTitle
+      );
     } else {
       const lab = this.labView;
       void lab.labUIReady.then(() => {
@@ -1012,7 +1018,10 @@ export class SessionWindow implements IDisposable {
     }
   }
 
-  private async _finishCrumbleLabStartup(openFiles = false) {
+  private async _finishCrumbleLabStartup(
+    openFiles = false,
+    appTitle?: string
+  ) {
     const lab = this._labView;
     if (!lab) return;
     const isCurrent = () =>
@@ -1021,15 +1030,16 @@ export class SessionWindow implements IDisposable {
       process.platform === 'win32'
         ? ' Your guest home is temporary. Save files in neurodesktop-storage to keep them.'
         : '';
+    const jupyter = loadingJupyter(appTitle);
     this._progressView.setStartupProgress({
-      ...loadingJupyter,
-      detail: loadingJupyter.detail + homeNotice
+      ...jupyter,
+      detail: jupyter.detail + homeNotice
     });
     let status = await lab.waitForWorkspace(25000);
     if (!isCurrent()) return;
     if (status !== 'ready') {
       this._progressView.setStartupProgress({
-        ...loadingJupyter,
+        ...jupyter,
         title: 'Retrying JupyterLab',
         detail: 'Reloading the workspace and its assets.' + homeNotice
       });
