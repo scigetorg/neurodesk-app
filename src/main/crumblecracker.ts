@@ -336,7 +336,7 @@ export class CrumbleCracker {
       await this.operation(
         `/v1/vms/${this.vm}/glass`,
         {
-          title: 'Neurodesk Desktop',
+          title: 'Sciget Desktop',
           width: 1440,
           height: 900,
           timeout_seconds: 180,
