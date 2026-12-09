@@ -62,6 +62,7 @@ export class CrumbleCracker {
   private stopPromise?: Promise<void>;
   private vm?: string;
   private glassPromise?: Promise<void>;
+  private glassOpened = false;
   private canFocusGlass = false;
 
   constructor(options: ICrumbleOptions) {
@@ -328,8 +329,14 @@ export class CrumbleCracker {
         throw new Error('Start Jupyter before opening the desktop');
       }
       if (!this.canFocusGlass) {
+        // If we already opened the glass successfully, skip the redundant
+        // VM state query whose result may not yet reflect the open state.
+        if (this.glassOpened) {
+          return;
+        }
         const state = await this.api(`/v1/vms/${this.vm}`);
         if (state.glass?.state === 'open') {
+          this.glassOpened = true;
           return;
         }
       }
@@ -344,6 +351,7 @@ export class CrumbleCracker {
         },
         { allowCancellation: true }
       );
+      this.glassOpened = true;
     })().finally(() => {
       this.glassPromise = undefined;
     });

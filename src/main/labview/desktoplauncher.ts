@@ -35,22 +35,10 @@ export function installDesktopLauncher(
       if (content.querySelector('[data-sciget-native-desktop]')) {
         return;
       }
-      const section = document.createElement('section');
-      section.dataset.scigetNativeDesktop = 'true';
-      section.className = 'jp-Launcher-section';
-      const header = document.createElement('div');
-      header.className = 'jp-Launcher-sectionHeader';
-      const headerIcon = desktopIcon(28);
-      headerIcon.style.marginInlineEnd = '12px';
-      const heading = document.createElement('h2');
-      heading.textContent = 'Native desktop';
-      heading.className = 'jp-Launcher-sectionTitle';
-      header.append(headerIcon, heading);
-      const cards = document.createElement('div');
-      cards.className = 'jp-Launcher-cardContainer';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'jp-LauncherCard';
+      button.dataset.scigetNativeDesktop = 'true';
       button.title = 'Start the Linux desktop and open its native window';
       const icon = document.createElement('div');
       icon.className = 'jp-LauncherCard-icon';
@@ -63,9 +51,42 @@ export function installDesktopLauncher(
       button.append(icon, label);
       updateButton(button);
       button.addEventListener('click', open);
-      cards.append(button);
-      section.append(header, cards);
-      content.append(section);
+      // Try to insert into the existing Neurodesk section from the container
+      let targetSection: Element | null = null;
+      for (const h2 of Array.from(
+        content.querySelectorAll('.jp-Launcher-sectionTitle')
+      )) {
+        if (/neurodesk/i.test(h2.textContent ?? '')) {
+          targetSection = h2.closest('.jp-Launcher-section');
+          break;
+        }
+      }
+      if (targetSection) {
+        let cards = targetSection.querySelector('.jp-Launcher-cardContainer');
+        if (!cards) {
+          cards = document.createElement('div');
+          cards.className = 'jp-Launcher-cardContainer';
+          targetSection.append(cards);
+        }
+        cards.prepend(button);
+      } else {
+        // No Neurodesk section yet — create one at the top
+        const section = document.createElement('section');
+        section.className = 'jp-Launcher-section';
+        const header = document.createElement('div');
+        header.className = 'jp-Launcher-sectionHeader';
+        const headerIcon = desktopIcon(28);
+        headerIcon.style.marginInlineEnd = '12px';
+        const heading = document.createElement('h2');
+        heading.textContent = 'Neurodesk';
+        heading.className = 'jp-Launcher-sectionTitle';
+        header.append(headerIcon, heading);
+        const cards = document.createElement('div');
+        cards.className = 'jp-Launcher-cardContainer';
+        cards.append(button);
+        section.append(header, cards);
+        content.prepend(section);
+      }
     });
   };
   const observer = new MutationObserver(update);
@@ -78,7 +99,7 @@ export function installDesktopLauncher(
     starting = value;
     document
       .querySelectorAll<HTMLButtonElement>(
-        '[data-sciget-native-desktop] button'
+        'button[data-sciget-native-desktop]'
       )
       .forEach(updateButton);
   };

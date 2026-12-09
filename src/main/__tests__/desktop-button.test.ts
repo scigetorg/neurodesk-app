@@ -156,4 +156,27 @@ describe('CrumbleCracker.openDesktop', () => {
       expect.stringContaining('/glass')
     );
   });
+
+  it('skips redundant VM state query after glass was already opened (race fix)', async () => {
+    const cc = await createReady();
+    simulateStarted(cc, { canFocusGlass: false });
+    mockCrumbleApi(cc);
+
+    // First call opens the glass and sets glassOpened = true.
+    await cc.openDesktop();
+
+    // Replace api mock to track the second call's routes.
+    const apiMock2 = jest.fn(async () => ({}));
+    (cc as any).api = apiMock2;
+
+    // Second call after promise cleared: should skip the VM state query
+    // entirely because glassOpened is true.
+    await cc.openDesktop();
+
+    const routes = apiMock2.mock.calls.map((c: any[]) => c[0]);
+    expect(routes).not.toContain('/v1/vms/test-vm-id');
+    expect(routes).not.toContain(
+      expect.stringContaining('/glass')
+    );
+  });
 });
