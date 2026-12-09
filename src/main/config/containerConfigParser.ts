@@ -37,6 +37,7 @@ export interface ConditionalRunArg {
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export interface BaseContainerConfig {
+  windowsCrumbleCrackerImage?: string;
   commonLaunchArgs: string[];
   engines: {
     [key: string]: {
@@ -512,6 +513,10 @@ export class ContainerConfigParser {
    */
   public getDefaultImageVersion(): string {
     return this.containerConfig.defaultVersion;
+  }
+
+  public getWindowsCrumbleCrackerImage(): string | undefined {
+    return this.baseContainerConfig.windowsCrumbleCrackerImage;
   }
 
   /**

@@ -1,3 +1,6 @@
+# App-pinned default for native Neurodesk sessions on Windows.
+windowsCrumbleCrackerImage: ghcr.io/tinyrange/neurodesktop-glass@sha256:ad6a66a2fabbecdd595a5b1caf4fc7100cdb22f6dd2886c5b14e0cc967adcaf1
+
 # Engine- and platform-independent run flags shared by every launch command.
 commonLaunchArgs:
   - '--shm-size=1gb'

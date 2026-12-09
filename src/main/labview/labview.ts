@@ -17,7 +17,8 @@ import {
   DarkThemeBGColor,
   isDarkTheme,
   isSameServerOrigin,
-  LightThemeBGColor
+  LightThemeBGColor,
+  waitForDuration
 } from '../utils';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 import {
@@ -133,8 +134,15 @@ export class LabView implements IDisposable {
 
   load(errorCallback?: ILoadErrorCallback) {
     const sessionConfig = this._sessionConfig;
+    const contents = this._view.webContents;
 
-    this._view.webContents.once(
+    contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) {
+        this._mainFrameLoadFailed = false;
+        this._labUIReady = false;
+      }
+    });
+    contents.on(
       'did-fail-load',
       (
         event: Electron.Event,
@@ -143,15 +151,20 @@ export class LabView implements IDisposable {
         validatedURL: string,
         isMainFrame: boolean
       ) => {
-        if (isMainFrame && errorCallback) {
-          errorCallback(errorCode, errorDescription);
+        // Chromium aborts replaced navigations, including during a reload.
+        if (errorCode === -3) return;
+        if (isMainFrame) {
+          this._mainFrameLoadFailed = true;
+          errorCallback?.(errorCode, errorDescription);
         } else {
           console.warn('Failed to load labview', errorDescription);
         }
       }
     );
 
-    this._view.webContents.loadURL(sessionConfig.url.href);
+    void contents.loadURL(sessionConfig.url.href).catch(() => {
+      // did-fail-load handles real navigation errors.
+    });
   }
 
   get jlabBaseUrl(): string {
@@ -285,6 +298,73 @@ export class LabView implements IDisposable {
 
       checkIfReady();
     });
+  }
+
+  get mainFrameLoadFailed(): boolean {
+    return this._mainFrameLoadFailed;
+  }
+
+  async waitForWorkspace(
+    timeout: number,
+    stopOnLoadFailure = true
+  ): Promise<'ready' | 'failed' | 'timeout'> {
+    const contents = this._view.webContents;
+    if (this._isDisposed || contents.isDestroyed()) {
+      return 'failed';
+    }
+    const deadline = Date.now() + timeout;
+    // The progress view covers the workspace during startup. Let JupyterLab's
+    // renderer run its layout timers and paint before we remove that overlay.
+    const wasThrottled = contents.backgroundThrottling;
+    contents.setBackgroundThrottling(false);
+    let timeoutHandle: ReturnType<typeof setTimeout>;
+    const expired = new Promise<false>(resolve => {
+      timeoutHandle = setTimeout(() => resolve(false), timeout);
+    });
+    try {
+      while (
+        !this._isDisposed &&
+        !contents.isDestroyed() &&
+        Date.now() < deadline
+      ) {
+        if (stopOnLoadFailure && this._mainFrameLoadFailed) {
+          return 'failed';
+        }
+        if (!this._mainFrameLoadFailed && !contents.isLoadingMainFrame()) {
+          const visible = contents
+            .executeJavaScript(
+              `
+            (() => {
+              const dock = document.getElementById('jp-main-dock-panel');
+              const visible = element => {
+                if (!element) return false;
+                const { width, height } = element.getBoundingClientRect();
+                return width > 0 && height > 0 && getComputedStyle(element).visibility === 'visible';
+              };
+              const chrome = document.querySelectorAll('.lm-MenuBar-item, .jp-SideBar .lm-TabBar-tab');
+              const workspace = document.querySelectorAll('#jp-main-dock-panel .lm-DockPanel-widget, .jp-FileBrowser .jp-DirListing');
+              // A first-run dialog can hide the shell until the user responds.
+              const dialog = document.querySelector('dialog.jp-Dialog[open]');
+              if (visible(dialog)) return true;
+              return visible(dock) && Array.from(chrome).some(visible) &&
+                (${this._labUIReady} || Array.from(workspace).some(visible));
+            })()
+          `
+            )
+            .catch(() => false);
+          if (await Promise.race([visible, expired])) {
+            return 'ready';
+          }
+        }
+        await waitForDuration(200);
+      }
+      return this._isDisposed || contents.isDestroyed() ? 'failed' : 'timeout';
+    } finally {
+      clearTimeout(timeoutHandle);
+      if (!contents.isDestroyed()) {
+        contents.setBackgroundThrottling(wasThrottled);
+      }
+    }
   }
 
   async dispose(): Promise<void> {
@@ -507,6 +587,7 @@ export class LabView implements IDisposable {
   private _jlabBaseUrl: string;
   private _wsSettings: WorkspaceSettings;
   private _labUIReady = false;
+  private _mainFrameLoadFailed = false;
   private _isDisposed = false;
   private _evm = new EventManager();
 }

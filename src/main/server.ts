@@ -22,13 +22,17 @@ import {
 } from './config/settings';
 import { createHash, randomBytes } from 'crypto';
 import { ProgressView } from './progressview/progressview';
+import { imageProgress } from './progressview/startup';
 import {
   ContainerConfigParser,
   PlatformType,
   VariableContext
 } from './config/containerConfigParser';
 import { getDefaultStorageDirectory } from './config/storageMount';
-import { requireContainerEntry } from './config/catalogInstance';
+import {
+  DEFAULT_CONTAINER_ID,
+  requireContainerEntry
+} from './config/catalogInstance';
 
 export { getDefaultStorageDirectory } from './config/storageMount';
 
@@ -788,9 +792,8 @@ export class JupyterServer {
       );
     }
     this._info.engine = EngineType.CrumbleCracker;
-    if (!this._info.containerConfigName) {
-      throw new Error('containerConfigName is required to launch a session');
-    }
+    // Automatic local sessions and file/folder launches omit a named config.
+    this._info.containerConfigName ||= DEFAULT_CONTAINER_ID;
     const config = new ContainerConfigParser(
       path.join(__dirname, 'config/baseContainerConfig.yml'),
       requireContainerEntry(this._info.containerConfigName),
@@ -828,9 +831,19 @@ export class JupyterServer {
     fs.mkdirSync(cache, { recursive: true });
     this._crumble = new CrumbleCracker({ binary, cache });
     this._info.port = port || this._options.port || (await getFreePort());
+    this._progressView?.setStartupProgress(imageProgress('resolving'));
+    const windowsDefaultImage =
+      process.platform === 'win32' &&
+      this._info.containerConfigName === DEFAULT_CONTAINER_ID &&
+      !this._info.imageVersion
+        ? config.getWindowsCrumbleCrackerImage()
+        : undefined;
     const result = await this._crumble.start(
       {
-        image: process.env.NEURODESK_CC_IMAGE || config.getImageName(),
+        image:
+          process.env.NEURODESK_CC_IMAGE ||
+          windowsDefaultImage ||
+          config.getImageName(),
         name,
         port: this._info.port,
         storage:
@@ -842,12 +855,11 @@ export class JupyterServer {
         directory: this._info.serverArgs
           ? resolveWorkingDirectory(this._info.serverArgs)
           : '',
-        gpu: userSettings.getValue(SettingType.gpuAcceleration),
+        gpu: userSettings.getGPUAccelerationPreference(),
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
         env: this._info.serverEnvVars
       },
-      phase =>
-        this._progressView?.setChildProcessLog(`CrumbleCracker: ${phase}\n`)
+      status => this._progressView?.setStartupProgress(status)
     );
     this._info.token = result.token;
     this._info.url = new URL(result.url);

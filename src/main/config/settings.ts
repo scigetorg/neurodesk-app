@@ -99,10 +99,6 @@ export class Setting<T> {
     return this._valueSet ? this._value : this._defaultValue;
   }
 
-  get valueSet(): boolean {
-    return this._valueSet;
-  }
-
   get differentThanDefault(): boolean {
     return this.value !== this._defaultValue;
   }
@@ -146,7 +142,7 @@ export class UserSettings {
       }),
       serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
       engineType: new Setting<EngineType>(EngineType.Docker),
-      gpuAcceleration: new Setting<boolean>(false),
+      gpuAcceleration: new Setting<boolean | undefined>(undefined),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),
       ctrlWBehavior: new Setting<CtrlWBehavior>(CtrlWBehavior.CloseTab),
@@ -163,6 +159,10 @@ export class UserSettings {
 
   getValue(setting: SettingType) {
     return this._settings[setting].value;
+  }
+
+  getGPUAccelerationPreference(): boolean | undefined {
+    return this._settings[SettingType.gpuAcceleration].value;
   }
 
   setValue(setting: SettingType, value: any) {

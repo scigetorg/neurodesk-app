@@ -35,7 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   launchInstallerDownloadPage: () => {
     ipcRenderer.send(EventTypeMain.LaunchInstallerDownloadPage);
   },
-  setGPUAcceleration: (enabled: boolean) => {
+  setGPUAcceleration: (enabled: boolean | null) => {
     ipcRenderer.send(EventTypeMain.SetGPUAcceleration, enabled);
   },
   setEngineType: (mode: string) => {

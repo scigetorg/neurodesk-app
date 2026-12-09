@@ -10,11 +10,11 @@ the native Glass window in the same VM. Closing Glass leaves Jupyter running.
 Closing the app requests graceful shutdown of its own backend child; it never
 kills other VM processes by name.
 
-**GPU-accelerated native desktop** is opt-in and applied to the next session.
-The windowless accelerated path currently requires Apple Silicon. It uses the
-guest virtio/virgl driver and host OpenGL renderer, not nested scientific GPU
-containers. Unsupported configurations fail; acceptance requires virgl, not
-silent llvmpipe fallback.
+**Native desktop GPU acceleration** applies to the next session. **Auto** lets
+the backend choose based on renderer availability. **On** requests acceleration
+and **Off** requests software rendering. On Windows the default Neurodesk
+configuration pins the GPU-capable Neurodesktop Glass image by digest. Choosing a
+specific version uses the regular Neurodesktop image for that version.
 
 ## Development
 
@@ -24,15 +24,16 @@ Set `NEURODESK_CC_BINARY` to that absolute binary path, and `NEURODESK_CC_IMAGE`
 contain one native Linux image. Allow disk space for the content-addressed tar
 snapshot plus indexed layers. No published-image fallback occurs.
 
-The image must include Jupyter-first Glass preparation (`neurodesktop-prepare.service`).
-Without an override, the app selects its configured Neurodesktop image version;
-older images lacking that service are incompatible with Jupyter-first startup.
+Regular Neurodesktop releases need the Jupyter-first Glass services.
+`docker.io/vnmd/neurodesktop:2026-11-20` supports a Windows software-rendering
+smoke test. The older `2026-09-23` image fails during Jupyter startup.
 `NEURODESK_CC_CVMFS=0` disables host CVMFS for isolated tests.
 
-Caches and persistent homes live under the app profile's
-`crumblecracker/workspace-<directory-hash>`. Storage and the additional folder
-remain host-owned shares. Custom shell launch arguments are unsupported for this
-API backend. Backend credentials never enter renderer IPC. Jupyter uses its own
+Caches live under the app profile's `crumblecracker/workspace-<directory-hash>`.
+Windows uses an ephemeral guest home. Linux and macOS store persistent guest
+homes under the profile. The host storage and additional folder retain files
+across sessions on all platforms. This backend uses the app's managed server
+arguments. Backend credentials stay in the main process. Jupyter uses its own
 private generated token; authentication and XSRF protections remain enabled.
 
 ## Native acceptance
@@ -50,6 +51,10 @@ checks the guest renderer, and retains `jupyter.png`, `desktop.png`, and
 `report.json`. Arbitrary guest/application output is not persisted because it can
 contain credentials. It shuts down only its own child. Unit tests and builds
 alone do not establish native UI or GPU acceptance.
+
+Pass an explicit registry reference instead of an archive to exercise a
+published image with host-managed CVMFS. Set `NEURODESK_CC_CVMFS=1` to enable it
+for a local archive.
 
 ## Packaging
 

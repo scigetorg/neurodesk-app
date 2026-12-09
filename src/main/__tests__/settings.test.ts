@@ -1,9 +1,55 @@
+import { app } from 'electron';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
   CvmfsMode,
   EngineType,
+  SettingType,
   StartupMode,
-  ThemeType
+  ThemeType,
+  UserSettings
 } from '../config/settings';
+
+describe('GPU acceleration preference', () => {
+  let profile: string;
+
+  beforeEach(() => {
+    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'neurodesk-settings-'));
+    jest.spyOn(app, 'getPath').mockReturnValue(profile);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.unlinkSync(path.join(profile, 'settings.json'));
+    fs.rmdirSync(profile);
+  });
+
+  it('leaves GPU acceleration on Auto when applying an unrelated setting', () => {
+    const settings = new UserSettings();
+    settings.setValue(SettingType.theme, ThemeType.Dark);
+    settings.save();
+
+    const reloaded = new UserSettings();
+    expect(reloaded.getValue(SettingType.theme)).toBe(ThemeType.Dark);
+    expect(reloaded.getGPUAccelerationPreference()).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    'preserves explicit %s and lets the user restore Auto',
+    enabled => {
+      const settings = new UserSettings();
+      settings.setValue(SettingType.gpuAcceleration, enabled);
+      settings.save();
+
+      const reloaded = new UserSettings();
+      expect(reloaded.getGPUAccelerationPreference()).toBe(enabled);
+      reloaded.setValue(SettingType.gpuAcceleration, undefined);
+      reloaded.save();
+      expect(new UserSettings().getGPUAccelerationPreference()).toBeUndefined();
+    }
+  );
+});
 
 describe('EngineType enum', () => {
   it('has Docker value', () => {

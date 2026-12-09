@@ -18,6 +18,7 @@ const start = jest.fn().mockResolvedValue({
 let settings: { [key: string]: any };
 const savedImage = process.env.NEURODESK_CC_IMAGE;
 const savedBinary = process.env.NEURODESK_CC_BINARY;
+const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.NEURODESK_CC_IMAGE;
@@ -37,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
+  Object.defineProperty(process, 'platform', platform);
   if (savedBinary === undefined) delete process.env.NEURODESK_CC_BINARY;
   else process.env.NEURODESK_CC_BINARY = savedBinary;
   if (savedImage === undefined) delete process.env.NEURODESK_CC_IMAGE;
@@ -83,6 +85,35 @@ test('legacy native settings use the API and an explicit candidate image overrid
     expect.objectContaining({
       image: 'docker-archive:/candidate.tar',
       directory: __dirname
+    }),
+    expect.any(Function)
+  );
+});
+
+test('a new Windows native session without a selected container uses a pinned Neurodesk image', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const server = new JupyterServer(
+    { workingDirectory: '/workspace', port: 18888 },
+    undefined
+  );
+  await server.start();
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      image: expect.stringMatching(/^[^@]+@sha256:[a-f0-9]{64}$/)
+    }),
+    expect.any(Function)
+  );
+});
+
+test('an explicit Windows image version still selects the regular image when it matches the default', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const { defaultVersion: version, registry } = catalog.requireContainerEntry(
+    'neurodesk'
+  );
+  await session(version).start();
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      image: `${registry}:${version}`
     }),
     expect.any(Function)
   );

@@ -34,10 +34,11 @@ import { IApplication } from '../app';
 import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
 import { ProgressView } from '../progressview/progressview';
+import { loadingJupyter } from '../progressview/startup';
 import { appData } from '../config/appdata';
 import { SessionConfig } from '../config/sessionconfig';
 import { ISignal, Signal } from '@lumino/signaling';
-import { EventTypeMain } from '../eventtypes';
+import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 import { EventManager } from '../eventmanager';
 import {
   captureLocalSessionStartup,
@@ -52,6 +53,7 @@ export enum ContentViewType {
 
 export interface IServerInfo {
   nativeDesktop?: boolean;
+  nativeDesktopStarting?: boolean;
   type: 'local' | 'remote';
   url?: string;
   persistSessionData?: boolean;
@@ -182,10 +184,7 @@ export class SessionWindow implements IDisposable {
         );
       } else {
         // Local Lab session - start it
-        this._createSessionForLocal(
-          this._sessionConfig.workingDirectory,
-          this._sessionConfig.filesToOpen
-        );
+        this._createSessionForLocal(this._sessionConfig);
       }
     } else {
       this._updateContentView();
@@ -272,7 +271,10 @@ export class SessionWindow implements IDisposable {
 
   private _loadWelcomeView() {
     const welcomeView = new WelcomeView({
-      isDarkTheme: this._isDarkTheme
+      isDarkTheme: this._isDarkTheme,
+      useBundledWindowsImage:
+        process.platform === 'win32' &&
+        this._engineType === EngineType.CrumbleCracker
     });
     this._window.contentView.addChildView(welcomeView.view);
     welcomeView.view.setBounds({
@@ -299,6 +301,11 @@ export class SessionWindow implements IDisposable {
     detail?: string,
     showAnimation?: boolean
   ) {
+    this._attachProgressView();
+    this._progressView.setProgress(title, detail, showAnimation !== false);
+  }
+
+  private _attachProgressView() {
     if (!this._progressViewVisible) {
       this._window.contentView.addChildView(this._progressView.view.view);
       this._progressViewVisible = true;
@@ -306,8 +313,6 @@ export class SessionWindow implements IDisposable {
     }
 
     this._resizeViews();
-
-    this._progressView.setProgress(title, detail, showAnimation !== false);
   }
 
   private _setProgress(title: string, detail: string, showAnimation: boolean) {
@@ -344,7 +349,15 @@ export class SessionWindow implements IDisposable {
       parent: this,
       sessionConfig: this._sessionConfig
     });
-    this._window.contentView.addChildView(labView.view);
+    const content = this._window.contentView;
+    const progressIndex = content.children.indexOf(
+      this._progressView.view.view
+    );
+    if (progressIndex < 0) {
+      content.addChildView(labView.view);
+    } else {
+      content.addChildView(labView.view, progressIndex);
+    }
     this._titleBarView.showServerStatus(true);
     // transfer focus to labView
     this._window.webContents.on('focus', () => {
@@ -357,7 +370,9 @@ export class SessionWindow implements IDisposable {
       labView.view.webContents.focus();
     });
 
-    labView.load((errorCode: number, errorDescription: string) => {
+    this._labView = labView;
+    labView.load((_errorCode: number, errorDescription: string) => {
+      if (this._labView !== labView || this._window.isDestroyed()) return;
       this._showProgressView(
         'Failed to load JupyterLab',
         `
@@ -369,8 +384,6 @@ export class SessionWindow implements IDisposable {
         false
       );
     });
-
-    this._labView = labView;
 
     this.labView.view.webContents.on('page-title-updated', (event, title) => {
       this.titleBarView.setTitle(title);
@@ -477,13 +490,18 @@ export class SessionWindow implements IDisposable {
         const fromLab =
           event.sender === this._labView?.view.webContents &&
           new URL(event.sender.getURL()).origin === server.info.url.origin;
-        if (!fromTitlebar && !fromLab) {
+        if ((!fromTitlebar && !fromLab) || this._nativeDesktopStarting) {
           return;
         }
+        this._setNativeDesktopStarting(true);
         try {
           await server.openDesktop();
         } catch (error) {
-          dialog.showErrorBox('Could not open native desktop', String(error));
+          if (!this._window.isDestroyed()) {
+            dialog.showErrorBox('Could not open native desktop', String(error));
+          }
+        } finally {
+          this._setNativeDesktopStarting(false);
         }
       }
     );
@@ -566,7 +584,9 @@ export class SessionWindow implements IDisposable {
         this._updateSessionWindowPositionConfig();
         this._sessionConfigChanged.emit();
 
-        if (type === 'notebook') {
+        if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
+          void this._finishCrumbleLabStartup();
+        } else if (type === 'notebook') {
           this.labView.labUIReady.then(() => {
             // this.labView.newNotebook();
             this._hideProgressView();
@@ -769,6 +789,7 @@ export class SessionWindow implements IDisposable {
         const serverInfo: IServerInfo = {
           type: 'local',
           nativeDesktop: info.engine === 'crumblecracker',
+          nativeDesktopStarting: this._nativeDesktopStarting,
           workingDirectory: info.workingDirectory,
           url: this._sessionConfig.url?.href
         };
@@ -905,10 +926,7 @@ export class SessionWindow implements IDisposable {
 
     this._disposeSession()
       .then(() => {
-        this._createSessionForLocal(
-          sessionConfig.workingDirectory,
-          sessionConfig.filesToOpen
-        ).catch(error => {
+        this._createSessionForLocal(sessionConfig).catch(error => {
           this._setProgress(
             'Failed to create session',
             `<div class="message-row">${error}</div>
@@ -949,10 +967,7 @@ export class SessionWindow implements IDisposable {
 
       this._disposeSession()
         .then(() => {
-          this._createSessionForLocal(
-            sessionConfig.workingDirectory,
-            sessionConfig.filesToOpen
-          ).catch(error => {
+          this._createSessionForLocal(sessionConfig).catch(error => {
             this._setProgress(
               'Failed to create session',
               `<div class="message-row">${error}</div>
@@ -967,14 +982,9 @@ export class SessionWindow implements IDisposable {
     }
   }
 
-  private async _createSessionForLocal(
-    workingDirectory?: string,
-    filesToOpen?: string[]
-  ) {
-    const resolvedWorkingDirectory = resolveWorkingDirectory(workingDirectory);
-    const sessionConfig = SessionConfig.createLocal(
-      resolvedWorkingDirectory,
-      filesToOpen
+  private async _createSessionForLocal(sessionConfig: SessionConfig) {
+    sessionConfig.workingDirectory = resolveWorkingDirectory(
+      sessionConfig.workingDirectory
     );
 
     this._showProgressView('Creating new session');
@@ -990,13 +1000,63 @@ export class SessionWindow implements IDisposable {
     this._updateSessionWindowPositionConfig();
     this._sessionConfigChanged.emit();
 
-    if (filesToOpen) {
-      this.labView.labUIReady.then(() => {
-        this.labView.openFiles();
+    if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
+      void this._finishCrumbleLabStartup(sessionConfig.filesToOpen.length > 0);
+    } else {
+      const lab = this.labView;
+      void lab.labUIReady.then(() => {
+        if (this._labView !== lab || this._window.isDestroyed()) return;
+        void lab.openFiles();
         this._hideProgressView();
       });
-    } else {
-      this._hideProgressView();
+    }
+  }
+
+  private async _finishCrumbleLabStartup(openFiles = false) {
+    const lab = this._labView;
+    if (!lab) return;
+    const isCurrent = () =>
+      this._labView === lab && !this._window.isDestroyed();
+    const homeNotice =
+      process.platform === 'win32'
+        ? ' Your guest home is temporary. Save files in neurodesktop-storage to keep them.'
+        : '';
+    this._progressView.setStartupProgress({
+      ...loadingJupyter,
+      detail: loadingJupyter.detail + homeNotice
+    });
+    let status = await lab.waitForWorkspace(25000);
+    if (!isCurrent()) return;
+    if (status !== 'ready') {
+      this._progressView.setStartupProgress({
+        ...loadingJupyter,
+        title: 'Retrying JupyterLab',
+        detail: 'Reloading the workspace and its assets.' + homeNotice
+      });
+      lab.view.webContents.reloadIgnoringCache();
+      // Keep watching after the automatic retry. LabView reports real load
+      // errors through its navigation callback, including during this wait.
+      status = await lab.waitForWorkspace(25000, false);
+    }
+    if (!isCurrent()) return;
+    if (status === 'timeout' && !lab.mainFrameLoadFailed) {
+      this._setProgress(
+        'JupyterLab is taking too long to open',
+        `<div class="message-row">You can still open the native desktop from the title bar.</div>
+         <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>`,
+        false
+      );
+    }
+    while (status === 'timeout' && isCurrent()) {
+      status = await lab.waitForWorkspace(25000, false);
+    }
+    if (status !== 'ready' || !isCurrent()) return;
+    this._hideProgressView();
+    lab.view.webContents.invalidate();
+    if (openFiles) {
+      void lab.labUIReady.then(() => {
+        if (isCurrent()) return lab.openFiles();
+      });
     }
   }
 
@@ -1106,6 +1166,17 @@ export class SessionWindow implements IDisposable {
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _engineType: EngineType;
+  private _nativeDesktopStarting = false;
+
+  private _setNativeDesktopStarting(starting: boolean) {
+    this._nativeDesktopStarting = starting;
+    for (const view of [this._titleBarView, this._labView]) {
+      const contents = view?.view.webContents;
+      if (contents && !contents.isDestroyed()) {
+        contents.send(EventTypeRenderer.NativeDesktopStarting, starting);
+      }
+    }
+  }
 }
 
 export namespace SessionWindow {
