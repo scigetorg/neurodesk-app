@@ -866,29 +866,45 @@ describe('generateLaunchScript', () => {
   // active and a recursive chown is safe.
 
   describe('home volume permission fix', () => {
-    it('runs a chown container before launch for Docker', () => {
+    it('runs a chown container as root before launch for Docker', () => {
       const script = generateLaunchScript(baseParams());
       expect(script).toContain(
-        'docker run --rm --entrypoint chown -v neurodesk-home:/home/jovyan'
+        'docker run --rm --user=root --entrypoint chown -v neurodesk-home:/home/jovyan'
       );
       expect(script).toContain('-R "$(id -u):100" /home/jovyan');
       // Must never fail the launch.
       expect(script).toContain('2>/dev/null || true');
     });
 
-    it('runs the chown container for Podman against the qualified image', () => {
+    it('runs the chown container as root for Podman against the qualified image', () => {
       const script = generateLaunchScript(
         baseParams({ engineType: EngineType.Podman, tag: '2024-01-01' })
       );
       expect(script).toContain(
-        'podman run --rm --entrypoint chown -v neurodesk-home:/home/jovyan docker.io/vnmd/neurodesktop:2024-01-01'
+        'podman run --rm --user=root --entrypoint chown -v neurodesk-home:/home/jovyan docker.io/vnmd/neurodesktop:2024-01-01'
       );
     });
 
-    it('uses literal 1000:100 and NUL redirection on Windows', () => {
+    it('uses --user=root, literal 1000:100 and NUL redirection on Windows after stop and pull', () => {
       const script = generateLaunchScript(baseParams({ platform: 'win32' }));
-      expect(script).toContain('--entrypoint chown');
+      expect(script).toContain('--user=root --entrypoint chown');
       expect(script).toContain('-R 1000:100 /home/jovyan >NUL 2>NUL');
+      const afterImageCheck = script.split(
+        'if "%IMAGE_EXISTS%"=="exists" ('
+      )[1];
+      const [existsBranch, pullBranch] = afterImageCheck.split(') else (');
+      expect(existsBranch.indexOf('rm -f')).toBeLessThan(
+        existsBranch.indexOf('--entrypoint chown')
+      );
+      expect(existsBranch.indexOf('--entrypoint chown')).toBeLessThan(
+        existsBranch.indexOf('docker run -d')
+      );
+      expect(pullBranch.indexOf('docker pull')).toBeLessThan(
+        pullBranch.indexOf('--entrypoint chown')
+      );
+      expect(pullBranch.indexOf('--entrypoint chown')).toBeLessThan(
+        pullBranch.indexOf('docker run -d')
+      );
     });
 
     it('runs before the container launch, not after', () => {
