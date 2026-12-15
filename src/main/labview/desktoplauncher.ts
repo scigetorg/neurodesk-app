@@ -98,9 +98,7 @@ export function installDesktopLauncher(
   return (value: boolean) => {
     starting = value;
     document
-      .querySelectorAll<HTMLButtonElement>(
-        'button[data-sciget-native-desktop]'
-      )
+      .querySelectorAll<HTMLButtonElement>('button[data-sciget-native-desktop]')
       .forEach(updateButton);
   };
 }

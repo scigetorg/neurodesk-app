@@ -268,9 +268,7 @@ export class CrumbleCracker {
         },
         {
           progress: operation =>
-            progress(
-              imageProgress(operation.phase, operation.progress, title)
-            )
+            progress(imageProgress(operation.phase, operation.progress, title))
         }
       );
       progress(vmProgress('preparing_storage', title));

@@ -1079,10 +1079,7 @@ export class SessionWindow implements IDisposable {
     }
   }
 
-  private async _finishCrumbleLabStartup(
-    openFiles = false,
-    appTitle?: string
-  ) {
+  private async _finishCrumbleLabStartup(openFiles = false, appTitle?: string) {
     const lab = this._labView;
     if (!lab) return;
     const isCurrent = () =>

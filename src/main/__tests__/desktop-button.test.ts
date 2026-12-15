@@ -152,9 +152,7 @@ describe('CrumbleCracker.openDesktop', () => {
     // Should have called the VM state endpoint but NOT the glass endpoint.
     const routes = apiMock.mock.calls.map((c: any[]) => c[0]);
     expect(routes).toContain('/v1/vms/test-vm-id');
-    expect(routes).not.toContain(
-      expect.stringContaining('/glass')
-    );
+    expect(routes).not.toContain(expect.stringContaining('/glass'));
   });
 
   it('skips redundant VM state query after glass was already opened (race fix)', async () => {
@@ -175,8 +173,6 @@ describe('CrumbleCracker.openDesktop', () => {
 
     const routes = apiMock2.mock.calls.map((c: any[]) => c[0]);
     expect(routes).not.toContain('/v1/vms/test-vm-id');
-    expect(routes).not.toContain(
-      expect.stringContaining('/glass')
-    );
+    expect(routes).not.toContain(expect.stringContaining('/glass'));
   });
 });
