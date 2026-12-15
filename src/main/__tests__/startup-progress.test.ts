@@ -139,6 +139,7 @@ test.each([EngineType.Docker, EngineType.Podman])(
       _createServerForSession: jest.fn(),
       _updateContentView: jest.fn(),
       _updateSessionWindowPositionConfig: jest.fn(),
+      _progressView: { clearChildProcessLog: jest.fn() },
       _showProgressView: jest.fn(),
       _hideProgressView: hideProgress
     });

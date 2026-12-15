@@ -3,6 +3,7 @@
 
 import {
   BrowserWindow,
+  clipboard,
   dialog,
   Menu,
   MenuItemConstructorOptions,
@@ -33,7 +34,7 @@ import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
 import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
-import { ProgressView } from '../progressview/progressview';
+import { escapeHtml, ProgressView } from '../progressview/progressview';
 import { loadingJupyter } from '../progressview/startup';
 import { appData } from '../config/appdata';
 import { SessionConfig } from '../config/sessionconfig';
@@ -359,15 +360,21 @@ export class SessionWindow implements IDisposable {
       content.addChildView(labView.view, progressIndex);
     }
     this._titleBarView.showServerStatus(true);
-    // transfer focus to labView
+    // transfer focus to labView when progress view is not covering it
     this._window.webContents.on('focus', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
     this._titleBarView.view.webContents.on('focus', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
     labView.view.webContents.on('did-finish-load', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
 
     this._labView = labView;
@@ -376,9 +383,14 @@ export class SessionWindow implements IDisposable {
       this._showProgressView(
         'Failed to load JupyterLab',
         `
-      <div class="message-row">Error: ${errorDescription}</div>
+      <div class="message-row error-message">Error: ${escapeHtml(
+        errorDescription
+      )}</div>
+        <div class="message-row"><a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a></div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>
       `,
         false
@@ -531,6 +543,7 @@ export class SessionWindow implements IDisposable {
 
         captureMiniAppSelection(miniAppId, 'local');
 
+        this._progressView.clearChildProcessLog();
         this._showProgressView(
           'Creating new session',
           `<div class="message-row">Checking for container image...</div>
@@ -566,14 +579,24 @@ export class SessionWindow implements IDisposable {
                 : engineName
             } is running and try again.`,
             `
-            <div class="message-row">${error}</div>
+            <div class="message-row error-message">${escapeHtml(
+              String(error)
+            )}</div>
             ${installEngineURL}
             <div class="message-row">
               <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
-            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+              &nbsp;|&nbsp;
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowLogs
+              }')">Show logs</a>
+            </div>
+            <div class="message-row">
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>
           `,
             false
@@ -666,6 +689,18 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(EventTypeMain.ShowLogs, event => {
       shell.openPath(getLogFilePath());
     });
+
+    this._evm.registerEventHandler(
+      EventTypeMain.CopyToClipboard,
+      (event, text: string) => {
+        if (event.sender !== this._progressView?.view?.view?.webContents) {
+          return;
+        }
+        if (typeof text === 'string') {
+          clipboard.writeText(text);
+        }
+      }
+    );
 
     this._evm.registerEventHandler(
       EventTypeMain.OpenDroppedFiles,
@@ -935,9 +970,20 @@ export class SessionWindow implements IDisposable {
         this._createSessionForLocal(sessionConfig).catch(error => {
           this._setProgress(
             'Failed to create session',
-            `<div class="message-row">${error}</div>
+            `<div class="message-row error-message">${escapeHtml(
+              String(error)
+            )}</div>
           <div class="message-row">
-            <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+            <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+            &nbsp;|&nbsp;
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowLogs
+            }')">Show logs</a>
+          </div>
+          <div class="message-row">
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowWelcomeView
+            }')">Go to Welcome Page</a>
           </div>`,
             false
           );
@@ -976,9 +1022,20 @@ export class SessionWindow implements IDisposable {
           this._createSessionForLocal(sessionConfig).catch(error => {
             this._setProgress(
               'Failed to create session',
-              `<div class="message-row">${error}</div>
+              `<div class="message-row error-message">${escapeHtml(
+                String(error)
+              )}</div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+              &nbsp;|&nbsp;
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowLogs
+              }')">Show logs</a>
+            </div>
+            <div class="message-row">
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>`,
               false
             );
@@ -993,6 +1050,7 @@ export class SessionWindow implements IDisposable {
       sessionConfig.workingDirectory
     );
 
+    this._progressView.clearChildProcessLog();
     this._showProgressView('Creating new session');
 
     this._wsSettings = new WorkspaceSettings(sessionConfig.workingDirectory);
@@ -1107,9 +1165,14 @@ export class SessionWindow implements IDisposable {
     } catch (error) {
       this._setProgress(
         'Connection Error',
-        `<div class="message-row">${error.message}</div>
+        `<div class="message-row error-message">${escapeHtml(
+          String(error.message || error)
+        )}</div>
+        <div class="message-row"><a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a></div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>`,
         false
       );
@@ -1117,6 +1180,7 @@ export class SessionWindow implements IDisposable {
   }
 
   private _showWelcomeView() {
+    this._progressView.clearChildProcessLog();
     this._hideProgressView();
 
     this._contentViewType = ContentViewType.Welcome;

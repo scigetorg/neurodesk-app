@@ -131,7 +131,7 @@
     "@lumino/signaling": "^2.1.2",
     "ejs": "^5.0.1",
     "electron-log": "^4.4.8",
-    "fast-xml-parser": "^5.7.0",
+    "fast-xml-parser": "^5.12.1",
     "fix-path": "^3.0.0",
     "js-yaml": "^4.3.2",
     "posthog-node": "^5.47.3",
@@ -155,7 +155,7 @@
     "@types/yargs": "^17.0.18",
     "@typescript-eslint/eslint-plugin": "~5.28.0",
     "@typescript-eslint/parser": "~5.28.0",
-    "electron": "^43.3.0",
+    "electron": "^43.8.1",
     "electron-builder": "^26.16.1",
     "eslint": "~8.17.0",
     "eslint-config-prettier": "~8.5.0",
@@ -227,5 +227,5 @@
     "watch:assets": "node ./scripts/extract.js && node ./scripts/copyassets.js watch",
     "watch:tsc": "tsc -w"
   },
-  "version": "2.2.0"
+  "version": "2.2.1"
 }
