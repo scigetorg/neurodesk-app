@@ -1,11 +1,26 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
+import {
+  BrowserWindow,
+  clipboard,
+  Menu,
+  MenuItemConstructorOptions
+} from 'electron';
 import * as path from 'path';
 import * as ejs from 'ejs';
 import * as fs from 'fs';
 import { ThemedView } from '../dialog/themedview';
 import { EventTypeRenderer } from '../eventtypes';
+
+export function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export class ProgressView {
   constructor(options: ProgressView.IOptions) {
@@ -13,6 +28,8 @@ export class ProgressView {
       isDarkTheme: options.isDarkTheme,
       preload: path.join(__dirname, './preload.js')
     });
+
+    this._addContextMenu();
 
     const progressLogo = fs.readFileSync(
       path.join(__dirname, '../../../app-assets/progress-logo.svg')
@@ -35,7 +52,7 @@ export class ProgressView {
           flex-direction: column;
           align-items: center;
           flex-grow: 1;
-          padding-top: 100px;
+          padding-top: 60px;
         }
         .progress-logo {
           height: 100%;
@@ -49,20 +66,41 @@ export class ProgressView {
         }
         .progress-message-row {
           width: 100%;
-          height: 50%;
+          flex-grow: 1;
           flex-direction: column;
           align-items: center;
+          padding-bottom: 24px;
         }
-        #progress-title, #progress-detail, #child-process-log {
+        #progress-title, #progress-detail {
           width: 80%;
           text-align: center;
+          -webkit-user-select: text;
+          user-select: text;
         }
         #progress-title {
           margin-bottom: 15px;
           font-weight: bold;
+          white-space: pre-line;
         }
         #progress-detail {
           font-size: 14px;
+        }
+        .error-message {
+          text-align: left;
+          white-space: pre-wrap;
+          word-break: break-word;
+          font-family: monospace;
+          font-size: 12px;
+          line-height: 1.4;
+          padding: 10px 12px;
+          margin: 8px 0 12px 0;
+          border-radius: 4px;
+          background: rgba(128, 128, 128, 0.12);
+          max-height: 180px;
+          overflow-y: auto;
+          cursor: text;
+          -webkit-user-select: text;
+          user-select: text;
         }
         #progress-bar-container {
           width: 60%;
@@ -81,12 +119,58 @@ export class ProgressView {
           transition: width 0.3s ease;
           width: 0%;
         }
-        #child-process-log {
+        #child-process-log-wrapper {
+          width: 80%;
+          display: none;
+          flex-direction: column;
+          margin-top: 12px;
           border-top: 1px solid #e7e7e7;
-          padding-top: 20px;
+          padding-top: 10px;
+        }
+        .app-ui-dark #child-process-log-wrapper {
+          border-top-color: #444444;
+        }
+        #child-process-log-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: 6px;
           font-size: 12px;
-          overflow-y: scroll;
-          max-height: 150px;
+          -webkit-user-select: none;
+          user-select: none;
+        }
+        #copy-log-button {
+          font-size: 12px;
+          padding: 3px 10px;
+          border: 1px solid #cccccc;
+          border-radius: 4px;
+          background: transparent;
+          color: inherit;
+          cursor: pointer;
+        }
+        #copy-log-button:hover {
+          background: rgba(128, 128, 128, 0.15);
+        }
+        .app-ui-dark #copy-log-button {
+          border-color: #555555;
+        }
+        #child-process-log {
+          width: 100%;
+          text-align: left;
+          font-family: monospace;
+          font-size: 12px;
+          line-height: 1.4;
+          white-space: pre-wrap;
+          word-break: break-word;
+          overflow-y: auto;
+          max-height: 200px;
+          padding: 8px 10px;
+          box-sizing: border-box;
+          border-radius: 4px;
+          background: rgba(128, 128, 128, 0.1);
+          cursor: text;
+          -webkit-user-select: text;
+          user-select: text;
         }
         .message-row {
           padding-bottom: 10px;
@@ -103,7 +187,13 @@ export class ProgressView {
             <div id="progress-bar"></div>
           </div>
           <div id="progress-detail"></div>
-          <div id="child-process-log"></div>
+          <div id="child-process-log-wrapper">
+            <div id="child-process-log-header">
+              <span>Output log</span>
+              <button type="button" id="copy-log-button" onclick="copyErrorLog(this)">Copy log</button>
+            </div>
+            <div id="child-process-log"></div>
+          </div>
         </div>
       </div>
 
@@ -113,18 +203,77 @@ export class ProgressView {
       const progressBarContainer = document.getElementById('progress-bar-container');
       const progressBar = document.getElementById('progress-bar');
       const progressDetail = document.getElementById('progress-detail');
+      const childProcessLogWrapper = document.getElementById('child-process-log-wrapper');
       const childProcessLog = document.getElementById('child-process-log');
 
       function sendMessageToMain(message, ...args) {
         window.electronAPI.sendMessageToMain(message, ...args);
       }
 
-      function showChildProcessLog(detail) {
-        if (!childProcessLog.innerHTML) {
-          childProcessLog.innerHTML = detail || '';
-        } else {
-          childProcessLog.innerHTML += '<br>' + detail || '';
+      function buildCopyableErrorText() {
+        const parts = [];
+        const titleText = (progressTitle.innerText || '').trim();
+        if (titleText) {
+          parts.push(titleText);
         }
+        const errorEls = progressDetail.querySelectorAll('.error-message');
+        if (errorEls.length > 0) {
+          errorEls.forEach(el => {
+            const text = (el.textContent || '').trim();
+            if (text) {
+              parts.push(text);
+            }
+          });
+        }
+        const logText = (childProcessLog.textContent || '').trim();
+        if (logText) {
+          parts.push(logText);
+        }
+        if (parts.length === 0) {
+          const detailText = (progressDetail.innerText || '').trim();
+          if (detailText) {
+            parts.push(detailText);
+          }
+        }
+        return parts.join('\\n\\n');
+      }
+
+      function copyErrorLog(triggerEl) {
+        const text = buildCopyableErrorText();
+        if (!text) {
+          return;
+        }
+        window.electronAPI.copyToClipboard(text);
+        if (triggerEl) {
+          const originalLabel = triggerEl.dataset.originalLabel || triggerEl.textContent;
+          triggerEl.dataset.originalLabel = originalLabel;
+          triggerEl.textContent = 'Copied!';
+          clearTimeout(triggerEl._copiedTimer);
+          triggerEl._copiedTimer = setTimeout(() => {
+            triggerEl.textContent = originalLabel;
+          }, 2000);
+        }
+      }
+
+      function showChildProcessLog(detail) {
+        if (!detail) {
+          return;
+        }
+        const nearBottom =
+          childProcessLog.scrollHeight -
+            childProcessLog.scrollTop -
+            childProcessLog.clientHeight <
+          30;
+        childProcessLog.appendChild(document.createTextNode(detail));
+        childProcessLogWrapper.style.display = 'flex';
+        if (nearBottom) {
+          childProcessLog.scrollTop = childProcessLog.scrollHeight;
+        }
+      }
+
+      function clearChildProcessLog() {
+        childProcessLog.textContent = '';
+        childProcessLogWrapper.style.display = 'none';
       }
 
       function showProgress(title, detail, showAnimation) {
@@ -150,6 +299,10 @@ export class ProgressView {
 
       window.electronAPI.onGetChildProcressLog((detail) => {
         showChildProcessLog(detail);
+      });
+
+      window.electronAPI.onClearChildProcessLog(() => {
+        clearChildProcessLog();
       });
 
       window.electronAPI.onShowProgress((title, detail, showAnimation) => {
@@ -194,6 +347,38 @@ export class ProgressView {
         EventTypeRenderer.ShowChildProcressLog,
         detail
       );
+    });
+  }
+
+  clearChildProcessLog() {
+    this._viewReady.then(() => {
+      this._view.view.webContents.send(EventTypeRenderer.ClearChildProcessLog);
+    });
+  }
+
+  private _addContextMenu(): void {
+    this._view.view.webContents.on('context-menu', (_event, params) => {
+      const template: MenuItemConstructorOptions[] = [];
+      if (params.selectionText) {
+        template.push({
+          label: 'Copy',
+          accelerator: 'CmdOrCtrl+C',
+          click: () => {
+            clipboard.writeText(params.selectionText);
+          }
+        });
+      }
+      template.push({ role: 'selectAll' });
+      if (params.linkURL && !params.linkURL.startsWith('javascript:')) {
+        template.push({
+          label: 'Copy link URL',
+          click: () => {
+            clipboard.writeText(params.linkURL);
+          }
+        });
+      }
+      const window = BrowserWindow.fromWebContents(this._view.view.webContents);
+      Menu.buildFromTemplate(template).popup({ window: window || undefined });
     });
   }
 

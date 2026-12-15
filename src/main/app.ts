@@ -530,7 +530,10 @@ export class JupyterApplication implements IApplication, IDisposable {
       log.error(message);
     });
 
-    require('update-electron-app')();
+    require('update-electron-app')({
+      notifyUser: false,
+      logger: log
+    });
   }
 
   private _validateRemoteServerUrl(url: string): Promise<IJupyterServerInfo> {

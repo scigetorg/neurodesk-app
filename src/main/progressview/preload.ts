@@ -3,6 +3,7 @@ import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 const { contextBridge, ipcRenderer } = require('electron');
 
 type ShowChildProcressLogListener = (detail: string) => void;
+type ClearChildProcessLogListener = () => void;
 type ShowProgressListener = (
   title: string,
   detail: string,
@@ -10,6 +11,7 @@ type ShowProgressListener = (
 ) => void;
 
 let onChildProcessListener: ShowChildProcressLogListener;
+let onClearChildProcessLogListener: ClearChildProcessLogListener;
 let onShowProgressListener: ShowProgressListener;
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -24,8 +26,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onGetChildProcressLog: (callback: ShowChildProcressLogListener) => {
     onChildProcessListener = callback;
   },
+  onClearChildProcessLog: (callback: ClearChildProcessLogListener) => {
+    onClearChildProcessLogListener = callback;
+  },
   onShowProgress: (callback: ShowProgressListener) => {
     onShowProgressListener = callback;
+  },
+  copyToClipboard: (text: string) => {
+    ipcRenderer.send(EventTypeMain.CopyToClipboard, text);
   },
   sendMessageToMain: (message: string, ...args: any[]) => {
     ipcRenderer.send(message, ...args);
@@ -35,6 +43,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 ipcRenderer.on(EventTypeRenderer.ShowChildProcressLog, (event, detail) => {
   if (onChildProcessListener) {
     onChildProcessListener(detail);
+  }
+});
+
+ipcRenderer.on(EventTypeRenderer.ClearChildProcessLog, () => {
+  if (onClearChildProcessLogListener) {
+    onClearChildProcessLogListener();
   }
 });
 

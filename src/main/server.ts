@@ -282,11 +282,22 @@ export function resolveContainerName(
     execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
-    log.error(
-      `Failed to remove existing container with name ${containerName} (it may not exist): ${engineType} rm -f ${containerName}`
+    log.debug(
+      `Skipped removing existing container ${containerName} (it may not exist): ${engineType} rm -f ${containerName}`
     );
   }
   return containerName;
+}
+
+export function formatContainerError(
+  prefix: string,
+  stderrChunks: string[],
+  stdoutChunks: string[] = []
+): string {
+  const details = [stderrChunks.join('').trim(), stdoutChunks.join('').trim()]
+    .filter(Boolean)
+    .join('\n');
+  return details ? `${prefix}:\n${details}` : prefix;
 }
 
 /**
@@ -921,10 +932,11 @@ export class JupyterServer {
               this._serverStartFailed();
               reject(
                 new Error(
-                  'Failed to launch container from Promise ' +
-                    this._info.port +
-                    stderrChunks +
+                  formatContainerError(
+                    `Failed to launch container on port ${this._info.port}`,
+                    stderrChunks,
                     stdoutChunks
+                  )
                 )
               );
             }
@@ -997,10 +1009,6 @@ export class JupyterServer {
 
         this._nbServer.on('exit', (code, signal) => {
           const _code: number | null = code;
-          stdoutChunks.concat(
-            'child process exited with ' +
-              `code ${code} and signal ${signal} on this._restartCount ${this._restartCount}`
-          );
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
           );
@@ -1044,7 +1052,14 @@ export class JupyterServer {
             }
           } else {
             this._serverStartFailed();
-            reject(new Error('Container process terminated' + stderrChunks));
+            reject(
+              new Error(
+                formatContainerError(
+                  'Container process terminated',
+                  stderrChunks
+                )
+              )
+            );
           }
         });
       }
