@@ -125,7 +125,11 @@ jobs:
             exit 1
           fi
           curl -fSL -o tinyrange.zip "https://github.com/tinyrange/tinyrange/releases/download/v${TR_VERSION}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip"
-          unzip tinyrange.zip
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -o tinyrange.zip
+          else
+            python3 -m zipfile -e tinyrange.zip . || python -m zipfile -e tinyrange.zip .
+          fi
 
       - name: Build distribution package (fallback build)
         if: steps.download.outcome == 'failure'
