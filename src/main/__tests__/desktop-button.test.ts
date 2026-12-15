@@ -20,8 +20,8 @@ const MOCK_TOKEN = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 function fakeChild(): ChildProcess {
   const child = new EventEmitter() as ChildProcess;
-  const stdout = new Readable({ read() {} });
-  const stderr = new Readable({ read() {} });
+  const stdout = new Readable({ read: () => undefined });
+  const stderr = new Readable({ read: () => undefined });
   const stdin = new Writable({
     write(_c, _e, cb) {
       cb();
