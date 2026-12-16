@@ -23,7 +23,7 @@ Neurodesk App bundles Neurodesk front-end and Docker as its backend into an Elec
 - Get the project source code
 
   ```bash
-  git clone https://github.com/NeuroDesk/neurodesk-app
+  git clone https://github.com/scigetorg/sciget-app
   ```
 
 - Install dependencies and build Neurodesk App

@@ -584,7 +584,7 @@ export class SessionWindow implements IDisposable {
             )}</div>
             ${installEngineURL}
             <div class="message-row">
-              <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
+              <a href="https://github.com/scigetorg/sciget-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
             <div class="message-row">
               <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>

@@ -185,7 +185,7 @@ app.setAboutPanelOptions({
   applicationName: 'Sciget App',
   applicationVersion: release,
   version: release,
-  website: 'https://github.com/scigetorg/neurodesk-app',
+  website: 'https://github.com/scigetorg/sciget-app',
   copyright: `© MIT License ${thisYear}`
 });
 

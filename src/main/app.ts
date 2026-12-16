@@ -629,9 +629,7 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.LaunchInstallerDownloadPage,
       () => {
-        shell.openExternal(
-          'https://github.com/scigetorg/neurodesk-app/releases'
-        );
+        shell.openExternal('https://github.com/scigetorg/sciget-app/releases');
       }
     );
 
@@ -940,7 +938,7 @@ export class JupyterApplication implements IApplication, IDisposable {
     // cache: no-store prevents serving a stale latest.yml across sessions.
     net
       .fetch(
-        'https://github.com/scigetorg/neurodesk-app/releases/latest/download/latest.yml',
+        'https://github.com/scigetorg/sciget-app/releases/latest/download/latest.yml',
         { cache: 'no-store' }
       )
       .then(async response => {
