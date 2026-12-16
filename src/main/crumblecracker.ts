@@ -316,16 +316,6 @@ export class CrumbleCracker {
         throw new Error('Backend returned invalid Jupyter connection details');
       }
       this.vm = result.vm_id;
-      // DEBUG(/data share): remove after diagnosis.
-      const vmState = await this.api(`/v1/vms/${this.vm}`);
-      require('electron-log').info(
-        'DEBUG crumble shares requested=',
-        JSON.stringify(options.directory),
-        'backend=',
-        JSON.stringify(vmState.config?.shares),
-        'storage=',
-        JSON.stringify(vmState.config?.storage)
-      );
       return { ...result.jupyter, imageDigest: image.digest };
     } catch (error) {
       await this.stop();
