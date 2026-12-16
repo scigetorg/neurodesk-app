@@ -133,7 +133,7 @@ describe('launch script invariants', () => {
         .filter(line =>
           line.includes(
             engineType === EngineType.Podman
-              ? 'podman run --cgroups=disabled -d --rm'
+              ? 'podman run -d --rm'
               : 'docker run -d --rm'
           )
         );

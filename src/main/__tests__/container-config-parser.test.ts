@@ -210,8 +210,9 @@ describe('ContainerConfigParser', () => {
       joined = args.join(' ');
     });
 
-    it('disables cgroups in the Podman run command', () => {
-      expect(joined).toContain('podman run --cgroups=disabled -d --rm');
+    it('does not disable cgroups (runc rejects it)', () => {
+      expect(joined).toContain('podman run -d --rm');
+      expect(joined).not.toContain('--cgroups=');
     });
 
     it('uses -v for home volume (not --mount)', () => {
@@ -232,12 +233,12 @@ describe('ContainerConfigParser', () => {
 
   describe('Podman windows', () => {
     it('disables cgroups in the Podman run command', () => {
-      const args = parser.parseArgs(
+      const args = parser.buildLaunchArgs(
         EngineType.Podman,
         makeContext({ storageDir: 'C://neurodesktop-storage' }),
-        'windows'
+        { platform: 'windows' }
       );
-      expect(args.join(' ')).toContain('podman run --cgroups=disabled -d --rm');
+      expect(args.join(' ')).toContain('--cgroups=disabled');
     });
   });
 
@@ -434,7 +435,7 @@ describe('ContainerConfigParser', () => {
         .join(' ');
 
       const requiredFlags = [
-        'podman run --cgroups=disabled -d --rm',
+        'podman run -d --rm',
         '--shm-size=1gb',
         '--privileged',
         '--user=root',

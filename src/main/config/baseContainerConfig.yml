@@ -20,7 +20,7 @@ commonLaunchArgs:
 # --oci instead, so it must not get a trailing image name.
 engines:
   podman: &podman_base
-    base_cmd: 'podman run --cgroups=disabled -d --rm'
+    base_cmd: 'podman run -d --rm'
     trailingImage: true
 
   docker: &docker_base
@@ -126,6 +126,13 @@ launchArgs:
 #   minOsVersion:        numeric host OS version floor (Ubuntu YYMM, e.g. 2310);
 #                        never matches when the OS version is unknown
 conditionalRunArgs:
+  # Works around the pids error on Windows podman machine (crun). runc, the
+  # default on Ubuntu 24.04, rejects it: "runc is not compatible with NoCgroups".
+  - arg: '--cgroups=disabled'
+    engines:
+      - podman
+    platforms:
+      - windows
   - arg: '--security-opt apparmor=scigetapp'
     engines:
       - docker

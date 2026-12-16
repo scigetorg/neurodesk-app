@@ -300,18 +300,25 @@ describe('generateLaunchScript', () => {
   // ── Podman tests ──
 
   describe('Podman engine', () => {
-    it.each(['linux', 'darwin', 'win32'])(
-      'uses podman run with cgroups disabled on %s',
-      platform => {
-        const script = generateLaunchScript(
-          baseParams({
-            engineType: EngineType.Podman,
-            platform
-          })
+    it.each(['linux', 'darwin', 'win32'])('uses podman run on %s', platform => {
+      const script = generateLaunchScript(
+        baseParams({
+          engineType: EngineType.Podman,
+          platform
+        })
+      );
+      expect(script).toContain('podman run -d --rm');
+    });
+
+    it('disables cgroups only on Windows (runc rejects it)', () => {
+      const run = (platform: string) =>
+        generateLaunchScript(
+          baseParams({ engineType: EngineType.Podman, platform })
         );
-        expect(script).toContain('podman run --cgroups=disabled -d --rm');
-      }
-    );
+      expect(run('win32')).toContain('--cgroups=disabled');
+      expect(run('linux')).not.toContain('--cgroups=');
+      expect(run('darwin')).not.toContain('--cgroups=');
+    });
 
     it('uses -v for home volume (not --mount)', () => {
       const script = generateLaunchScript(
