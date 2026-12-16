@@ -1093,7 +1093,7 @@ export class SessionWindow implements IDisposable {
       ...jupyter,
       detail: jupyter.detail + homeNotice
     });
-    let status = await lab.waitForWorkspace(25000);
+    let status = await lab.waitForWorkspace(60000);
     if (!isCurrent()) return;
     if (status !== 'ready') {
       this._progressView.setStartupProgress({

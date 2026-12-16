@@ -70,7 +70,6 @@ export enum SettingType {
   overrideDefaultServerArgs = 'overrideDefaultServerArgs',
   serverEnvVars = 'serverEnvVars',
   engineType = 'engineType',
-  gpuAcceleration = 'gpuAcceleration',
   startupMode = 'startupMode',
 
   ctrlWBehavior = 'ctrlWBehavior',
@@ -142,7 +141,6 @@ export class UserSettings {
       }),
       serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
       engineType: new Setting<EngineType>(EngineType.Docker),
-      gpuAcceleration: new Setting<boolean | undefined>(undefined),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),
       ctrlWBehavior: new Setting<CtrlWBehavior>(CtrlWBehavior.CloseTab),
@@ -159,10 +157,6 @@ export class UserSettings {
 
   getValue(setting: SettingType) {
     return this._settings[setting].value;
-  }
-
-  getGPUAccelerationPreference(): boolean | undefined {
-    return this._settings[SettingType.gpuAcceleration].value;
   }
 
   setValue(setting: SettingType, value: any) {

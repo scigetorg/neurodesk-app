@@ -867,7 +867,6 @@ export class JupyterServer {
         directory: this._info.serverArgs
           ? resolveWorkingDirectory(this._info.serverArgs)
           : '',
-        gpu: userSettings.getGPUAccelerationPreference(),
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
         env: this._info.serverEnvVars,
         appTitle

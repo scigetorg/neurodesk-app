@@ -32,7 +32,6 @@ export class SettingsDialog {
 
     const {
       engineType,
-      gpuAcceleration,
       startupMode,
       cvmfsMode,
       theme,
@@ -209,12 +208,6 @@ export class SettingsDialog {
                 <jp-radio name="engine-type" value="crumblecracker" <%= engineType === 'crumblecracker' ? 'checked' : '' %>>CrumbleCracker</jp-radio>
                 </jp-radio-group>
 
-              <jp-radio-group id="gpu-acceleration" orientation="horizontal">
-                <label slot="label">Native desktop GPU acceleration (CrumbleCracker, next session)</label>
-                <jp-radio value="auto" <%= gpuAcceleration === undefined ? 'checked' : '' %>>Auto</jp-radio>
-                <jp-radio value="on" <%= gpuAcceleration === true ? 'checked' : '' %>>On</jp-radio>
-                <jp-radio value="off" <%= gpuAcceleration === false ? 'checked' : '' %>>Off</jp-radio>
-              </jp-radio-group>
               <jp-radio-group orientation="horizontal">
                 <label slot="label">On startup</label>
                 <jp-radio name="startup-mode" value="welcome-page" <%= startupMode === 'welcome-page' ? 'checked' : '' %>>Show welcome page</jp-radio>
@@ -431,8 +424,6 @@ export class SettingsDialog {
         function handleApply() {
           const engineType = document.querySelector('jp-radio[name="engine-type"].checked').value;
           window.electronAPI.setEngineType(engineType);
-          const gpu = document.querySelector('#gpu-acceleration jp-radio.checked').value;
-          window.electronAPI.setGPUAcceleration(gpu === 'auto' ? null : gpu === 'on');
           const startupMode = document.querySelector('jp-radio[name="startup-mode"].checked').value;
           window.electronAPI.setStartupMode(startupMode);
           const cvmfsMode = document.querySelector('jp-radio[name="cvmfs-mode"].checked').value;
@@ -472,7 +463,6 @@ export class SettingsDialog {
     `;
     this._pageBody = ejs.render(template, {
       engineType,
-      gpuAcceleration,
       startupMode,
       cvmfsMode,
       theme,
@@ -520,7 +510,6 @@ export namespace SettingsDialog {
   export interface IOptions {
     isDarkTheme: boolean;
     engineType: EngineType;
-    gpuAcceleration?: boolean;
     startupMode: StartupMode;
     cvmfsMode: CvmfsMode;
     theme: ThemeType;

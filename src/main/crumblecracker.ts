@@ -20,7 +20,6 @@ export interface ICrumbleStart {
   storageMount: string;
   directory: string;
   port: number;
-  gpu?: boolean;
   cvmfs: boolean;
   memory?: number;
   cpus?: number;
@@ -250,10 +249,7 @@ export class CrumbleCracker {
     try {
       const info = await this.api('/v1/info');
       this.canFocusGlass = info.capabilities.glass_focus === true;
-      if (
-        !info.capabilities.jupyter_first ||
-        (options.gpu && !info.capabilities.gpu_acceleration)
-      ) {
+      if (!info.capabilities.jupyter_first) {
         throw new Error(
           'This CrumbleCracker build does not support the selected configuration'
         );
@@ -304,7 +300,7 @@ export class CrumbleCracker {
               : [])
           ],
           network: { enabled: true, allow_internet: true },
-          display: { width: 1440, height: 900, gpu_acceleration: options.gpu },
+          display: { width: 1440, height: 900, gpu_acceleration: false },
           cvmfs: { enabled: options.cvmfs },
           jupyter: { host_port: options.port },
           env: options.env || {},
@@ -320,6 +316,16 @@ export class CrumbleCracker {
         throw new Error('Backend returned invalid Jupyter connection details');
       }
       this.vm = result.vm_id;
+      // DEBUG(/data share): remove after diagnosis.
+      const vmState = await this.api(`/v1/vms/${this.vm}`);
+      require('electron-log').info(
+        'DEBUG crumble shares requested=',
+        JSON.stringify(options.directory),
+        'backend=',
+        JSON.stringify(vmState.config?.shares),
+        'storage=',
+        JSON.stringify(vmState.config?.storage)
+      );
       return { ...result.jupyter, imageDigest: image.digest };
     } catch (error) {
       await this.stop();

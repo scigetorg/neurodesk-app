@@ -10,7 +10,6 @@ const options = {
   storageMount: 'microscopy-storage',
   directory: '/data',
   port: 18888,
-  gpu: true,
   cvmfs: false
 };
 let directory: string;
@@ -42,7 +41,7 @@ test('starts authenticated Jupyter first, defers and coalesces desktop activatio
     expect(result.token).toHaveLength(64);
     expect(calls().some(call => call.path.endsWith('/glass'))).toBe(false);
     const vm = calls().find(call => call.path === '/v1/vms').body;
-    expect(vm.display.gpu_acceleration).toBe(true);
+    expect(vm.display.gpu_acceleration).toBe(false);
     expect(vm.home).toEqual(
       process.platform === 'win32'
         ? { mode: 'ephemeral' }
@@ -117,11 +116,9 @@ test('does not expose a host data share when none is configured', async () => {
     await client.start({
       ...options,
       directory: '',
-      gpu: undefined,
       cvmfs: true
     });
     const vm = calls().find(call => call.path === '/v1/vms').body;
-    expect(vm.display).not.toHaveProperty('gpu_acceleration');
     expect(vm.cvmfs.enabled).toBe(true);
     expect(calls().find(call => call.path === '/v1/vms').body.shares).toEqual([
       {

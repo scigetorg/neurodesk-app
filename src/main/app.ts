@@ -400,7 +400,6 @@ export class JupyterApplication implements IApplication, IDisposable {
     const dialog = new SettingsDialog({
       isDarkTheme: this._isDarkTheme,
       engineType: settings.getValue(SettingType.engineType),
-      gpuAcceleration: settings.getGPUAccelerationPreference(),
       startupMode: settings.getValue(SettingType.startupMode),
       cvmfsMode: settings.getValue(SettingType.cvmfsMode),
       theme: settings.getValue(SettingType.theme),
@@ -743,17 +742,6 @@ export class JupyterApplication implements IApplication, IDisposable {
       }
     );
 
-    this._evm.registerEventHandler(
-      EventTypeMain.SetGPUAcceleration,
-      (_event, enabled) => {
-        if (enabled === null || typeof enabled === 'boolean') {
-          userSettings.setValue(
-            SettingType.gpuAcceleration,
-            enabled ?? undefined
-          );
-        }
-      }
-    );
     this._evm.registerEventHandler(
       EventTypeMain.SetEngineType,
       (_event, mode) => {
