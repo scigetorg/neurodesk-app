@@ -7,6 +7,7 @@ const options = {
   image: 'docker-archive:/candidate.tar',
   name: 'test',
   storage: '/storage',
+  storageMount: 'microscopy-storage',
   directory: '/data',
   port: 18888,
   gpu: true,
@@ -48,6 +49,14 @@ test('starts authenticated Jupyter first, defers and coalesces desktop activatio
         : { mode: 'persistent', id: options.name }
     );
     expect(vm.jupyter.host_port).toBe(options.port);
+    expect(vm.shares).toEqual([
+      {
+        host_path: '/storage',
+        guest_path: '/home/jovyan/microscopy-storage',
+        read_only: false
+      },
+      { host_path: '/data', guest_path: '/data', read_only: false }
+    ]);
     await Promise.all([client.openDesktop(), client.openDesktop()]);
     await client.openDesktop();
     expect(calls().filter(call => call.path.endsWith('/glass'))).toHaveLength(
@@ -114,9 +123,13 @@ test('does not expose a host data share when none is configured', async () => {
     const vm = calls().find(call => call.path === '/v1/vms').body;
     expect(vm.display).not.toHaveProperty('gpu_acceleration');
     expect(vm.cvmfs.enabled).toBe(true);
-    expect(calls().find(call => call.path === '/v1/vms').body.shares).toEqual(
-      []
-    );
+    expect(calls().find(call => call.path === '/v1/vms').body.shares).toEqual([
+      {
+        host_path: '/storage',
+        guest_path: '/home/jovyan/microscopy-storage',
+        read_only: false
+      }
+    ]);
   } finally {
     await client.stop();
   }

@@ -857,6 +857,7 @@ export class JupyterServer {
           config.getImageName(),
         name,
         port: this._info.port,
+        storageMount: config.getDefaultStorageMount(),
         storage:
           userSettings.getValue(SettingType.neurodesktopStorageDirectory) ||
           getDefaultStorageDirectory(

@@ -17,6 +17,7 @@ export interface ICrumbleStart {
   image: string;
   name: string;
   storage: string;
+  storageMount: string;
   directory: string;
   port: number;
   gpu?: boolean;
@@ -285,15 +286,23 @@ export class CrumbleCracker {
               ? { mode: 'ephemeral' }
               : { mode: 'persistent', id: options.name },
           storage: { host_path: options.storage, create: true },
-          shares: options.directory
-            ? [
-                {
-                  host_path: options.directory,
-                  guest_path: '/data',
-                  read_only: false
-                }
-              ]
-            : [],
+          // Same host dir also appears at ~/<storageMount>, where users expect it.
+          shares: [
+            {
+              host_path: options.storage,
+              guest_path: `/home/jovyan/${options.storageMount}`,
+              read_only: false
+            },
+            ...(options.directory
+              ? [
+                  {
+                    host_path: options.directory,
+                    guest_path: '/data',
+                    read_only: false
+                  }
+                ]
+              : [])
+          ],
           network: { enabled: true, allow_internet: true },
           display: { width: 1440, height: 900, gpu_acceleration: options.gpu },
           cvmfs: { enabled: options.cvmfs },
