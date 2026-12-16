@@ -615,18 +615,24 @@ jobs:
           KID=$(curl -sf -X POST -H 'Content-Type: application/json' \
                 -d "{\"name\": \"$KERNEL\"}" "$API/kernels?token=$TOKEN" \
                 | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-          for i in $(seq 1 30); do
-            STATE=$(curl -sf "$API/kernels/$KID?token=$TOKEN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_state"])')
-            [ "$STATE" = "idle" ] && break
-            sleep 2
-          done
-          curl -sf -X DELETE "$API/kernels/$KID?token=$TOKEN" || true
-          if [ "$STATE" = "idle" ]; then
-            echo "PASS: Kernel $KERNEL started"
+          # REST execution_state stays 'starting' until a client talks to the kernel
+          # (ipykernel 7 sends no idle on its own), so send kernel_info and require a reply.
+          if $ENGINE exec -u jovyan "$CONTAINER_NAME" python -c "
+          import os, jupyter_client
+          from jupyter_core.paths import jupyter_runtime_dir
+          c = jupyter_client.BlockingKernelClient()
+          c.load_connection_file(os.path.join(jupyter_runtime_dir(), 'kernel-$KID.json'))
+          c.start_channels()
+          assert c.kernel_info(reply=True, timeout=60)['content']['status'] == 'ok'
+          "; then
+            echo "PASS: Kernel $KERNEL started and replied"
+            RC=0
           else
-            echo "FAIL: Kernel $KERNEL stuck in state '$STATE'"
-            exit 1
+            echo "FAIL: Kernel $KERNEL did not reply to kernel_info"
+            RC=1
           fi
+          curl -sf -X DELETE "$API/kernels/$KID?token=$TOKEN" || true
+          exit $RC
 
       # ───────────────────────────────────────────────
       # Shutdown test
