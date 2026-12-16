@@ -36,6 +36,24 @@ jobs:
               os: ubuntu-22.04,
               engine: docker,
               artifact: ScigetApp-debian-installer-x64,
+              app: neuroimaging,
+              container: neurodesktop,
+              storage: neurodesktop-storage,
+              volume: neurodesk-home,
+            }
+          # scidesktop flavour: non-root image from a different registry, no
+          # /opt/tests or Lmod, so it gets image-agnostic smoke tests instead.
+          - {
+              platform: linux-64,
+              platform_name: Linux x64,
+              os: ubuntu-22.04,
+              engine: docker,
+              artifact: ScigetApp-debian-installer-x64,
+              app: microscopy,
+              container: microscopy,
+              storage: microscopy-storage,
+              volume: microscopy-home,
+              image: ghcr.io/scigetorg/microdesktop:latest,
             }
 
     runs-on: ${{ matrix.cfg.os }}
@@ -69,6 +87,16 @@ jobs:
         if: matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman'
         run: |
           ENGINE="${{ matrix.cfg.engine }}"
+          LOG="/tmp/prepull.log"
+
+          if [ -n "${{ matrix.cfg.image }}" ]; then
+            SHORT_IMAGE="${{ matrix.cfg.image }}"
+            nohup "$ENGINE" pull "$SHORT_IMAGE" > "$LOG" 2>&1 &
+            echo "pid=$!" >> "$GITHUB_OUTPUT"
+            echo "short_image=$SHORT_IMAGE" >> "$GITHUB_OUTPUT"
+            echo "log=$LOG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           TAG=$(grep -E '^[[:space:]]*defaultVersion:' container_installer/neurodesk.yml \
                 | head -1 | cut -d'"' -f2)
@@ -80,7 +108,6 @@ jobs:
           # Match server.ts:165 (`vnmd/neurodesktop:${tag}`) for this version.
           SHORT_IMAGE="vnmd/neurodesktop:${TAG}"
           PULL_IMAGE="docker.io/${SHORT_IMAGE}"
-          LOG="/tmp/prepull.log"
 
           echo "Pre-pulling $PULL_IMAGE in background..."
           nohup "$ENGINE" pull "$PULL_IMAGE" > "$LOG" 2>&1 &
@@ -219,8 +246,8 @@ jobs:
           cat "$SETTINGS_DIR/settings.json"
 
           # Create storage and working directories
-          mkdir -p ~/neurodesktop-storage
-          chmod 777 ~/neurodesktop-storage
+          mkdir -p ~/${{ matrix.cfg.storage }}
+          chmod 777 ~/${{ matrix.cfg.storage }}
           mkdir -p "$WORKING_DIR"
 
       # Join the background pre-pull before launching, so the app never races a
@@ -309,8 +336,8 @@ jobs:
           echo "app_log=$APP_LOG" >> "$GITHUB_OUTPUT"
           echo "Launched app with PID $APP_PID, engine=${{ matrix.cfg.engine }}, working dir: $WORKING_DIR"
 
-      - name: 'Select Neurodesk mini app for local launch'
-        run: python3 scripts/select_e2e_mini_app.py neuroimaging --port 9222
+      - name: 'Select ${{ matrix.cfg.app }} mini app for local launch'
+        run: python3 scripts/select_e2e_mini_app.py ${{ matrix.cfg.app }} --port 9222
 
       # ───────────────────────────────────────────────
       # App orchestration tests
@@ -353,7 +380,7 @@ jobs:
             fi
 
             if [ "$ENGINE" = "docker" ] || [ "$ENGINE" = "podman" ]; then
-              CONTAINER=$($ENGINE ps --filter "name=neurodesktop" --format "{{.Names}}" | head -1)
+              CONTAINER=$($ENGINE ps --filter "name=${{ matrix.cfg.container }}" --format "{{.Names}}" | head -1)
               if [ -n "$CONTAINER" ]; then
                 # Read the port from the user-scoped container's published port mapping.
                 PORT=$($ENGINE inspect "$CONTAINER" --format '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostPort}}{{"\n"}}{{end}}{{end}}' | grep -oE '[0-9]+' | head -1)
@@ -368,7 +395,7 @@ jobs:
           done
 
           if [ -z "$CONTAINER" ]; then
-            echo "FAIL: No neurodesktop container appeared within 30 minutes"
+            echo "FAIL: No ${{ matrix.cfg.container }} container appeared within 30 minutes"
             echo "=== App process status ==="
             ps -p "$APP_PID" -o pid,stat,command 2>/dev/null || echo "App process no longer running"
             exit 1
@@ -414,11 +441,11 @@ jobs:
           echo "=== Volume mounts ==="
           $ENGINE inspect "$CONTAINER_NAME" --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'
 
-          # Verify neurodesktop-storage mount
-          if $ENGINE inspect "$CONTAINER_NAME" --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' | grep -q '/neurodesktop-storage'; then
-            echo "PASS: /neurodesktop-storage mount present"
+          # Verify storage mount
+          if $ENGINE inspect "$CONTAINER_NAME" --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' | grep -qx '/${{ matrix.cfg.storage }}'; then
+            echo "PASS: /${{ matrix.cfg.storage }} mount present"
           else
-            echo "FAIL: /neurodesktop-storage mount missing"
+            echo "FAIL: /${{ matrix.cfg.storage }} mount missing"
             exit 1
           fi
 
@@ -475,7 +502,7 @@ jobs:
       # Warm the real catalog with its own bounded network budget; do not
       # skip the test, retry pytest, or modify the installed image test suite.
       - name: 'Wait for module catalog readiness (Docker/Podman)'
-        if: matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman'
+        if: matrix.cfg.app == 'neuroimaging' && (matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman')
         timeout-minutes: 6
         run: |
           ENGINE="${{ matrix.cfg.engine }}"
@@ -492,7 +519,7 @@ jobs:
           echo 'PASS: Module catalog is ready'
 
       - name: 'Test: Unit tests inside container via pytest (Docker/Podman)'
-        if: matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman'
+        if: matrix.cfg.app == 'neuroimaging' && (matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman')
         run: |
           ENGINE="${{ matrix.cfg.engine }}"
           CONTAINER_NAME=${{ steps.container.outputs.container }}
@@ -525,6 +552,81 @@ jobs:
             pytest /opt/tests/ -v
 
           echo 'PASS: All unit tests passed'
+
+      - name: 'Test: scidesktop image smoke tests (Docker/Podman)'
+        if: matrix.cfg.app != 'neuroimaging' && (matrix.cfg.engine == 'docker' || matrix.cfg.engine == 'podman')
+        run: |
+          ENGINE="${{ matrix.cfg.engine }}"
+          CONTAINER_NAME=${{ steps.container.outputs.container }}
+          STORAGE="${{ matrix.cfg.storage }}"
+          PORT=${{ steps.container.outputs.port }}
+          TOKEN=${{ steps.container.outputs.token }}
+
+          # The app launched the image it was asked for, not a neurodesktop fallback.
+          IMAGE=$($ENGINE inspect "$CONTAINER_NAME" --format '{{.Config.Image}}')
+          EXPECTED="${{ matrix.cfg.image }}"
+          # Compare repositories only: the app may select a tag other than the pre-pulled one.
+          if [ "${IMAGE%:*}" = "${EXPECTED%:*}" ]; then
+            echo "PASS: Container runs $IMAGE"
+          else
+            echo "FAIL: Container runs $IMAGE, expected ${EXPECTED%:*}:<tag>"
+            exit 1
+          fi
+
+          FLAVOUR=$($ENGINE exec "$CONTAINER_NAME" printenv SCIDESKTOP_FLAVOUR || true)
+          if [ -n "$FLAVOUR" ]; then
+            echo "PASS: SCIDESKTOP_FLAVOUR=$FLAVOUR"
+          else
+            echo "FAIL: SCIDESKTOP_FLAVOUR not set - not a scidesktop image"
+            exit 1
+          fi
+
+          # Storage round-trip: host -> container and container -> host.
+          echo "from-host" > ~/"$STORAGE"/ci-host-test.txt
+          if [ "$($ENGINE exec -u jovyan "$CONTAINER_NAME" cat /"$STORAGE"/ci-host-test.txt)" = "from-host" ]; then
+            echo "PASS: Host file visible in /$STORAGE"
+          else
+            echo "FAIL: Host file not visible in /$STORAGE"
+            exit 1
+          fi
+          $ENGINE exec -u jovyan "$CONTAINER_NAME" bash -c "echo from-container > /$STORAGE/ci-test.txt"
+          if [ "$(cat ~/"$STORAGE"/ci-test.txt)" = "from-container" ]; then
+            echo "PASS: Container file visible on host"
+          else
+            echo "FAIL: Container file not visible on host ~/$STORAGE"
+            exit 1
+          fi
+
+          # jovyan owns its home on the persistent volume (fixPermissionsCmd in server.ts).
+          if $ENGINE exec -u jovyan "$CONTAINER_NAME" bash -c 'mkdir -p ~/.cache/ci-test && rmdir ~/.cache/ci-test'; then
+            echo "PASS: /home/jovyan is writable"
+          else
+            echo "FAIL: /home/jovyan is not writable by jovyan"
+            exit 1
+          fi
+
+          # Jupyter serves at least one kernel and can start it.
+          API="http://127.0.0.1:${PORT}/api"
+          KERNEL=$(curl -sf "$API/kernelspecs?token=$TOKEN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["default"])')
+          if [ -z "$KERNEL" ]; then
+            echo "FAIL: No default kernelspec"
+            exit 1
+          fi
+          KID=$(curl -sf -X POST -H 'Content-Type: application/json' \
+                -d "{\"name\": \"$KERNEL\"}" "$API/kernels?token=$TOKEN" \
+                | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 30); do
+            STATE=$(curl -sf "$API/kernels/$KID?token=$TOKEN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_state"])')
+            [ "$STATE" = "idle" ] && break
+            sleep 2
+          done
+          curl -sf -X DELETE "$API/kernels/$KID?token=$TOKEN" || true
+          if [ "$STATE" = "idle" ]; then
+            echo "PASS: Kernel $KERNEL started"
+          else
+            echo "FAIL: Kernel $KERNEL stuck in state '$STATE'"
+            exit 1
+          fi
 
       # ───────────────────────────────────────────────
       # Shutdown test
@@ -615,10 +717,10 @@ jobs:
           # Remove any leftover containers (Docker/Podman)
           if [ "$ENGINE" = "docker" ] || [ "$ENGINE" = "podman" ]; then
             if $ENGINE info &>/dev/null; then
-              $ENGINE ps -a --filter "name=neurodesktop" --format "{{.Names}}" | while read name; do
+              $ENGINE ps -a --filter "name=${{ matrix.cfg.container }}" --format "{{.Names}}" | while read name; do
                 $ENGINE rm -f "$name" 2>/dev/null || true
               done
-              $ENGINE volume rm neurodesk-home 2>/dev/null || true
+              $ENGINE volume rm ${{ matrix.cfg.volume }} 2>/dev/null || true
             else
               echo "Docker/Podman daemon not available — skipping container cleanup"
             fi
@@ -627,4 +729,5 @@ jobs:
           # Clean up test files
           WORKING_DIR="${{ steps.app.outputs.working_dir }}"
           rm -rf "$WORKING_DIR" 2>/dev/null || true
-          rm -rf ~/neurodesktop-storage/ci-test.txt ~/neurodesktop-storage/ci-host-test.txt ~/neurodesktop-storage/ci-subdir 2>/dev/null || true
+          STORAGE=~/${{ matrix.cfg.storage }}
+          rm -rf "$STORAGE"/ci-test.txt "$STORAGE"/ci-host-test.txt "$STORAGE"/ci-subdir 2>/dev/null || true
