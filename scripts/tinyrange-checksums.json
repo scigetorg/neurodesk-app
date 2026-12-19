@@ -1,0 +1,8 @@
+{
+  "0.4.0": {
+    "darwin-arm64": "5773343b8dc08e1cd74db6654a7f6ae574a092d999802bf17c04b0bc2a0f3ec9",
+    "linux-amd64": "43c7afabb14b616809da75f90f44f13d586a53ed2d6528561d6df74907ed24d3",
+    "linux-arm64": "928fc828bd75552e2e4c8d9d488afe4c5c8fb11741fa05173d690ff71b3bc587",
+    "windows-amd64": "79cd405a56dcca3eeeb2aaaca74cc0b678c3cc664a0c8fc6d4ed4eb826394a56"
+  }
+}

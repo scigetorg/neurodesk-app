@@ -1,9 +1,14 @@
-import { app, Menu, MenuItem } from 'electron';
+import { app, Menu, MenuItem, session } from 'electron';
 import log, { LevelOption } from 'electron-log';
 import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, isDevMode, waitForFunction } from './utils';
+import {
+  configureSessionPermissions,
+  getAppDir,
+  isDevMode,
+  waitForFunction
+} from './utils';
 import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
@@ -275,11 +280,16 @@ function setApplicationMenu() {
   Menu.setApplicationMenu(menu);
 }
 
-// Defense-in-depth: never allow <webview> attachment in any WebContents.
+// Defense-in-depth: never allow <webview> attachment in any WebContents,
+// and enforce deny-by-default browser permissions on every Electron session.
 app.on('web-contents-created', (_event, contents) => {
   contents.on('will-attach-webview', event => {
     event.preventDefault();
   });
+});
+
+app.on('session-created', ses => {
+  configureSessionPermissions(ses);
 });
 
 // Ensure SIGTERM/SIGHUP trigger Electron's will-quit flow so that
@@ -297,6 +307,7 @@ for (const sig of ['SIGTERM', 'SIGHUP'] as const) {
  * ready.
  */
 app.on('ready', () => {
+  configureSessionPermissions(session.defaultSession);
   handleMultipleAppInstances()
     .then(() => {
       setApplicationMenu();

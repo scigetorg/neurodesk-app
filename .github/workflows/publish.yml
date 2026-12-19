@@ -10,10 +10,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       matrix:
         cfg:
@@ -30,10 +34,10 @@ jobs:
         shell: bash -el {0}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.x'
           cache: 'yarn'
@@ -61,13 +65,10 @@ jobs:
 
       - name: Install TinyRange
         run: |
-          echo $(ls)
-          curl -fsSL -o tinyrange.zip "https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip"
-          unzip tinyrange.zip
-          echo $(ls)
+          python scripts/download_tinyrange.py --target "${{ matrix.cfg.tinyrange_os }}" --version "${{ steps.package-info.outputs.tinyrange_version }}"
 
       - name: 'Find Release with tag v${{ steps.package-info.outputs.version}}'
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         id: release-exists
         env:
           APP_VERSION: ${{ steps.package-info.outputs.version}}
@@ -111,7 +112,7 @@ jobs:
 
       - name: Upload Debian x64 Installer
         if: matrix.cfg.platform == 'linux-64'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-debian-installer-x64
           path: |
@@ -119,7 +120,7 @@ jobs:
 
       - name: Upload Fedora x64 Installer
         if: matrix.cfg.platform == 'linux-64'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-fedora-installer-x64
           path: |
@@ -127,7 +128,7 @@ jobs:
 
       - name: Upload Debian arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-debian-installer-arm64
           path: |
@@ -135,7 +136,7 @@ jobs:
 
       - name: Upload Fedora arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-fedora-installer-arm64
           path: |
@@ -143,7 +144,7 @@ jobs:
 
       - name: Upload macOS x64 Installer
         if: matrix.cfg.platform == 'mac'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-mac-installer-x64
           path: |
@@ -151,7 +152,7 @@ jobs:
 
       - name: Upload macOS arm64 Installer
         if: matrix.cfg.platform == 'mac'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-mac-installer-arm64
           path: |
@@ -159,15 +160,43 @@ jobs:
 
       - name: Upload Windows Installer
         if: matrix.cfg.platform == 'win'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ScigetApp-windows-installer
           path: |
             dist/ScigetApp-Setup.exe
 
+      - name: Generate release SHA-256 checksums
+        if: github.event_name != 'pull_request' && steps.release-exists.outputs.result == 'true'
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          patterns = ['*.deb', '*.rpm', '*.dmg', '*.zip', '*-Setup.exe']
+          dist = Path('dist')
+          files = sorted({p for pat in patterns for p in dist.glob(pat)})
+          lines = []
+          for p in files:
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f'{h}  {p.name}')
+          (dist / 'SHA256SUMS-${{ matrix.cfg.platform }}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          PY
+
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request' && steps.release-exists.outputs.result == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.dmg
+            dist/*.zip
+            dist/*-Setup.exe
+
       - name: Upload Debian Installer x64 as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.deb
@@ -177,7 +206,7 @@ jobs:
 
       - name: Upload Fedora Installer x64 as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.rpm
@@ -187,7 +216,7 @@ jobs:
 
       - name: Upload Debian Installer arm64 as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.deb
@@ -197,7 +226,7 @@ jobs:
 
       - name: Upload Fedora Installer arm64 as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.rpm
@@ -207,7 +236,7 @@ jobs:
 
       - name: Upload macOS x64 Installer as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-x64.dmg
@@ -217,7 +246,7 @@ jobs:
 
       - name: Upload macOS arm64 Installer as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-arm64.dmg
@@ -227,7 +256,7 @@ jobs:
 
       - name: Upload macOS x64 App as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-x64.zip
@@ -237,7 +266,7 @@ jobs:
 
       - name: Upload macOS arm64 App as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-arm64.zip
@@ -247,7 +276,7 @@ jobs:
 
       - name: Upload Windows Installer as Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-Setup.exe
@@ -257,11 +286,21 @@ jobs:
 
       - name: Upload latest.yml Release asset
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/latest.yml
           asset_name: latest.yml
+          tag: v${{ steps.package-info.outputs.version}}
+          overwrite: true
+
+      - name: Upload SHA-256 Checksums as Release asset
+        if: github.event_name != 'pull_request' && steps.release-exists.outputs.result == 'true'
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/SHA256SUMS-${{ matrix.cfg.platform }}.txt
+          asset_name: SHA256SUMS-${{ matrix.cfg.platform }}.txt
           tag: v${{ steps.package-info.outputs.version}}
           overwrite: true
 

@@ -163,6 +163,61 @@ export function attachInternalViewNavigationGuard(
   });
 }
 
+const ALLOWED_WEB_PERMISSIONS = new Set<string>([
+  'clipboard-sanitized-write',
+  'clipboard-read',
+  'fullscreen'
+]);
+
+/**
+ * Explicit allowlist for Chromium browser permissions requested by JupyterLab
+ * or remote servers. Denies camera/mic, geolocation, USB/HID/serial, MIDI,
+ * notifications, and non-http(s) origins by default.
+ */
+export function isPermissionAllowed(
+  permission: string,
+  requestingUrl: string | undefined | null
+): boolean {
+  return (
+    ALLOWED_WEB_PERMISSIONS.has(permission) && isAllowedHttpUrl(requestingUrl)
+  );
+}
+
+/**
+ * Install deny-by-default permission request and check handlers on a session.
+ */
+export function configureSessionPermissions(ses: Electron.Session): void {
+  const isAllowedForWebContents = (
+    webContents: Electron.WebContents | null | undefined,
+    permission: string,
+    requestingUrl: string | undefined | null
+  ): boolean => {
+    const pageUrl = webContents?.getURL?.();
+    const targetUrl = requestingUrl || pageUrl;
+    if (!isPermissionAllowed(permission, targetUrl)) {
+      return false;
+    }
+    // Block cross-origin iframes (e.g. embedded notebook outputs) from
+    // inheriting clipboard or fullscreen permissions from the host page.
+    if (isAllowedHttpUrl(pageUrl)) {
+      return isSameServerOrigin(targetUrl, pageUrl);
+    }
+    return true;
+  };
+
+  ses.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      callback(
+        isAllowedForWebContents(webContents, permission, details?.requestingUrl)
+      );
+    }
+  );
+
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    return isAllowedForWebContents(webContents, permission, requestingOrigin);
+  });
+}
+
 export function clearSession(session: Electron.Session): Promise<void> {
   return new Promise((resolve, reject) => {
     try {

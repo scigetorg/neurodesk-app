@@ -47,6 +47,16 @@
     "appId": "org.neurodesk.neurodeskapp",
     "productName": "ScigetApp",
     "artifactName": "${productName}.${ext}",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false,
+      "resetAdHocDarwinSignature": true
+    },
     "directories": {
       "buildResources": "dist-resources"
     },

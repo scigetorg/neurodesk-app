@@ -272,14 +272,9 @@ export function getNeurodesktopStoragePath(): string {
 function createNeurodesktopStorage() {
   const storagePath = getNeurodesktopStoragePath();
   if (!fs.existsSync(storagePath)) {
+    // Do not force 0o700 or 0o777 here before the user has selected an engine;
+    // createLaunchScript applies the engine-appropriate permissions at launch.
     fs.mkdirSync(storagePath, { recursive: true });
-    if (process.platform === 'linux') {
-      try {
-        fs.chmodSync(storagePath, 0o777);
-      } catch (error) {
-        log.warn(`Could not chmod storage directory ${storagePath}: ${error}`);
-      }
-    }
   }
 }
 

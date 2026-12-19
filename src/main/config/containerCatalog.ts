@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
@@ -7,6 +8,7 @@ import {
   CATALOG_SCHEMA_VERSION,
   IContainerCatalogEntry,
   isEntryCompatible,
+  isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
 } from './containerCatalogSchema';
@@ -53,7 +55,28 @@ export interface IContainerCatalogOptions {
   ttlMs?: number;
   /** Replaceable for tests and for the local-file override. */
   fetchText?: (url: string) => Promise<string>;
+  /** Optional Ed25519 SPKI public key (PEM) for verifying `<url>.sig` (base64). */
+  publicKeyPem?: string;
   now?: () => number;
+}
+
+/**
+ * Verify a base64-encoded Ed25519 detached signature over a raw catalog payload.
+ */
+export function verifyCatalogSignature(
+  payload: string,
+  signatureBase64: string,
+  publicKeyPem: string
+): boolean {
+  try {
+    const sig = Buffer.from(signatureBase64.trim(), 'base64');
+    if (sig.length !== 64) {
+      return false;
+    }
+    return crypto.verify(null, Buffer.from(payload, 'utf8'), publicKeyPem, sig);
+  } catch {
+    return false;
+  }
 }
 
 interface ICacheFile {
@@ -142,7 +165,19 @@ export class ContainerCatalog {
 
     let raw: unknown;
     try {
-      const text = await (this._options.fetchText ?? defaultFetch)(url);
+      const fetcher = this._options.fetchText ?? defaultFetch;
+      const text = await fetcher(url);
+      if (this._options.publicKeyPem) {
+        const sigText = await fetcher(`${url}.sig`);
+        if (
+          !verifyCatalogSignature(text, sigText, this._options.publicKeyPem)
+        ) {
+          log.warn(
+            `Container catalog signature verification failed, keeping ${this._source}`
+          );
+          return;
+        }
+      }
       raw = JSON.parse(text);
     } catch (error) {
       log.warn(
@@ -189,6 +224,11 @@ export class ContainerCatalog {
     const result = validateCatalogEntry(id, rawEntry);
     if (result.ok === true) {
       if (isEntryCompatible(result.entry, this._options.appVersion)) {
+        if (!isTrustedRegistry(result.entry.registry)) {
+          log.warn(
+            `Remote container ${id} references non-standard registry: ${result.entry.registry}`
+          );
+        }
         return result.entry;
       }
       log.info(

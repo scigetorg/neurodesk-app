@@ -1,9 +1,18 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { app, ipcMain, shell } from 'electron';
 import { EventManager } from '../eventmanager';
 import { EventTypeMain } from '../eventtypes';
+import {
+  ContainerCatalog,
+  verifyCatalogSignature
+} from '../config/containerCatalog';
+import {
+  isTrustedRegistry,
+  validateCatalogEntry
+} from '../config/containerCatalogSchema';
 import {
   CvmfsMode,
   EngineType,
@@ -17,15 +26,20 @@ import {
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import {
   buildSharedHostProbeCommand,
+  detectRootlessDocker,
   generateLaunchScript,
+  parseOsReleaseVersion,
   redactLaunchScriptForLog,
   resolveContainerName,
+  storageDirectoryModeForEngine,
   validateHostPath
 } from '../server';
 import {
   attachInternalViewNavigationGuard,
+  configureSessionPermissions,
   escapeHtml,
   isAllowedHttpUrl,
+  isPermissionAllowed,
   isSameServerOrigin,
   redactUrlForLog
 } from '../utils';
@@ -362,5 +376,303 @@ describe('customRelaunch', () => {
       process.argv = origArgv;
       spawnSpy.mockRestore();
     }
+  });
+});
+
+describe('Session permissions policy', () => {
+  it('allows only clipboard and fullscreen on http/https origins', () => {
+    expect(
+      isPermissionAllowed('clipboard-sanitized-write', 'http://127.0.0.1:8888')
+    ).toBe(true);
+    expect(
+      isPermissionAllowed('clipboard-read', 'https://play.neurodesk.org/lab')
+    ).toBe(true);
+    expect(
+      isPermissionAllowed('fullscreen', 'https://play.neurodesk.org/lab')
+    ).toBe(true);
+
+    expect(isPermissionAllowed('media', 'https://play.neurodesk.org/lab')).toBe(
+      false
+    );
+    expect(
+      isPermissionAllowed('geolocation', 'https://play.neurodesk.org/lab')
+    ).toBe(false);
+    expect(isPermissionAllowed('usb', 'http://127.0.0.1:8888')).toBe(false);
+    expect(isPermissionAllowed('notifications', 'http://127.0.0.1:8888')).toBe(
+      false
+    );
+    expect(
+      isPermissionAllowed('clipboard-sanitized-write', 'file:///etc/passwd')
+    ).toBe(false);
+    expect(isPermissionAllowed('fullscreen', 'data:text/html,hi')).toBe(false);
+  });
+
+  it('installs request and check handlers on Electron sessions', () => {
+    let requestHandler: any;
+    let checkHandler: any;
+    const fakeSession = {
+      setPermissionRequestHandler: jest.fn(fn => {
+        requestHandler = fn;
+      }),
+      setPermissionCheckHandler: jest.fn(fn => {
+        checkHandler = fn;
+      })
+    };
+
+    configureSessionPermissions((fakeSession as unknown) as Electron.Session);
+
+    const cb = jest.fn();
+    requestHandler({ getURL: () => 'http://127.0.0.1:8888/lab' }, 'media', cb, {
+      requestingUrl: 'http://127.0.0.1:8888/lab'
+    });
+    expect(cb).toHaveBeenCalledWith(false);
+
+    cb.mockClear();
+    requestHandler(
+      { getURL: () => 'http://127.0.0.1:8888/lab' },
+      'clipboard-sanitized-write',
+      cb,
+      { requestingUrl: 'http://127.0.0.1:8888/lab' }
+    );
+    expect(cb).toHaveBeenCalledWith(true);
+
+    expect(
+      checkHandler(
+        { getURL: () => 'https://play.neurodesk.org/lab' },
+        'geolocation',
+        'https://play.neurodesk.org'
+      )
+    ).toBe(false);
+    expect(
+      checkHandler(
+        { getURL: () => 'https://play.neurodesk.org/lab' },
+        'fullscreen',
+        'https://play.neurodesk.org'
+      )
+    ).toBe(true);
+
+    // Cross-origin iframe inside a Jupyter notebook must be denied clipboard/fullscreen
+    cb.mockClear();
+    requestHandler(
+      { getURL: () => 'http://127.0.0.1:8888/lab' },
+      'clipboard-read',
+      cb,
+      { requestingUrl: 'https://untrusted-iframe.example/widget' }
+    );
+    expect(cb).toHaveBeenCalledWith(false);
+    expect(
+      checkHandler(
+        { getURL: () => 'http://127.0.0.1:8888/lab' },
+        'clipboard-sanitized-write',
+        'https://untrusted-iframe.example'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('Per-engine Linux permissions and OS release parsing', () => {
+  it('uses 0o700 only for rootful Docker and 0o777 for rootless Docker, Podman, and TinyRange', () => {
+    expect(storageDirectoryModeForEngine(EngineType.Docker, false)).toBe(0o700);
+    expect(storageDirectoryModeForEngine(EngineType.Docker, true)).toBe(0o777);
+    expect(storageDirectoryModeForEngine(EngineType.Podman, false)).toBe(0o777);
+    expect(storageDirectoryModeForEngine(EngineType.TinyRange, false)).toBe(
+      0o777
+    );
+  });
+
+  it('detects rootless Docker via docker info SecurityOptions on Linux', () => {
+    const childProcess = require('child_process');
+    const spy = jest
+      .spyOn(childProcess, 'execFileSync')
+      .mockReturnValue('[name=seccomp name=rootless]\n');
+    try {
+      expect(detectRootlessDocker('linux')).toBe(true);
+      expect(detectRootlessDocker('darwin')).toBe(false);
+      spy.mockReturnValue('[name=apparmor name=seccomp]\n');
+      expect(detectRootlessDocker('linux')).toBe(false);
+      spy.mockImplementation(() => {
+        throw new Error('docker not running');
+      });
+      expect(detectRootlessDocker('linux')).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('parses /etc/os-release VERSION_ID without spawning a shell', () => {
+    expect(
+      parseOsReleaseVersion('NAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\n')
+    ).toBe('2404');
+    expect(parseOsReleaseVersion('VERSION_ID="22.04.4"\n')).toBe('2204');
+    expect(parseOsReleaseVersion('NAME="Debian"\nVERSION_ID="12"\n')).toBe('');
+  });
+});
+
+describe('Catalog trust: digest pinning, signature verification, and registry trust', () => {
+  const sampleDigest = 'sha256:' + 'a'.repeat(64);
+  const sampleEntry = {
+    title: 'neurodesk',
+    description: 'Neuroimaging tools',
+    registry: 'docker.io/vnmd/neurodesktop',
+    defaultVersion: '2026-09-23',
+    defaultDigest: sampleDigest,
+    containerName: 'neurodeskapp',
+    volumeMount: 'neurodesk-home',
+    defaultStorageMount: 'neurodesktop-storage'
+  };
+
+  it('validates optional defaultDigest and pins default image reference', () => {
+    expect(validateCatalogEntry('neurodesk', sampleEntry).ok).toBe(true);
+    expect(
+      validateCatalogEntry('neurodesk', {
+        ...sampleEntry,
+        defaultDigest: 'sha256:short'
+      }).ok
+    ).toBe(false);
+
+    const pinned = new ContainerConfigParser(BASE_CONFIG_PATH, sampleEntry);
+    expect(pinned.getImageName()).toBe(
+      `docker.io/vnmd/neurodesktop:2026-09-23@${sampleDigest}`
+    );
+    expect(pinned.getImageName(false)).toBe(
+      'docker.io/vnmd/neurodesktop:2026-09-23'
+    );
+    const tinyrangeScript = generateLaunchScript({
+      parser: pinned,
+      engineType: EngineType.TinyRange,
+      platform: 'linux',
+      port: 8888,
+      token: 'jlab:srvr:abc',
+      cvmfsMode: 'false',
+      osVersion: '',
+      tinyrangePath: '/opt/tinyrange'
+    });
+    expect(tinyrangeScript).toContain(
+      '--oci docker.io/vnmd/neurodesktop:2026-09-23'
+    );
+    expect(tinyrangeScript).not.toContain(`@${sampleDigest}`);
+
+    // Overriding to another version drops the default digest
+    const customTag = new ContainerConfigParser(
+      BASE_CONFIG_PATH,
+      sampleEntry,
+      '2025-12-20'
+    );
+    expect(customTag.getImageName()).toBe(
+      'docker.io/vnmd/neurodesktop:2025-12-20'
+    );
+  });
+
+  it('verifies Ed25519 catalog signatures and rejects tampered payloads', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyPem = publicKey.export({
+      type: 'spki',
+      format: 'pem'
+    }) as string;
+    const payload = JSON.stringify({
+      schemaVersion: 1,
+      domains: {
+        neurodesk: sampleEntry
+      }
+    });
+    const validSig = crypto
+      .sign(null, Buffer.from(payload, 'utf8'), privateKey)
+      .toString('base64');
+
+    expect(verifyCatalogSignature(payload, validSig, publicKeyPem)).toBe(true);
+    expect(verifyCatalogSignature(payload + ' ', validSig, publicKeyPem)).toBe(
+      false
+    );
+    expect(verifyCatalogSignature(payload, 'not-a-sig', publicKeyPem)).toBe(
+      false
+    );
+
+    const bundledDir = path.resolve(__dirname, '../../../container_installer');
+    const url = 'https://apps-catalog.example/domains.json';
+
+    // Tampered signature must keep bundled snapshot
+    const rejectedCatalog = new ContainerCatalog({
+      url,
+      bundledDir,
+      appVersion: '2.2.0',
+      publicKeyPem,
+      fetchText: async target =>
+        target === url ? payload : Buffer.alloc(64, 0).toString('base64')
+    });
+    await rejectedCatalog.refresh({ force: true });
+    expect(rejectedCatalog.getSource()).toBe('bundled');
+
+    // Valid signature loads remote snapshot
+    const acceptedCatalog = new ContainerCatalog({
+      url,
+      bundledDir,
+      appVersion: '2.2.0',
+      publicKeyPem,
+      fetchText: async target => (target === url ? payload : validSig)
+    });
+    await acceptedCatalog.refresh({ force: true });
+    expect(acceptedCatalog.getSource()).toBe('remote');
+  });
+
+  it('identifies official Neurodesk/Sciget container registries', () => {
+    expect(isTrustedRegistry('docker.io/vnmd/neurodesktop')).toBe(true);
+    expect(isTrustedRegistry('ghcr.io/neurodesk/neurodesktop')).toBe(true);
+    expect(isTrustedRegistry('ghcr.io/scigetorg/microscopy')).toBe(true);
+    expect(isTrustedRegistry('evil.registry.example/vnmd/neurodesktop')).toBe(
+      false
+    );
+  });
+});
+
+describe('Packaging and supply-chain invariants', () => {
+  const rootDir = path.resolve(__dirname, '../../..');
+
+  it('configures Electron security fuses in package.json', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')
+    );
+    expect(pkg.build.electronFuses).toMatchObject({
+      runAsNode: false,
+      enableCookieEncryption: true,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      enableEmbeddedAsarIntegrityValidation: true,
+      onlyLoadAppFromAsar: true,
+      grantFileProtocolExtraPrivileges: false
+    });
+  });
+
+  it('pins SHA-256 checksums for the configured tinyrange_version', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')
+    );
+    const checksums = JSON.parse(
+      fs.readFileSync(
+        path.join(rootDir, 'scripts/tinyrange-checksums.json'),
+        'utf8'
+      )
+    );
+    const entry = checksums[pkg.tinyrange_version];
+    expect(entry).toBeDefined();
+    for (const target of [
+      'darwin-arm64',
+      'linux-amd64',
+      'linux-arm64',
+      'windows-amd64'
+    ]) {
+      expect(entry[target]).toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it('excludes dangerous macOS entitlements from entitlements.plist', () => {
+    const plist = fs.readFileSync(
+      path.join(rootDir, 'dist-resources/darwin/entitlements.plist'),
+      'utf8'
+    );
+    expect(plist).not.toContain(
+      'com.apple.security.cs.allow-dyld-environment-variables'
+    );
+    expect(plist).not.toContain('com.apple.security.cs.debugger');
+    expect(plist).not.toContain('com.apple.security.automation.apple-events');
   });
 });
