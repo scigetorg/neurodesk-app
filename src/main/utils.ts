@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as semver from 'semver';
 import log from 'electron-log';
 import { AddressInfo, createServer, Socket } from 'net';
-import { app, nativeTheme } from 'electron';
+import { app, nativeTheme, shell } from 'electron';
 import { spawn } from 'child_process';
 
 export const DarkThemeBGColor = '#212121';
@@ -87,6 +87,80 @@ export function isSameServerOrigin(
   const sender = originOf(senderUrl);
   const server = originOf(serverUrl);
   return sender !== null && server !== null && sender === server;
+}
+
+/**
+ * Escape untrusted text before interpolating it into an HTML template string.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Allow only http: and https: URLs with a non-empty hostname.
+ */
+export function isAllowedHttpUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname !== ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Format a URL for logging without leaking query parameters, fragments,
+ * or embedded userinfo credentials.
+ */
+export function redactUrlForLog(rawUrl: string | URL): string {
+  try {
+    const parsed = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+/**
+ * Prevent internal app views (dialogs, progress, welcome, titlebar) from
+ * navigating to remote/local origins with their privileged preload attached.
+ * Safe http(s) links are handed off to the OS browser instead.
+ */
+export function attachInternalViewNavigationGuard(
+  webContents: Electron.WebContents
+): void {
+  const openExternalIfHttp = (rawUrl: string): void => {
+    if (isAllowedHttpUrl(rawUrl)) {
+      void shell.openExternal(new URL(rawUrl).href);
+    }
+  };
+
+  webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    openExternalIfHttp(url);
+  });
+
+  if (typeof webContents.setWindowOpenHandler === 'function') {
+    webContents.setWindowOpenHandler(({ url }) => {
+      openExternalIfHttp(url);
+      return { action: 'deny' };
+    });
+  }
+
+  webContents.on('will-attach-webview', event => {
+    event.preventDefault();
+  });
 }
 
 export function clearSession(session: Electron.Session): Promise<void> {
@@ -227,17 +301,18 @@ export function getLogFilePath(processType: 'main' | 'renderer' = 'main') {
 }
 
 export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
-    sleep 0.1
-    done
-    ${process.argv.join(' ')} & disown
-    exit
-  `;
-  spawn('sh', ['-c', `"${script}"`], {
-    shell: true,
-    detached: true,
-    stdio: 'ignore'
-  });
-  // Exit the parent process
-  // process.exit();
+  // Pass PID and argv as positional parameters rather than interpolating
+  // process.argv into a shell string (prevents command injection via filenames).
+  const script =
+    'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; shift; exec "$@"';
+  const child = spawn(
+    'sh',
+    ['-c', script, '_', String(process.pid), ...process.argv],
+    {
+      shell: false,
+      detached: true,
+      stdio: 'ignore'
+    }
+  );
+  child.unref();
 }

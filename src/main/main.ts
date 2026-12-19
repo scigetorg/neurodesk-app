@@ -4,7 +4,6 @@ import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getAppDir, isDevMode, waitForFunction } from './utils';
-import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
@@ -227,14 +226,13 @@ function setupJLabCommand() {
 
   try {
     if (!fs.existsSync(symlinkPath)) {
-      const cmd = `ln -s ${targetPath} ${symlinkPath}`;
-      execSync(cmd, { shell: '/bin/bash' });
+      fs.symlinkSync(targetPath, symlinkPath);
       fs.chmodSync(symlinkPath, 0o755);
     }
 
     // Backward-compatible alias so "neurodeskapp" still works
     if (!fs.existsSync(legacyPath)) {
-      execSync(`ln -s ${symlinkPath} ${legacyPath}`, { shell: '/bin/bash' });
+      fs.symlinkSync(symlinkPath, legacyPath);
     }
 
     // after a DMG install, mode resets
@@ -276,6 +274,13 @@ function setApplicationMenu() {
   });
   Menu.setApplicationMenu(menu);
 }
+
+// Defense-in-depth: never allow <webview> attachment in any WebContents.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', event => {
+    event.preventDefault();
+  });
+});
 
 // Ensure SIGTERM/SIGHUP trigger Electron's will-quit flow so that
 // dispose() -> killAllServers() -> docker rm runs before the process exits.

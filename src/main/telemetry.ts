@@ -196,7 +196,9 @@ export function initTelemetry(): void {
   posthogClient = new PostHog(apiKey, {
     host,
     enableExceptionAutocapture: true,
-    fetch: loggedPostHogFetch
+    fetch: loggedPostHogFetch,
+    // eslint-disable-next-line camelcase
+    before_send: sanitizeEventBeforeSend
   });
   posthogClient.on('capture', (message: { event?: string }) => {
     log.info('Telemetry event queued', { event: message.event });
@@ -356,9 +358,17 @@ export function buildScrubList(): string[] {
   const workingDir = userSettings.getValue(
     SettingType.defaultWorkingDirectory
   ) as string;
-  if (workingDir && workingDir !== homeDir && workingDir !== storagePath) {
+  if (workingDir && !scrubList.includes(workingDir)) {
     scrubList.push(workingDir);
   }
+
+  const serverArgs = userSettings.getValue(SettingType.serverArgs) as string;
+  if (serverArgs && !scrubList.includes(serverArgs)) {
+    scrubList.push(serverArgs);
+  }
+
+  // Scrub longest paths first so nested paths are replaced cleanly.
+  scrubList.sort((a, b) => b.length - a.length);
 
   return scrubList;
 }
@@ -396,6 +406,15 @@ export function scrubString(
     "--ServerApp.token='<token>'"
   );
 
+  // Strip token query parameters from URLs (e.g. ?token=abc or &token=abc)
+  result = result.replace(/([?&]token=)[^&\s"'<>]+/gi, '$1<token>');
+
+  // Strip Basic Auth credentials from URLs (https://user:pass@host)
+  result = result.replace(
+    /(https?:\/\/)[^:@\s/]+:[^@\s/]+@/gi,
+    '$1<redacted>@'
+  );
+
   // Strip env var values in KEY=VALUE patterns (keep key)
   // This catches -e KEY=value in Docker commands
   result = result.replace(
@@ -404,6 +423,54 @@ export function scrubString(
   );
 
   return result;
+}
+
+function scrubNestedValue(
+  value: unknown,
+  sensitiveStrings: string[],
+  depth = 0
+): unknown {
+  if (depth > 8) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return scrubString(value, sensitiveStrings);
+  }
+  if (Array.isArray(value)) {
+    return value.map(item =>
+      scrubNestedValue(item, sensitiveStrings, depth + 1)
+    );
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = scrubNestedValue(v, sensitiveStrings, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * PostHog `before_send` hook so every outgoing event — including
+ * autocaptured uncaught exceptions with nested `$exception_list` frames —
+ * is scrubbed before leaving the machine.
+ * Exported for testing.
+ */
+export function sanitizeEventBeforeSend<
+  T extends { properties?: Record<string, unknown> } | null
+>(event: T, scrubList?: string[]): T {
+  if (!event || !event.properties) {
+    return event;
+  }
+  const sensitiveStrings = scrubList ?? buildScrubList();
+  return {
+    ...event,
+    properties: scrubNestedValue(event.properties, sensitiveStrings) as Record<
+      string,
+      unknown
+    >
+  };
 }
 
 /**

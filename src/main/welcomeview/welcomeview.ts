@@ -2,7 +2,11 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { WebContentsView } from 'electron';
-import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
+import {
+  attachInternalViewNavigationGuard,
+  DarkThemeBGColor,
+  LightThemeBGColor
+} from '../utils';
 import * as path from 'path';
 import * as fs from 'fs';
 import { EventTypeRenderer } from '../eventtypes';
@@ -21,6 +25,10 @@ export class WelcomeView {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
         preload: path.join(__dirname, './preload.js'),
         devTools: process.env.NODE_ENV === 'development'
       }
@@ -29,6 +37,7 @@ export class WelcomeView {
     this._view.setBackgroundColor(
       this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor
     );
+    attachInternalViewNavigationGuard(this._view.webContents);
 
     const scigetLogo = fs.readFileSync(
       path.join(__dirname, '../../../app-assets/sciget.svg')
@@ -913,12 +922,8 @@ export class WelcomeView {
             dropdown.replaceChildren(...items, custom);
           }
 
-          function sendMessageToMain(message, ...args) {
-            window.electronAPI.sendMessageToMain(message, ...args);
-          }
-
           function showNotificationPanel(message, closable) {
-            notificationPanelMessage.innerHTML = message;
+            notificationPanelMessage.textContent = message;
             notificationPanel.style.display = "flex";
             notificationPanelCloseButton.style.display = closable ? 'block' : 'none';
           }

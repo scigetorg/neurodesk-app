@@ -42,7 +42,7 @@ jobs:
         # pin Pillow version to prevent Windows build errors
         run: |
           npm install --global yarn --prefer-offline
-          yarn install
+          yarn install --frozen-lockfile
 
       # - uses: actions/download-artifact@v6
       #   with:
@@ -62,7 +62,7 @@ jobs:
       - name: Install TinyRange
         run: |
           echo $(ls)
-          curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version}}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
+          curl -fsSL -o tinyrange.zip "https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip"
           unzip tinyrange.zip
           echo $(ls)
 
@@ -89,12 +89,11 @@ jobs:
           POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
         run: |
           yarn dist:${{ matrix.cfg.platform }}
-        if: steps.release-exists.outputs.result == 'false'
+        if: github.event_name == 'pull_request' || steps.release-exists.outputs.result == 'false'
 
       - name: Create Application Installer for Release
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: true
-          CSC_FOR_PULL_REQUEST: true
           APPLEID: ${{ secrets.APPLEID }}
           APPLEIDPASS: ${{ secrets.APPLEIDPASS }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -107,9 +106,8 @@ jobs:
             echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
             exit 1
           fi
-          set env DEBUG=electron-builder
           yarn dist:${{ matrix.cfg.platform }}
-        if: steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && steps.release-exists.outputs.result == 'true'
 
       - name: Upload Debian x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -168,7 +166,7 @@ jobs:
             dist/ScigetApp-Setup.exe
 
       - name: Upload Debian Installer x64 as Release asset
-        if: matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -178,7 +176,7 @@ jobs:
           overwrite: true
 
       - name: Upload Fedora Installer x64 as Release asset
-        if: matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -188,7 +186,7 @@ jobs:
           overwrite: true
 
       - name: Upload Debian Installer arm64 as Release asset
-        if: matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -198,7 +196,7 @@ jobs:
           overwrite: true
 
       - name: Upload Fedora Installer arm64 as Release asset
-        if: matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'linux-arm64' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -208,7 +206,7 @@ jobs:
           overwrite: true
 
       - name: Upload macOS x64 Installer as Release asset
-        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -218,7 +216,7 @@ jobs:
           overwrite: true
 
       - name: Upload macOS arm64 Installer as Release asset
-        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -228,7 +226,7 @@ jobs:
           overwrite: true
 
       - name: Upload macOS x64 App as Release asset
-        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -238,7 +236,7 @@ jobs:
           overwrite: true
 
       - name: Upload macOS arm64 App as Release asset
-        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -248,7 +246,7 @@ jobs:
           overwrite: true
 
       - name: Upload Windows Installer as Release asset
-        if: matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
@@ -258,7 +256,7 @@ jobs:
           overwrite: true
 
       - name: Upload latest.yml Release asset
-        if: matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}

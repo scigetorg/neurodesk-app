@@ -4,19 +4,28 @@
 import { WebContentsView } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
+import {
+  attachInternalViewNavigationGuard,
+  DarkThemeBGColor,
+  LightThemeBGColor
+} from '../utils';
 
 export class ThemedView {
   constructor(options: ThemedView.IOptions) {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
         preload: options.preload || path.join(__dirname, './preload.js')
       }
     });
     this._view.setBackgroundColor(
       this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor
     );
+    attachInternalViewNavigationGuard(this._view.webContents);
   }
 
   get view(): WebContentsView {

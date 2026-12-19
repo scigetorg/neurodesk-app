@@ -1,10 +1,24 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, WebContents } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
+import {
+  attachInternalViewNavigationGuard,
+  DarkThemeBGColor,
+  LightThemeBGColor
+} from '../utils';
+
+const trustedDialogSenders = new WeakSet<WebContents>();
+
+/**
+ * True when `sender` belongs to an internal dialog window created by
+ * {@link ThemedWindow}.
+ */
+export function isTrustedDialogSender(sender: WebContents): boolean {
+  return trustedDialogSenders.has(sender);
+}
 
 export class ThemedWindow {
   constructor(options: ThemedWindow.IOptions) {
@@ -21,9 +35,16 @@ export class ThemedWindow {
       frame: process.platform === 'darwin',
       backgroundColor: this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor,
       webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
         preload: options.preload || path.join(__dirname, './preload.js')
       }
     });
+
+    trustedDialogSenders.add(this._window.webContents);
+    attachInternalViewNavigationGuard(this._window.webContents);
 
     // hide the traffic lights
     if (process.platform === 'darwin') {

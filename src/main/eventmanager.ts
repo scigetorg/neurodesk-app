@@ -67,7 +67,7 @@ export class EventManager implements IDisposable {
     const handlers = this._syncEventHandlers.get(eventType);
     const index = handlers.indexOf(handler);
     if (index !== -1) {
-      ipcMain.removeListener(eventType, handler);
+      ipcMain.removeHandler(eventType);
       handlers.splice(index, 1);
     }
   }
@@ -86,10 +86,8 @@ export class EventManager implements IDisposable {
 
   unregisterAllSyncEventHandlers() {
     this._syncEventHandlers.forEach(
-      (handlers: SyncEventHandlerMain[], eventType: EventTypeMain) => {
-        for (const handler of handlers) {
-          ipcMain.removeListener(eventType, handler);
-        }
+      (_handlers: SyncEventHandlerMain[], eventType: EventTypeMain) => {
+        ipcMain.removeHandler(eventType);
       }
     );
 

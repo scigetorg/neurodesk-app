@@ -8,11 +8,13 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { getFreePort, getUserDataDir, redactUrlForLog } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
+  isValidCvmfsMode,
+  isValidEngineType,
   KeyValueMap,
   resolveWorkingDirectory,
   SettingType,
@@ -188,6 +190,51 @@ export function getUserScopedMacAddress(
   return `${MAC_PREFIX}:${hex.slice(0, 2)}:${hex.slice(2, 4)}:${hex.slice(4)}`;
 }
 
+const UNSAFE_UNIX_PATH_CHARS = /["'`$\\;|&<>\r\n\0]/;
+const UNSAFE_WIN_PATH_CHARS = /["%!&|^<>`$\r\n\0]/;
+
+/**
+ * Reject host directory paths containing shell/batch metacharacters before
+ * interpolating them into generated launch scripts.
+ */
+export function validateHostPath(
+  dirPath: string | undefined,
+  platform: string,
+  label: string
+): void {
+  if (!dirPath) {
+    return;
+  }
+  const pattern =
+    platform === 'win32' ? UNSAFE_WIN_PATH_CHARS : UNSAFE_UNIX_PATH_CHARS;
+  if (pattern.test(dirPath)) {
+    throw new Error(
+      `Invalid ${label} path: contains unsupported shell characters`
+    );
+  }
+}
+
+/**
+ * Redact the session token from a generated launch script before logging it.
+ */
+export function redactLaunchScriptForLog(
+  script: string,
+  token: string
+): string {
+  if (!token) {
+    return script;
+  }
+  return script.split(token).join('<redacted>');
+}
+
+function assertValidEngineType(
+  engineType: unknown
+): asserts engineType is EngineType {
+  if (!isValidEngineType(engineType)) {
+    throw new Error(`Invalid container engine type: ${String(engineType)}`);
+  }
+}
+
 /**
  * One shell command that prints one line per running container:
  * `<name> <mac> [<mac>...]` (one MAC per attached network).
@@ -196,6 +243,7 @@ export function buildSharedHostProbeCommand(
   engineType: EngineType,
   platform: string = process.platform
 ): string {
+  assertValidEngineType(engineType);
   const inspectFormat =
     '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
   if (platform === 'win32') {
@@ -264,6 +312,7 @@ export function resolveContainerName(
   name: string,
   userId?: string | number
 ): string {
+  assertValidEngineType(engineType);
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
   if (isTinyRange) {
@@ -320,6 +369,13 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
+  assertValidEngineType(engineType);
+  if (!isValidCvmfsMode(cvmfsMode)) {
+    throw new Error(`Invalid CVMFS mode: ${String(cvmfsMode)}`);
+  }
+  validateHostPath(storageDirectory, platform, 'storage directory');
+  validateHostPath(additionalDirectory, platform, 'additional directory');
+  validateHostPath(tinyrangePath, platform, 'tinyrange');
   const platformType: PlatformType = isWin ? 'windows' : 'unix';
   const isTinyRange = engineType === EngineType.TinyRange;
   const isPodman = engineType === EngineType.Podman;
@@ -650,7 +706,13 @@ function createLaunchScript(
   if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
     fs.mkdirSync(storageDirectory, { recursive: true });
     if (process.platform === 'linux') {
-      fs.chmodSync(storageDirectory, 0o777);
+      try {
+        fs.chmodSync(storageDirectory, 0o777);
+      } catch (error) {
+        log.warn(
+          `Could not chmod storage directory ${storageDirectory}: ${error}`
+        );
+      }
     }
   }
 
@@ -671,7 +733,13 @@ function createLaunchScript(
   if (serverInfo.serverArgs) {
     additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
     if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
+      try {
+        fs.chmodSync(additionalDirectory, 0o777);
+      } catch (error) {
+        log.warn(
+          `Could not chmod additional directory ${additionalDirectory}: ${error}`
+        );
+      }
     }
   }
 
@@ -724,10 +792,10 @@ function createLaunchScript(
   const ext = isWin ? 'bat' : 'sh';
   const scriptPath = createTempFile(`launch.${ext}`, script);
 
-  log.info(`Server launch script:\n${script}`);
+  log.info(`Server launch script:\n${redactLaunchScriptForLog(script, token)}`);
 
   if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
+    fs.chmodSync(scriptPath, 0o700);
   }
 
   return { scriptPath, containerName };
@@ -748,7 +816,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
       // Consume response body to free the socket
       r.resume();
       done(r.statusCode! >= 200 && r.statusCode! < 400);
-      log.debug(`Checking if ${url} exists... ${r.statusCode}`);
+      log.debug(
+        `Checking if ${redactUrlForLog(url)} exists... ${r.statusCode}`
+      );
     });
     req.on('error', function (err) {
       done(false);
@@ -757,7 +827,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
     // but no HTTP response), abort it so polling can continue.
     // The outer waitForDeadline still controls the overall timeout.
     req.setTimeout(10000, () => {
-      log.debug(`checkIfUrlExists: request to ${url} timed out`);
+      log.debug(
+        `checkIfUrlExists: request to ${redactUrlForLog(url)} timed out`
+      );
       req.destroy();
       done(false);
     });
@@ -840,7 +912,6 @@ export class JupyterServer {
           `http://127.0.0.1:${this._info.port}/lab?token=${this._info.token}`
         );
 
-        log.debug('token', this._info.token);
         log.info(`ServerApp.port=${this._info.port}`);
 
         if (!this._info.containerConfigName) {
@@ -864,6 +935,7 @@ export class JupyterServer {
           return;
         }
         this._info.containerName = containerName;
+        this._launchScriptPath = launchScriptPath;
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,
@@ -913,8 +985,7 @@ export class JupyterServer {
           .then((up: boolean) => {
             if (up) {
               started = true;
-              fs.unlinkSync(launchScriptPath);
-              log.debug('delete launchScriptPath', launchScriptPath);
+              this._cleanupLaunchScript();
               resolve(this._info);
             } else {
               log.error("Server didn't start in time");
@@ -1064,10 +1135,15 @@ export class JupyterServer {
       return this._stopServer;
     }
     this._stopping = true;
+    this._cleanupLaunchScript();
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer !== undefined) {
         const removeContainer = (shell: string) => {
+          if (!isValidEngineType(this._info.engine)) {
+            resolve();
+            return;
+          }
           // Removing the container also stops Jupyter. An HTTP shutdown request
           // here races with rm -f and can fail with "socket hang up".
           execFile(
@@ -1152,14 +1228,33 @@ export class JupyterServer {
     });
   }
 
+  private _cleanupLaunchScript(): void {
+    if (!this._launchScriptPath) {
+      return;
+    }
+    const scriptPath = this._launchScriptPath;
+    this._launchScriptPath = null;
+    try {
+      fs.unlinkSync(scriptPath);
+      log.debug('delete launchScriptPath', scriptPath);
+    } catch {
+      // Best-effort cleanup; file may already have been removed.
+    }
+  }
+
   private _serverStartFailed(): void {
     this._cleanupListeners();
+    this._cleanupLaunchScript();
     // Kill the child process (launch script running docker logs -f)
     if (this._nbServer && !this._nbServer.killed) {
       this._nbServer.kill();
     }
     // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
+    if (
+      this._info.containerName &&
+      isValidEngineType(this._info.engine) &&
+      this._info.engine !== EngineType.TinyRange
+    ) {
       const engine = this._info.engine;
       const container = this._info.containerName;
       const rmCmd =
@@ -1190,6 +1285,7 @@ export class JupyterServer {
    * The child process object for the Jupyter server
    */
   private _nbServer: ChildProcess;
+  private _launchScriptPath: string | null = null;
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;
