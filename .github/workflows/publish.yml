@@ -86,7 +86,7 @@ jobs:
           if command -v unzip >/dev/null 2>&1; then
             unzip tinyrange.zip
           else
-            tar -xf tinyrange.zip
+            python -m zipfile -e tinyrange.zip .
           fi
           echo $(ls)
 
