@@ -2,7 +2,7 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { BrowserWindow, Cookie } from 'electron';
-import { clearSession } from './utils';
+import { clearSession, isAllowedHttpUrl, redactUrlForLog } from './utils';
 
 export let connectWindow: BrowserWindow;
 
@@ -30,8 +30,11 @@ export async function connectAndGetServerInfo(
   return new Promise<IJupyterServerInfo>((resolve, reject) => {
     let urlObj: URL;
     try {
+      if (!isAllowedHttpUrl(url)) {
+        throw new Error('Only http:// and https:// URLs are supported');
+      }
       urlObj = new URL(url);
-      console.debug(`CONNECT AND GET SERVER AT ${urlObj}`);
+      console.debug(`CONNECT AND GET SERVER AT ${redactUrlForLog(urlObj)}`);
     } catch (error) {
       reject({
         type: 'invalid-url',
@@ -42,15 +45,23 @@ export async function connectAndGetServerInfo(
 
     const browserOptions: Electron.BrowserWindowConstructorOptions = {
       title: 'Neurodesk Server Connection',
-      show: options?.showDialog === true
+      show: options?.showDialog === true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false
+      }
     };
     if (options?.incognito) {
       browserOptions.webPreferences = {
+        ...browserOptions.webPreferences,
         partition: `partition-${Date.now()}`
       };
     }
     if (options?.partition) {
       browserOptions.webPreferences = {
+        ...browserOptions.webPreferences,
         partition: options.partition
       };
     }

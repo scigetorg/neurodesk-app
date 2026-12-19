@@ -76,6 +76,7 @@ export interface BaseContainerConfig {
 export interface ContainerConfig {
   title: string;
   defaultVersion: string;
+  defaultDigest?: string;
   registry: string;
   releaseHistoryUrl?: string;
   containerName: string;
@@ -195,7 +196,8 @@ export class ContainerConfigParser {
       '{storageDir}': context.storageDir || '',
       '{storageMount}': this.getDefaultStorageMount(),
       '{additionalDir}': context.additionalDir || '',
-      '{imageRegistry}': this.getImageName(),
+      // TinyRange --oci expects registry:tag; digest pinning applies to trailing-image engines (Docker/Podman).
+      '{imageRegistry}': this.getImageName(false),
       '{volume_mount}': context.volumeMount || '',
       '{macAddress}': context.macAddress || '',
       '{podmanNetworkOpts}': context.podmanNetworkOpts || '',
@@ -515,10 +517,20 @@ export class ContainerConfigParser {
   }
 
   /**
-   * Fully qualified image reference (registry:version).
+   * Fully qualified image reference (registry:version, or
+   * registry:version@sha256:... when the default version has a pinned
+   * multi-arch index digest and `includeDigest` is true).
    */
-  public getImageName(): string {
-    return `${this.containerConfig.registry}:${this.version}`;
+  public getImageName(includeDigest = true): string {
+    const base = `${this.containerConfig.registry}:${this.version}`;
+    if (
+      includeDigest &&
+      this.containerConfig.defaultDigest &&
+      this.version === this.containerConfig.defaultVersion
+    ) {
+      return `${base}@${this.containerConfig.defaultDigest}`;
+    }
+    return base;
   }
 
   /**

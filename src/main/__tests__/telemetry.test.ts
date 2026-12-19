@@ -10,6 +10,7 @@ jest.mock('posthog-node', () => ({
 import {
   buildScrubList,
   collectContext,
+  sanitizeEventBeforeSend,
   sanitizeProperties,
   scrubString
 } from '../telemetry';
@@ -168,6 +169,44 @@ describe('scrubString', () => {
       '~/repos/file.ts'
     );
   });
+
+  it('scrubs URL token query parameters and Basic Auth credentials', () => {
+    expect(
+      scrubString(
+        'Failed connecting to https://alice:s3cr3t@play.example.org/lab?token=topsecret123&foo=bar',
+        scrubList
+      )
+    ).toBe(
+      'Failed connecting to https://<redacted>@play.example.org/lab?token=<token>&foo=bar'
+    );
+  });
+});
+
+describe('sanitizeEventBeforeSend', () => {
+  it('recursively scrubs autocaptured exception payloads', () => {
+    const raw = {
+      event: '$exception',
+      properties: {
+        $exception_list: [
+          {
+            value:
+              'Failed at /Users/testuser/secret.ipynb with https://user:pw@host/lab?token=abc999 and jlab:srvr:deadbeef',
+            stacktrace: {
+              frames: [{ filename: '/Users/testuser/project/app.ts' }]
+            }
+          }
+        ]
+      }
+    };
+
+    const sanitized = sanitizeEventBeforeSend(raw, ['/Users/testuser']);
+    const serialized = JSON.stringify(sanitized);
+    expect(serialized).not.toContain('/Users/testuser');
+    expect(serialized).not.toContain('user:pw');
+    expect(serialized).not.toContain('abc999');
+    expect(serialized).not.toContain('deadbeef');
+    expect(serialized).toContain('~/project/app.ts');
+  });
 });
 
 describe('collectContext', () => {
@@ -224,7 +263,9 @@ describe('mini app selection telemetry', () => {
         expect(PostHog).toHaveBeenCalledWith('packaged-test-key', {
           host: 'https://posthog.example',
           enableExceptionAutocapture: true,
-          fetch: expect.any(Function)
+          fetch: expect.any(Function),
+          // eslint-disable-next-line camelcase
+          before_send: expect.any(Function)
         });
         expect(log.info).toHaveBeenCalledWith('Telemetry configuration', {
           apiKey: 'configured',

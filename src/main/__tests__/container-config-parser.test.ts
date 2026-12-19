@@ -332,7 +332,7 @@ describe('ContainerConfigParser', () => {
       expect(joined).toContain('--ServerApp.password=');
       expect(joined).toContain('--no-browser');
       expect(joined).toContain('--expose-app-in-browser');
-      expect(joined).toContain("--ServerApp.token='jlab:srvr:abc123'");
+      expect(joined).not.toContain('--ServerApp.token=');
       expect(joined).toContain('--ServerApp.port=8888');
       expect(joined).toContain('--LabApp.quit_button=False');
       expect(joined).toContain(
@@ -373,6 +373,7 @@ describe('ContainerConfigParser', () => {
         '-e CVMFS_DISABLE=',
         '-e GRANT_SUDO=yes',
         '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager',
+        '-e JUPYTER_TOKEN',
         'NB_UID="$(id -u)"',
         'NB_GID="$(id -g)"',
         '~/neurodesktop-storage:/neurodesktop-storage',
@@ -384,7 +385,6 @@ describe('ContainerConfigParser', () => {
         'start.sh jupyter lab',
         '--no-browser',
         '--expose-app-in-browser',
-        "--ServerApp.token='jlab:srvr:abc123'",
         '--ServerApp.port=8888',
         '--LabApp.quit_button=False',
         '--NotebookIntelligence.github_access_token=remember'

@@ -87,6 +87,8 @@ export class ProgressView {
           font-size: 12px;
           overflow-y: scroll;
           max-height: 150px;
+          white-space: pre-wrap;
+          word-break: break-word;
         }
         .message-row {
           padding-bottom: 10px;
@@ -115,20 +117,26 @@ export class ProgressView {
       const progressDetail = document.getElementById('progress-detail');
       const childProcessLog = document.getElementById('child-process-log');
 
-      function sendMessageToMain(message, ...args) {
-        window.electronAPI.sendMessageToMain(message, ...args);
+      const MAX_LOG_CHARS = 65536;
+
+      function sendMessageToMain(message) {
+        window.electronAPI.sendMessageToMain(message);
       }
 
       function showChildProcessLog(detail) {
-        if (!childProcessLog.innerHTML) {
-          childProcessLog.innerHTML = detail || '';
-        } else {
-          childProcessLog.innerHTML += '<br>' + detail || '';
+        if (!detail) {
+          return;
         }
+        const chunk = String(detail);
+        const next = childProcessLog.textContent
+          ? childProcessLog.textContent + '\\n' + chunk
+          : chunk;
+        childProcessLog.textContent =
+          next.length > MAX_LOG_CHARS ? next.slice(-MAX_LOG_CHARS) : next;
       }
 
       function showProgress(title, detail, showAnimation) {
-        progressTitle.innerHTML = title || '';
+        progressTitle.textContent = title || '';
         progressDetail.innerHTML = detail || '';
 
         // Show progress bar when title contains a percentage

@@ -6,8 +6,8 @@ import * as fs from 'fs';
 import * as semver from 'semver';
 import log from 'electron-log';
 import { AddressInfo, createServer, Socket } from 'net';
-import { app, nativeTheme } from 'electron';
-import { spawn } from 'child_process';
+import { app, nativeTheme, shell } from 'electron';
+import { execFileSync, spawn } from 'child_process';
 
 export const DarkThemeBGColor = '#212121';
 export const LightThemeBGColor = '#ffffff';
@@ -39,13 +39,113 @@ export function getUserDataDir(): string {
 
   if (!fs.existsSync(userDataDir)) {
     try {
-      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
     } catch (error) {
       log.error(error);
     }
   }
 
   return userDataDir;
+}
+
+/**
+ * Write a user configuration or state file with owner-only permissions
+ * (0o600 on POSIX). Also chmods best-effort if the file already existed.
+ */
+export function writePrivateFileSync(filePath: string, data: string): void {
+  fs.writeFileSync(filePath, data, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Best-effort on filesystems without POSIX permissions
+    }
+  }
+}
+
+/**
+ * Defense-in-depth CSP for internal data: HTML views (dialogs, progress,
+ * welcome, titlebar). Blocks network requests, remote scripts, framing,
+ * plugins, base-URI hijacking, and form navigation.
+ */
+export const INTERNAL_VIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+
+const DARWIN_FALLBACK_PATH_ENTRIES = [
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin'
+];
+
+const SHELL_ENV_BOUNDARY = '__SCIGET_SHELL_ENV_BOUNDARY__';
+
+export interface IFixDarwinPathOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  execFileSyncFn?: typeof execFileSync;
+}
+
+/**
+ * Resolve the user's login-shell PATH on macOS so GUI-launched apps can find
+ * Docker/Podman binaries (e.g. Homebrew, Rancher Desktop, OrbStack).
+ * Replaces the deprecated `fix-path` package (which pulled in vulnerable
+ * `cross-spawn@4.x` and appended relative `./node_modules/.bin`).
+ */
+export function fixDarwinPath(options: IFixDarwinPathOptions = {}): void {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'darwin') {
+    return;
+  }
+
+  const env = options.env ?? process.env;
+  const runFileSync = options.execFileSyncFn ?? execFileSync;
+  const shellBin =
+    env.SHELL && path.isAbsolute(env.SHELL) ? env.SHELL : '/bin/zsh';
+
+  let resolvedPath = '';
+  try {
+    const raw = runFileSync(
+      shellBin,
+      ['-ilc', `echo ${SHELL_ENV_BOUNDARY}; env; echo ${SHELL_ENV_BOUNDARY}`],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...env, DISABLE_AUTO_UPDATE: 'true' }
+      }
+    );
+    const parts = String(raw).split(SHELL_ENV_BOUNDARY);
+    if (parts.length >= 3) {
+      // Strip ANSI CSI escape sequences emitted by interactive shell profiles.
+      const cleaned = parts[1].replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '');
+      const pathLine = cleaned
+        .split(/\r?\n/)
+        .find(line => line.startsWith('PATH='));
+      if (pathLine) {
+        resolvedPath = pathLine.slice('PATH='.length).trim();
+      }
+    }
+  } catch {
+    // Fall back to standard macOS binary locations below.
+  }
+
+  if (resolvedPath) {
+    env.PATH = resolvedPath;
+    return;
+  }
+
+  const existing = (env.PATH || '').split(':').filter(Boolean);
+  const merged = [...existing];
+  for (const entry of DARWIN_FALLBACK_PATH_ENTRIES) {
+    if (!merged.includes(entry)) {
+      merged.push(entry);
+    }
+  }
+  env.PATH = merged.join(':');
 }
 
 export function getSchemasDir(): string {
@@ -87,6 +187,135 @@ export function isSameServerOrigin(
   const sender = originOf(senderUrl);
   const server = originOf(serverUrl);
   return sender !== null && server !== null && sender === server;
+}
+
+/**
+ * Escape untrusted text before interpolating it into an HTML template string.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Allow only http: and https: URLs with a non-empty hostname.
+ */
+export function isAllowedHttpUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname !== ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Format a URL for logging without leaking query parameters, fragments,
+ * or embedded userinfo credentials.
+ */
+export function redactUrlForLog(rawUrl: string | URL): string {
+  try {
+    const parsed = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+/**
+ * Prevent internal app views (dialogs, progress, welcome, titlebar) from
+ * navigating to remote/local origins with their privileged preload attached.
+ * Safe http(s) links are handed off to the OS browser instead.
+ */
+export function attachInternalViewNavigationGuard(
+  webContents: Electron.WebContents
+): void {
+  const openExternalIfHttp = (rawUrl: string): void => {
+    if (isAllowedHttpUrl(rawUrl)) {
+      void shell.openExternal(new URL(rawUrl).href);
+    }
+  };
+
+  webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    openExternalIfHttp(url);
+  });
+
+  if (typeof webContents.setWindowOpenHandler === 'function') {
+    webContents.setWindowOpenHandler(({ url }) => {
+      openExternalIfHttp(url);
+      return { action: 'deny' };
+    });
+  }
+
+  webContents.on('will-attach-webview', event => {
+    event.preventDefault();
+  });
+}
+
+const ALLOWED_WEB_PERMISSIONS = new Set<string>([
+  'clipboard-sanitized-write',
+  'clipboard-read',
+  'fullscreen'
+]);
+
+/**
+ * Explicit allowlist for Chromium browser permissions requested by JupyterLab
+ * or remote servers. Denies camera/mic, geolocation, USB/HID/serial, MIDI,
+ * notifications, and non-http(s) origins by default.
+ */
+export function isPermissionAllowed(
+  permission: string,
+  requestingUrl: string | undefined | null
+): boolean {
+  return (
+    ALLOWED_WEB_PERMISSIONS.has(permission) && isAllowedHttpUrl(requestingUrl)
+  );
+}
+
+/**
+ * Install deny-by-default permission request and check handlers on a session.
+ */
+export function configureSessionPermissions(ses: Electron.Session): void {
+  const isAllowedForWebContents = (
+    webContents: Electron.WebContents | null | undefined,
+    permission: string,
+    requestingUrl: string | undefined | null
+  ): boolean => {
+    const pageUrl = webContents?.getURL?.();
+    const targetUrl = requestingUrl || pageUrl;
+    if (!isPermissionAllowed(permission, targetUrl)) {
+      return false;
+    }
+    // Block cross-origin iframes (e.g. embedded notebook outputs) from
+    // inheriting clipboard or fullscreen permissions from the host page.
+    if (isAllowedHttpUrl(pageUrl)) {
+      return isSameServerOrigin(targetUrl, pageUrl);
+    }
+    return true;
+  };
+
+  ses.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      callback(
+        isAllowedForWebContents(webContents, permission, details?.requestingUrl)
+      );
+    }
+  );
+
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    return isAllowedForWebContents(webContents, permission, requestingOrigin);
+  });
 }
 
 export function clearSession(session: Electron.Session): Promise<void> {
@@ -227,17 +456,18 @@ export function getLogFilePath(processType: 'main' | 'renderer' = 'main') {
 }
 
 export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
-    sleep 0.1
-    done
-    ${process.argv.join(' ')} & disown
-    exit
-  `;
-  spawn('sh', ['-c', `"${script}"`], {
-    shell: true,
-    detached: true,
-    stdio: 'ignore'
-  });
-  // Exit the parent process
-  // process.exit();
+  // Pass PID and argv as positional parameters rather than interpolating
+  // process.argv into a shell string (prevents command injection via filenames).
+  const script =
+    'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; shift; exec "$@"';
+  const child = spawn(
+    'sh',
+    ['-c', script, '_', String(process.pid), ...process.argv],
+    {
+      shell: false,
+      detached: true,
+      stdio: 'ignore'
+    }
+  );
+  child.unref();
 }

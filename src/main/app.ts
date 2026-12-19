@@ -15,7 +15,13 @@ import log from 'electron-log';
 import * as yaml from 'js-yaml';
 import * as semver from 'semver';
 import * as fs from 'fs';
-import { clearSession, customRelaunch, isDarkTheme } from './utils';
+import {
+  clearSession,
+  customRelaunch,
+  isAllowedHttpUrl,
+  isDarkTheme,
+  isSameServerOrigin
+} from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -23,13 +29,22 @@ import {
   CtrlWBehavior,
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
+  isValidCtrlWBehavior,
+  isValidCvmfsMode,
+  isValidEngineType,
+  isValidLogLevel,
+  isValidStartupMode,
+  isValidTelemetryConsent,
+  isValidThemeType,
   LogLevel,
   resolveWorkingDirectory,
+  sanitizeServerEnvVars,
   SettingType,
   StartupMode,
   TelemetryConsent,
   userSettings
 } from './config/settings';
+import { isTrustedDialogSender } from './dialog/themedwindow';
 import {
   ContentViewType,
   IServerInfo,
@@ -257,10 +272,9 @@ export function getNeurodesktopStoragePath(): string {
 function createNeurodesktopStorage() {
   const storagePath = getNeurodesktopStoragePath();
   if (!fs.existsSync(storagePath)) {
+    // Do not force 0o700 or 0o777 here before the user has selected an engine;
+    // createLaunchScript applies the engine-appropriate permissions at launch.
     fs.mkdirSync(storagePath, { recursive: true });
-    if (process.platform === 'linux') {
-      fs.chmodSync(storagePath, 0o777);
-    }
   }
 }
 
@@ -548,7 +562,10 @@ export class JupyterApplication implements IApplication, IDisposable {
         parent
       });
 
-      const handler: AsyncEventHandlerMain = (_event, username, password) => {
+      const handler: AsyncEventHandlerMain = (event, username, password) => {
+        if (event.sender !== dialog.window.window.webContents) {
+          return;
+        }
         dialog.window.window.close();
 
         this._evm.unregisterEventHandler(
@@ -574,6 +591,12 @@ export class JupyterApplication implements IApplication, IDisposable {
 
       dialog.load();
     });
+  }
+
+  private _isWelcomeViewSender(sender: Electron.WebContents): boolean {
+    return this._sessionWindowManager.windows.some(
+      win => sender === win.welcomeView?.view?.webContents
+    );
   }
 
   /**
@@ -603,7 +626,13 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetCheckForUpdatesAutomatically,
-      (_event, autoUpdate) => {
+      (event, autoUpdate) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          typeof autoUpdate !== 'boolean'
+        ) {
+          return;
+        }
         userSettings.setValue(
           SettingType.checkForUpdatesAutomatically,
           autoUpdate
@@ -613,27 +642,45 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetInstallUpdatesAutomatically,
-      (_event, install) => {
+      (event, install) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          typeof install !== 'boolean'
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.installUpdatesAutomatically, install);
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.LaunchInstallerDownloadPage,
-      () => {
+      event => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return;
+        }
         shell.openExternal(
           'https://github.com/scigetorg/neurodesk-app/releases'
         );
       }
     );
 
-    this._evm.registerEventHandler(EventTypeMain.LaunchAboutJupyterPage, () => {
-      shell.openExternal('https://neurodesk.org/');
-    });
+    this._evm.registerEventHandler(
+      EventTypeMain.LaunchAboutJupyterPage,
+      event => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return;
+        }
+        shell.openExternal('https://neurodesk.org/');
+      }
+    );
 
     this._evm.registerEventHandler(
       EventTypeMain.SelectWorkingDirectory,
       event => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return;
+        }
         const currentPath = userSettings.resolvedWorkingDirectory;
 
         dialog
@@ -659,12 +706,18 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetDefaultWorkingDirectory,
-      (event, path: string) => {
+      (event, dirPath: string) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          typeof dirPath !== 'string'
+        ) {
+          return;
+        }
         try {
-          const resolved = resolveWorkingDirectory(path, false);
+          const resolved = resolveWorkingDirectory(dirPath, false);
           const stat = fs.lstatSync(resolved);
           if (stat.isDirectory()) {
-            userSettings.setValue(SettingType.defaultWorkingDirectory, path);
+            userSettings.setValue(SettingType.defaultWorkingDirectory, dirPath);
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,
               'SUCCESS'
@@ -689,6 +742,9 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.SelectStorageDirectory,
       event => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return;
+        }
         const currentPath = getNeurodesktopStoragePath();
 
         dialog
@@ -715,6 +771,12 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.SetStorageDirectory,
       (event, dirPath: string) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          typeof dirPath !== 'string'
+        ) {
+          return;
+        }
         userSettings.setValue(
           SettingType.neurodesktopStorageDirectory,
           dirPath
@@ -725,9 +787,21 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerSyncEventHandler(
       EventTypeMain.ValidateRemoteServerUrl,
       (event, url) => {
-        return new Promise<any>((resolve, reject) => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return Promise.resolve({
+            result: 'invalid',
+            error: 'Unauthorized sender'
+          });
+        }
+        if (!isAllowedHttpUrl(url)) {
+          return Promise.resolve({
+            result: 'invalid',
+            error: 'Only http:// and https:// URLs are supported'
+          });
+        }
+        return new Promise<any>(resolve => {
           this._validateRemoteServerUrl(url)
-            .then(value => {
+            .then(() => {
               resolve({ result: 'valid' });
             })
             .catch(error => {
@@ -739,44 +813,65 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetEngineType,
-      (_event, mode) => {
+      (event, mode) => {
+        if (!isTrustedDialogSender(event.sender) || !isValidEngineType(mode)) {
+          return;
+        }
         userSettings.setValue(SettingType.engineType, mode);
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetStartupMode,
-      (_event, mode) => {
+      (event, mode) => {
+        if (!isTrustedDialogSender(event.sender) || !isValidStartupMode(mode)) {
+          return;
+        }
         userSettings.setValue(SettingType.startupMode, mode);
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetCvmfsMode,
-      (_event, mode) => {
+      (event, mode) => {
+        if (!isTrustedDialogSender(event.sender) || !isValidCvmfsMode(mode)) {
+          return;
+        }
         userSettings.setValue(SettingType.cvmfsMode, mode);
       }
     );
 
-    this._evm.registerEventHandler(EventTypeMain.SetTheme, (_event, theme) => {
+    this._evm.registerEventHandler(EventTypeMain.SetTheme, (event, theme) => {
+      if (!isTrustedDialogSender(event.sender) || !isValidThemeType(theme)) {
+        return;
+      }
       userSettings.setValue(SettingType.theme, theme);
     });
 
     this._evm.registerEventHandler(
       EventTypeMain.SetSyncJupyterLabTheme,
-      (_event, sync) => {
+      (event, sync) => {
+        if (!isTrustedDialogSender(event.sender) || typeof sync !== 'boolean') {
+          return;
+        }
         userSettings.setValue(SettingType.syncJupyterLabTheme, sync);
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetShowNewsFeed,
-      (_event, show) => {
+      (event, show) => {
+        if (!isTrustedDialogSender(event.sender) || typeof show !== 'boolean') {
+          return;
+        }
         userSettings.setValue(SettingType.showNewsFeed, show);
       }
     );
 
-    this._evm.registerEventHandler(EventTypeMain.RestartApp, _event => {
+    this._evm.registerEventHandler(EventTypeMain.RestartApp, event => {
+      if (!isTrustedDialogSender(event.sender)) {
+        return;
+      }
       if (process.platform === 'linux') {
         app.relaunch = customRelaunch;
       }
@@ -784,13 +879,22 @@ export class JupyterApplication implements IApplication, IDisposable {
       app.quit();
     });
 
-    this._evm.registerEventHandler(EventTypeMain.CheckForUpdates, _event => {
+    this._evm.registerEventHandler(EventTypeMain.CheckForUpdates, event => {
+      if (!isTrustedDialogSender(event.sender)) {
+        return;
+      }
       this.checkForUpdates('always');
     });
 
     this._evm.registerEventHandler(
       EventTypeMain.SetLogLevel,
-      (_event, logLevel: LogLevel) => {
+      (event, logLevel: LogLevel) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          !isValidLogLevel(logLevel)
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.logLevel, logLevel);
         userSettings.save();
         log.transports.file.level = logLevel;
@@ -803,32 +907,56 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetServerLaunchArgs,
-      (_event, serverArgs: string, overrideDefaultServerArgs?: boolean) => {
+      (event, serverArgs: string, overrideDefaultServerArgs?: boolean) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          typeof serverArgs !== 'string'
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.serverArgs, serverArgs || '');
         userSettings.setValue(
           SettingType.overrideDefaultServerArgs,
-          overrideDefaultServerArgs || false
+          overrideDefaultServerArgs === true
         );
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetServerEnvVars,
-      (_event, serverEnvVars: any) => {
-        userSettings.setValue(SettingType.serverEnvVars, serverEnvVars || {});
+      (event, serverEnvVars: unknown) => {
+        if (!isTrustedDialogSender(event.sender)) {
+          return;
+        }
+        userSettings.setValue(
+          SettingType.serverEnvVars,
+          sanitizeServerEnvVars(serverEnvVars)
+        );
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetCtrlWBehavior,
-      (_event, behavior: CtrlWBehavior) => {
+      (event, behavior: CtrlWBehavior) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          !isValidCtrlWBehavior(behavior)
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.ctrlWBehavior, behavior);
       }
     );
 
     this._evm.registerEventHandler(
       EventTypeMain.SetTelemetryConsent,
-      (_event, consent: TelemetryConsent) => {
+      (event, consent: TelemetryConsent) => {
+        if (
+          !isTrustedDialogSender(event.sender) ||
+          !isValidTelemetryConsent(consent)
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.telemetryConsent, consent);
         userSettings.save();
         if (consent === TelemetryConsent.On) {
@@ -841,29 +969,68 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.GetServerInfo,
       (event): Promise<IServerInfo> => {
         for (const sessionWindow of this._sessionWindowManager.windows) {
-          if (
-            event.sender === sessionWindow.titleBarView?.view?.webContents ||
-            event.sender === sessionWindow.labView?.view?.webContents
-          ) {
+          if (event.sender === sessionWindow.titleBarView?.view?.webContents) {
             return sessionWindow.getServerInfo();
           }
+          if (event.sender === sessionWindow.labView?.view?.webContents) {
+            const senderFrame = (event as Electron.IpcMainInvokeEvent)
+              .senderFrame;
+            if (
+              senderFrame ===
+                sessionWindow.labView.view.webContents.mainFrame &&
+              isSameServerOrigin(
+                senderFrame?.url,
+                sessionWindow.sessionConfig?.url?.href
+              )
+            ) {
+              return sessionWindow.getServerInfo();
+            }
+            return Promise.resolve(null);
+          }
         }
+        return Promise.resolve(null);
       }
     );
 
-    this._evm.registerSyncEventHandler(EventTypeMain.IsDarkTheme, event => {
+    this._evm.registerSyncEventHandler(EventTypeMain.IsDarkTheme, () => {
       return isDarkTheme(userSettings.getValue(SettingType.theme));
     });
 
     this._evm.registerSyncEventHandler(
       EventTypeMain.FetchReleases,
       async (event, releaseHistoryUrl: string, defaultVersion: string) => {
+        if (!this._isWelcomeViewSender(event.sender)) {
+          return [];
+        }
+        const fallback =
+          typeof defaultVersion === 'string' && defaultVersion
+            ? [defaultVersion]
+            : [];
+        if (typeof releaseHistoryUrl !== 'string' || !releaseHistoryUrl) {
+          return fallback;
+        }
+        // Only fetch releaseHistoryUrls declared in the active container catalog.
+        const allowedUrls = new Set(
+          getContainerCatalog()
+            .getEntries()
+            .map(entry => entry.releaseHistoryUrl)
+            .filter((u): u is string => typeof u === 'string' && u.length > 0)
+        );
+        if (!allowedUrls.has(releaseHistoryUrl)) {
+          log.warn(
+            `Refusing FetchReleases for non-catalog URL: ${releaseHistoryUrl}`
+          );
+          return fallback;
+        }
         const { fetchReleases } = await import('./releases/releaseFetcher');
         return fetchReleases(releaseHistoryUrl, defaultVersion);
       }
     );
 
-    this._evm.registerSyncEventHandler(EventTypeMain.GetFavorites, () => {
+    this._evm.registerSyncEventHandler(EventTypeMain.GetFavorites, event => {
+      if (!this._isWelcomeViewSender(event.sender)) {
+        return [];
+      }
       const { getFavorites } = require('./config/favorites');
       return getFavorites();
     });
@@ -871,6 +1038,12 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerSyncEventHandler(
       EventTypeMain.ToggleFavorite,
       (event, id: string) => {
+        if (
+          !this._isWelcomeViewSender(event.sender) ||
+          typeof id !== 'string'
+        ) {
+          return [];
+        }
         const { toggleFavorite } = require('./config/favorites');
         return toggleFavorite(id);
       }
@@ -879,6 +1052,9 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerSyncEventHandler(
       EventTypeMain.ClearHistory,
       async (event, options: IClearHistoryOptions) => {
+        if (!isTrustedDialogSender(event.sender) || !options) {
+          return false;
+        }
         if (options.recentRemoteURLs) {
           appData.recentRemoteURLs = [];
         }

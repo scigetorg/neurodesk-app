@@ -436,9 +436,7 @@ export class SettingsDialog {
           window.electronAPI.setInstallUpdatesAutomatically(autoInstallCheckbox.checked);
           window.electronAPI.setStorageDirectory(storageDirectoryInput.value);
           window.electronAPI.setDefaultWorkingDirectory(workingDirectoryInput.value);
-          if (workingDirectoryInput.value !== '') {
-            window.electronAPI.setServerLaunchArgs(workingDirectoryInput.value);
-          }
+          window.electronAPI.setServerLaunchArgs(workingDirectoryInput.value);
 
           const ctrlWBehavior = document.querySelector('jp-radio[name="ctrl-w-behavior"].checked').value;
           window.electronAPI.setCtrlWBehavior(ctrlWBehavior);

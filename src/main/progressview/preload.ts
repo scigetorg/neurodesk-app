@@ -12,6 +12,13 @@ type ShowProgressListener = (
 let onChildProcessListener: ShowChildProcressLogListener;
 let onShowProgressListener: ShowProgressListener;
 
+const ALLOWED_MAIN_MESSAGES = new Set<string>([
+  EventTypeMain.ShowWelcomeView,
+  EventTypeMain.ShowLogs,
+  EventTypeMain.ShowServerSettings,
+  EventTypeMain.HideProgressView
+]);
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppConfig: () => {
     return {
@@ -27,8 +34,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onShowProgress: (callback: ShowProgressListener) => {
     onShowProgressListener = callback;
   },
-  sendMessageToMain: (message: string, ...args: any[]) => {
-    ipcRenderer.send(message, ...args);
+  sendMessageToMain: (message: string) => {
+    if (ALLOWED_MAIN_MESSAGES.has(message)) {
+      ipcRenderer.send(message);
+    }
   }
 });
 

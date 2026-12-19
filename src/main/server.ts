@@ -1,4 +1,4 @@
-import { ChildProcess, execFile, execSync } from 'child_process';
+import { ChildProcess, execFile, execFileSync } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
 import log from 'electron-log';
@@ -8,11 +8,13 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { getFreePort, getUserDataDir, redactUrlForLog } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
+  isValidCvmfsMode,
+  isValidEngineType,
   KeyValueMap,
   resolveWorkingDirectory,
   SettingType,
@@ -188,24 +190,87 @@ export function getUserScopedMacAddress(
   return `${MAC_PREFIX}:${hex.slice(0, 2)}:${hex.slice(2, 4)}:${hex.slice(4)}`;
 }
 
+const UNSAFE_UNIX_PATH_CHARS = /["'`$\\;|&<>\r\n\0]/;
+const UNSAFE_WIN_PATH_CHARS = /["%!&|^<>`$\r\n\0]/;
+
 /**
- * One shell command that prints one line per running container:
- * `<name> <mac> [<mac>...]` (one MAC per attached network).
+ * Reject host directory paths containing shell/batch metacharacters before
+ * interpolating them into generated launch scripts.
  */
-export function buildSharedHostProbeCommand(
-  engineType: EngineType,
-  platform: string = process.platform
-): string {
-  const inspectFormat =
-    '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
-  if (platform === 'win32') {
-    return `for /f %i in ('${engineType} ps -q') do @${engineType} inspect -f "${inspectFormat}" %i`;
+export function validateHostPath(
+  dirPath: string | undefined,
+  platform: string,
+  label: string
+): void {
+  if (!dirPath) {
+    return;
   }
-  return (
-    `ids=$(${engineType} ps -q); ` +
-    `[ -z "$ids" ] || ${engineType} inspect -f '${inspectFormat}' $ids`
-  );
+  const pattern =
+    platform === 'win32' ? UNSAFE_WIN_PATH_CHARS : UNSAFE_UNIX_PATH_CHARS;
+  if (pattern.test(dirPath)) {
+    throw new Error(
+      `Invalid ${label} path: contains unsupported shell characters`
+    );
+  }
 }
+
+/**
+ * Redact the session token from a generated launch script before logging it.
+ */
+export function redactLaunchScriptForLog(
+  script: string,
+  token: string
+): string {
+  if (!token) {
+    return script;
+  }
+  return script.split(token).join('<redacted>');
+}
+
+function assertValidEngineType(
+  engineType: unknown
+): asserts engineType is EngineType {
+  if (!isValidEngineType(engineType)) {
+    throw new Error(`Invalid container engine type: ${String(engineType)}`);
+  }
+}
+
+/**
+ * Detect whether Docker on Linux is running in rootless mode, where NB_UID
+ * maps to a host subuid just like rootless Podman.
+ */
+export function detectRootlessDocker(
+  platform: string = process.platform
+): boolean {
+  if (platform !== 'linux') {
+    return false;
+  }
+  try {
+    const out = execFileSync('docker', ['info', '-f', '{{.SecurityOptions}}'], {
+      encoding: 'utf-8',
+      timeout: 5000
+    });
+    return out.toLowerCase().includes('rootless');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mode applied to the Linux storage directory for the active container engine.
+ * Rootful Docker maps NB_UID/NB_GID directly to the host UID so owner-only
+ * 0o700 suffices; rootless Docker, rootless Podman, and TinyRange 9p mounts
+ * require 0o777 so the mapped subuid/guest can write to the bind mount.
+ */
+export function storageDirectoryModeForEngine(
+  engineType: EngineType,
+  isRootlessDocker = false
+): number {
+  return engineType === EngineType.Docker && !isRootlessDocker ? 0o700 : 0o777;
+}
+
+const SHARED_HOST_INSPECT_FORMAT =
+  '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
 
 /**
  * True when a running container other than this user's own already uses the
@@ -240,18 +305,33 @@ export function parseSharedHostProbe(
  */
 export function detectSharedHost(
   engineType: EngineType,
-  ownContainerName: string,
-  platform: string = process.platform
+  ownContainerName: string
 ): boolean {
   if (engineType === EngineType.TinyRange) {
     return false;
   }
+  assertValidEngineType(engineType);
   try {
-    const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
+    const idsOutput = execFileSync(engineType, ['ps', '-q'], {
       encoding: 'utf-8',
       timeout: 5000
     });
-    return parseSharedHostProbe(output, ownContainerName);
+    const ids = idsOutput
+      .split(/\r?\n/)
+      .map(id => id.trim())
+      .filter(Boolean);
+    if (ids.length === 0) {
+      return false;
+    }
+    const inspectOutput = execFileSync(
+      engineType,
+      ['inspect', '-f', SHARED_HOST_INSPECT_FORMAT, ...ids],
+      {
+        encoding: 'utf-8',
+        timeout: 5000
+      }
+    );
+    return parseSharedHostProbe(inspectOutput, ownContainerName);
   } catch (error) {
     log.warn(`Shared-host detection failed, assuming single user: ${error}`);
     return false;
@@ -264,26 +344,29 @@ export function resolveContainerName(
   name: string,
   userId?: string | number
 ): string {
+  assertValidEngineType(engineType);
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
   if (isTinyRange) {
     return containerName;
   }
 
-  // Always remove any existing container with the name
+  // Always remove any existing container with the name without invoking a shell
   const isLinux = process.platform === 'linux';
-  const rmCmd =
-    process.platform === 'win32'
-      ? `${engineType} rm -f ${containerName} >NUL 2>&1`
-      : `${
-          isLinux ? 'timeout 30 ' : ''
-        }${engineType} rm -f ${containerName} &>/dev/null`;
+  const cmd = isLinux ? 'timeout' : engineType;
+  const args = isLinux
+    ? ['30', engineType, 'rm', '-f', containerName]
+    : ['rm', '-f', containerName];
   try {
-    execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
+    execFileSync(cmd, args, {
+      encoding: 'utf-8',
+      timeout: 35000,
+      stdio: 'ignore'
+    });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
-    log.error(
-      `Failed to remove existing container with name ${containerName} (it may not exist): ${engineType} rm -f ${containerName}`
+    log.debug(
+      `Existing container ${containerName} not removed (it may not exist): ${engineType} rm -f ${containerName}`
     );
   }
   return containerName;
@@ -320,6 +403,13 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
+  assertValidEngineType(engineType);
+  if (!isValidCvmfsMode(cvmfsMode)) {
+    throw new Error(`Invalid CVMFS mode: ${String(cvmfsMode)}`);
+  }
+  validateHostPath(storageDirectory, platform, 'storage directory');
+  validateHostPath(additionalDirectory, platform, 'additional directory');
+  validateHostPath(tinyrangePath, platform, 'tinyrange');
   const platformType: PlatformType = isWin ? 'windows' : 'unix';
   const isTinyRange = engineType === EngineType.TinyRange;
   const isPodman = engineType === EngineType.Podman;
@@ -575,21 +665,41 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
 /**
  * Detect the host OS version used to gate conditional run flags.
- * Returns '' when it cannot be determined (non-Linux, or no lsb_release).
+ * Parses /etc/os-release directly without spawning a shell, falling back to
+ * `lsb_release -ds` via execFileSync.
+ * Returns '' when it cannot be determined (non-Linux, or unknown).
  */
+export function parseOsReleaseVersion(osReleaseContent: string): string {
+  const match = /^VERSION_ID="?(\d+)\.(\d+)/m.exec(osReleaseContent);
+  if (!match) {
+    return '';
+  }
+  return `${match[1]}${match[2]}`.slice(0, 4);
+}
+
 function getHostOsVersion(): string {
   if (os.platform() !== 'linux') {
     return '';
   }
   try {
-    return execSync('lsb_release -a | grep Description')
-      .toString()
-      .split('Description:')[1]
-      .trim()
-      .split(' ')[1]
-      .split('.')
-      .join('')
-      .slice(0, 4);
+    const parsed = parseOsReleaseVersion(
+      fs.readFileSync('/etc/os-release', 'utf8')
+    );
+    if (parsed) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to lsb_release
+  }
+  try {
+    const desc = execFileSync('lsb_release', ['-ds'], {
+      encoding: 'utf-8',
+      timeout: 5000
+    }).trim();
+    const versionMatch = /(\d+)\.(\d+)/.exec(desc);
+    return versionMatch
+      ? `${versionMatch[1]}${versionMatch[2]}`.slice(0, 4)
+      : '';
   } catch (error) {
     log.warn(`Could not determine host OS version: ${error}`);
     return '';
@@ -647,10 +757,27 @@ function createLaunchScript(
       process.platform,
       parser.getDefaultStorageMount()
     );
-  if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
-    fs.mkdirSync(storageDirectory, { recursive: true });
-    if (process.platform === 'linux') {
-      fs.chmodSync(storageDirectory, 0o777);
+  const rootlessDocker =
+    engineType === EngineType.Docker && detectRootlessDocker();
+  const needsWorldWritableMount =
+    storageDirectoryModeForEngine(engineType, rootlessDocker) === 0o777;
+
+  if (!customStorageDirectory) {
+    const existed = fs.existsSync(storageDirectory);
+    if (!existed) {
+      fs.mkdirSync(storageDirectory, { recursive: true });
+    }
+    if (process.platform === 'linux' && (!existed || needsWorldWritableMount)) {
+      try {
+        fs.chmodSync(
+          storageDirectory,
+          storageDirectoryModeForEngine(engineType, rootlessDocker)
+        );
+      } catch (error) {
+        log.warn(
+          `Could not chmod storage directory ${storageDirectory}: ${error}`
+        );
+      }
     }
   }
 
@@ -667,11 +794,19 @@ function createLaunchScript(
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
+  // Rootful Docker matches NB_UID/NB_GID to the host user so we must not
+  // weaken permissions on arbitrary user-selected directories under it.
   let additionalDirectory = '';
   if (serverInfo.serverArgs) {
     additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
+    if (process.platform === 'linux' && needsWorldWritableMount) {
+      try {
+        fs.chmodSync(additionalDirectory, 0o777);
+      } catch (error) {
+        log.warn(
+          `Could not chmod additional directory ${additionalDirectory}: ${error}`
+        );
+      }
     }
   }
 
@@ -724,10 +859,10 @@ function createLaunchScript(
   const ext = isWin ? 'bat' : 'sh';
   const scriptPath = createTempFile(`launch.${ext}`, script);
 
-  log.info(`Server launch script:\n${script}`);
+  log.info(`Server launch script:\n${redactLaunchScriptForLog(script, token)}`);
 
   if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
+    fs.chmodSync(scriptPath, 0o700);
   }
 
   return { scriptPath, containerName };
@@ -748,7 +883,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
       // Consume response body to free the socket
       r.resume();
       done(r.statusCode! >= 200 && r.statusCode! < 400);
-      log.debug(`Checking if ${url} exists... ${r.statusCode}`);
+      log.debug(
+        `Checking if ${redactUrlForLog(url)} exists... ${r.statusCode}`
+      );
     });
     req.on('error', function (err) {
       done(false);
@@ -757,7 +894,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
     // but no HTTP response), abort it so polling can continue.
     // The outer waitForDeadline still controls the overall timeout.
     req.setTimeout(10000, () => {
-      log.debug(`checkIfUrlExists: request to ${url} timed out`);
+      log.debug(
+        `checkIfUrlExists: request to ${redactUrlForLog(url)} timed out`
+      );
       req.destroy();
       done(false);
     });
@@ -840,7 +979,6 @@ export class JupyterServer {
           `http://127.0.0.1:${this._info.port}/lab?token=${this._info.token}`
         );
 
-        log.debug('token', this._info.token);
         log.info(`ServerApp.port=${this._info.port}`);
 
         if (!this._info.containerConfigName) {
@@ -864,6 +1002,7 @@ export class JupyterServer {
           return;
         }
         this._info.containerName = containerName;
+        this._launchScriptPath = launchScriptPath;
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,
@@ -890,7 +1029,11 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
+            ...serverEnvVars,
+            // Pass the session token via process env (`-e JUPYTER_TOKEN`) so
+            // Docker/Podman never expose it in the launch script or `ps` argv.
+            // Set after `...serverEnvVars` so user config cannot override it.
+            JUPYTER_TOKEN: this._info.token
           },
           timeout: 500000000,
           maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB
@@ -913,8 +1056,7 @@ export class JupyterServer {
           .then((up: boolean) => {
             if (up) {
               started = true;
-              fs.unlinkSync(launchScriptPath);
-              log.debug('delete launchScriptPath', launchScriptPath);
+              this._cleanupLaunchScript();
               resolve(this._info);
             } else {
               log.error("Server didn't start in time");
@@ -1064,15 +1206,21 @@ export class JupyterServer {
       return this._stopServer;
     }
     this._stopping = true;
+    this._cleanupLaunchScript();
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer !== undefined) {
-        const removeContainer = (shell: string) => {
+        const removeContainer = () => {
+          if (!isValidEngineType(this._info.engine)) {
+            resolve();
+            return;
+          }
           // Removing the container also stops Jupyter. An HTTP shutdown request
           // here races with rm -f and can fail with "socket hang up".
           execFile(
-            `${this._info.engine} rm -f ${this._info.containerName}`,
-            { shell, timeout: 10000 },
+            this._info.engine,
+            ['rm', '-f', this._info.containerName],
+            { timeout: 10000 },
             (error, _stdout, stderr) => {
               if (
                 error &&
@@ -1086,43 +1234,50 @@ export class JupyterServer {
           );
         };
         if (process.platform === 'win32') {
+          const ignoreTaskkillError = () => {
+            // Best-effort process cleanup
+          };
           if (this._info.engine === EngineType.TinyRange) {
-            execFile('taskkill', ['/IM', 'tinyrange.exe', '/T', '/F'], {
-              shell: 'cmd.exe'
-            });
+            execFile(
+              'taskkill',
+              ['/IM', 'tinyrange.exe', '/T', '/F'],
+              ignoreTaskkillError
+            );
             execFile(
               'taskkill',
               ['/IM', 'qemu-system-x86_64.exe', '/T', '/F'],
-              {
-                shell: 'cmd.exe'
-              }
+              ignoreTaskkillError
             );
           }
           execFile(
             'taskkill',
             ['/PID', String(this._nbServer.pid), '/T', '/F'],
-            {
-              shell: 'cmd.exe'
-            }
+            ignoreTaskkillError
           );
           if (this._info.engine === EngineType.TinyRange) {
             resolve();
           } else {
-            removeContainer('cmd.exe');
+            removeContainer();
           }
         } else {
           if (this._info.engine === EngineType.TinyRange) {
-            // Kill tinyrange and any QEMU processes it spawned
-            execFile(
-              `killall tinyrange 2>/dev/null; killall tinyrange_qemu 2>/dev/null; killall qemu-system-x86_64 2>/dev/null; killall qemu-system-aarch64 2>/dev/null`,
-              { shell: '/bin/bash' }
-            );
+            // Kill tinyrange and any QEMU processes it spawned without invoking a shell
+            for (const procName of [
+              'tinyrange',
+              'tinyrange_qemu',
+              'qemu-system-x86_64',
+              'qemu-system-aarch64'
+            ]) {
+              execFile('killall', [procName], () => {
+                // ignore if process is not running
+              });
+            }
           }
           this._nbServer.kill();
           if (this._info.engine === EngineType.TinyRange) {
             resolve();
           } else {
-            removeContainer('/bin/bash');
+            removeContainer();
           }
         }
       } else {
@@ -1152,25 +1307,44 @@ export class JupyterServer {
     });
   }
 
+  private _cleanupLaunchScript(): void {
+    if (!this._launchScriptPath) {
+      return;
+    }
+    const scriptPath = this._launchScriptPath;
+    this._launchScriptPath = null;
+    try {
+      fs.unlinkSync(scriptPath);
+      log.debug('delete launchScriptPath', scriptPath);
+    } catch {
+      // Best-effort cleanup; file may already have been removed.
+    }
+  }
+
   private _serverStartFailed(): void {
     this._cleanupListeners();
+    this._cleanupLaunchScript();
     // Kill the child process (launch script running docker logs -f)
     if (this._nbServer && !this._nbServer.killed) {
       this._nbServer.kill();
     }
     // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
+    if (
+      this._info.containerName &&
+      isValidEngineType(this._info.engine) &&
+      this._info.engine !== EngineType.TinyRange
+    ) {
       const engine = this._info.engine;
       const container = this._info.containerName;
-      const rmCmd =
-        process.platform === 'win32'
-          ? `${engine} rm -f ${container}`
-          : `${
-              process.platform === 'linux' ? 'timeout 30 ' : ''
-            }${engine} rm -f ${container}`;
-      execFile(rmCmd, {
-        shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
-      });
+      if (process.platform === 'linux') {
+        execFile('timeout', ['30', engine, 'rm', '-f', container], () => {
+          // Best-effort orphan cleanup
+        });
+      } else {
+        execFile(engine, ['rm', '-f', container], () => {
+          // Best-effort orphan cleanup
+        });
+      }
     }
     // Server didn't start, resolve stop promise
     this._stopServer = Promise.resolve();
@@ -1190,6 +1364,7 @@ export class JupyterServer {
    * The child process object for the Jupyter server
    */
   private _nbServer: ChildProcess;
+  private _launchScriptPath: string | null = null;
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;

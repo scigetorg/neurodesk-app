@@ -518,6 +518,7 @@ describe('domains.schema.json agrees with validateCatalogEntry', () => {
     expectPattern('DESCRIPTION_PATTERN', props.description.pattern);
     expectPattern('REGISTRY_PATTERN', props.registry.pattern);
     expectPattern('TAG_PATTERN', props.defaultVersion.pattern);
+    expectPattern('DIGEST_PATTERN', props.defaultDigest.pattern);
     expectPattern('DOCKER_NAME_PATTERN', props.containerName.pattern);
     expectPattern('DOCKER_NAME_PATTERN', props.volumeMount.pattern);
     expectPattern('STORAGE_MOUNT_PATTERN', props.defaultStorageMount.pattern);

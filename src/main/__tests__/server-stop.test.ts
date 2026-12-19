@@ -14,9 +14,9 @@ describe('JupyterServer.stop', () => {
     execFileMock.mockReset();
   });
 
-  it('waits for container removal without requesting shutdown over HTTP', async () => {
+  it('waits for container removal without requesting shutdown over HTTP or invoking a shell', async () => {
     let finishRemoval: (error: Error | null) => void;
-    execFileMock.mockImplementation((_command, _options, callback) => {
+    execFileMock.mockImplementation((_command, _args, _options, callback) => {
       finishRemoval = callback;
     });
 
@@ -38,7 +38,9 @@ describe('JupyterServer.stop', () => {
     expect(server.stop()).toBe(stopped);
     expect(kill).toHaveBeenCalledTimes(1);
     expect(execFileMock).toHaveBeenCalledTimes(1);
-    expect(execFileMock.mock.calls[0][0]).toBe('docker rm -f neurodeskapp');
+    expect(execFileMock.mock.calls[0][0]).toBe('docker');
+    expect(execFileMock.mock.calls[0][1]).toEqual(['rm', '-f', 'neurodeskapp']);
+    expect(execFileMock.mock.calls[0][2]).toEqual({ timeout: 10000 });
     await Promise.resolve();
     expect(settled).toBe(false);
 
@@ -49,7 +51,7 @@ describe('JupyterServer.stop', () => {
   });
 
   it('reports a container-engine failure during removal', async () => {
-    execFileMock.mockImplementation((_command, _options, callback) => {
+    execFileMock.mockImplementation((_command, _args, _options, callback) => {
       callback(new Error('engine unavailable'), '', 'Cannot connect to daemon');
     });
 
@@ -61,11 +63,12 @@ describe('JupyterServer.stop', () => {
     (server as any)._nbServer = { kill: jest.fn() };
 
     await expect(server.stop()).rejects.toThrow('engine unavailable');
-    expect(execFileMock.mock.calls[0][0]).toBe('podman rm -f neurodeskapp');
+    expect(execFileMock.mock.calls[0][0]).toBe('podman');
+    expect(execFileMock.mock.calls[0][1]).toEqual(['rm', '-f', 'neurodeskapp']);
   });
 
   it('accepts a container already removed during shutdown', async () => {
-    execFileMock.mockImplementation((_command, _options, callback) => {
+    execFileMock.mockImplementation((_command, _args, _options, callback) => {
       callback(new Error('exit code 1'), '', 'No such container: neurodeskapp');
     });
 
@@ -80,8 +83,8 @@ describe('JupyterServer.stop', () => {
   });
 
   it('removes the container after stopping the launcher on Windows', async () => {
-    execFileMock.mockImplementation((command, _options, callback) => {
-      if (command === 'podman rm -f neurodeskapp') {
+    execFileMock.mockImplementation((command, args, _options, callback) => {
+      if (command === 'podman' && Array.isArray(args)) {
         callback(null, '', '');
       }
     });
@@ -103,9 +106,9 @@ describe('JupyterServer.stop', () => {
       }
     }
 
-    expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
-      'taskkill',
-      'podman rm -f neurodeskapp'
+    expect(execFileMock.mock.calls.map(call => [call[0], call[1]])).toEqual([
+      ['taskkill', ['/PID', '1234', '/T', '/F']],
+      ['podman', ['rm', '-f', 'neurodeskapp']]
     ]);
   });
 });

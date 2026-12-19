@@ -22,10 +22,12 @@ import {
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 import {
   CtrlWBehavior,
+  isValidThemeType,
   SettingType,
   userSettings,
   WorkspaceSettings
 } from '../config/settings';
+import { isTrustedDialogSender } from '../dialog/themedwindow';
 import { IDisposable } from '../tokens';
 import { SessionConfig } from '../config/sessionconfig';
 import { EventManager } from '../eventmanager';
@@ -60,6 +62,10 @@ export class LabView implements IDisposable {
     }
     this._view = new WebContentsView({
       webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
         preload: path.join(__dirname, './preload.js'),
         partition
       }
@@ -183,7 +189,7 @@ export class LabView implements IDisposable {
             (async () => {
               const lab = window.jupyterapp || window.jupyterlab;
               if (lab) {
-                const relPath = '${relPath}';
+                const relPath = ${JSON.stringify(relPath)};
                 
                 // Try different path variations to find the correct one
                 const pathsToTry = [
@@ -388,7 +394,10 @@ export class LabView implements IDisposable {
 
     this._evm.registerEventHandler(
       EventTypeMain.SetTheme,
-      async (_event, theme) => {
+      async (event, theme) => {
+        if (!isTrustedDialogSender(event.sender) || !isValidThemeType(theme)) {
+          return;
+        }
         if (this._wsSettings.getValue(SettingType.syncJupyterLabTheme)) {
           await this._setJupyterLabTheme(theme);
         }

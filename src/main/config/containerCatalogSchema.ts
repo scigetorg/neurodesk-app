@@ -30,6 +30,8 @@ export const CONTAINER_ID_PATTERN = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$/;
 export const REGISTRY_PATTERN = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 /** Docker image tag. */
 export const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+/** Immutable OCI image digest (sha256:<64 hex chars>). */
+export const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 /** Docker container and volume names. */
 export const DOCKER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 /** Same rule as validateStorageMount: a single directory name. */
@@ -55,6 +57,21 @@ export const MAX_DOWNLOAD_URLS = 10;
 export const MAX_TAGS = 20;
 /** https URL template for SIF downloads; allows {file} placeholders. */
 export const DOWNLOAD_URL_PATTERN = /^https:\/\/[^\s"'<>`\\]+$/;
+
+const TRUSTED_REGISTRY_PREFIXES = [
+  'docker.io/vnmd/',
+  'vnmd/',
+  'ghcr.io/neurodesk/',
+  'ghcr.io/scigetorg/'
+];
+
+/**
+ * True when a container registry reference belongs to an official
+ * Neurodesk / Sciget namespace.
+ */
+export function isTrustedRegistry(registry: string): boolean {
+  return TRUSTED_REGISTRY_PREFIXES.some(prefix => registry.startsWith(prefix));
+}
 
 export interface IContainerCatalogEntry extends ContainerConfig {
   /** Oldest app version that can launch this entry. */
@@ -129,6 +146,17 @@ export function validateCatalogEntry(
       STORAGE_MOUNT_PATTERN
     )
   };
+
+  if (raw.defaultDigest !== undefined) {
+    if (
+      typeof raw.defaultDigest === 'string' &&
+      DIGEST_PATTERN.test(raw.defaultDigest)
+    ) {
+      entry.defaultDigest = raw.defaultDigest;
+    } else {
+      fail('defaultDigest', `must be a string matching ${DIGEST_PATTERN}`);
+    }
+  }
 
   if (raw.releaseHistoryUrl !== undefined) {
     if (isHttpsUrl(raw.releaseHistoryUrl)) {

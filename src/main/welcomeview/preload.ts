@@ -81,9 +81,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFavorite: (id: string): Promise<string[]> => {
     return ipcRenderer.invoke(EventTypeMain.ToggleFavorite, id);
   },
-  sendMessageToMain: (message: string, ...args: any[]) => {
-    ipcRenderer.send(message, ...args);
-  },
   onSetNewsList: (callback: SetNewsListListener) => {
     onSetNewsListListener = callback;
   },

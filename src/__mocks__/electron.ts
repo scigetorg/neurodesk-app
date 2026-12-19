@@ -22,7 +22,14 @@ export const BrowserWindow = jest.fn().mockImplementation(() => ({
 
 export const ipcMain = {
   on: jest.fn(),
-  handle: jest.fn()
+  handle: jest.fn(),
+  removeListener: jest.fn(),
+  removeHandler: jest.fn()
+};
+
+export const shell = {
+  openExternal: jest.fn(),
+  openPath: jest.fn()
 };
 
 export const nativeTheme = {
@@ -30,4 +37,4 @@ export const nativeTheme = {
   on: jest.fn()
 };
 
-export default { app, dialog, BrowserWindow, ipcMain, nativeTheme };
+export default { app, dialog, BrowserWindow, ipcMain, shell, nativeTheme };

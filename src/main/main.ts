@@ -1,10 +1,15 @@
-import { app, Menu, MenuItem } from 'electron';
+import { app, Menu, MenuItem, session } from 'electron';
 import log, { LevelOption } from 'electron-log';
 import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, isDevMode, waitForFunction } from './utils';
-import { execSync } from 'child_process';
+import {
+  configureSessionPermissions,
+  fixDarwinPath,
+  getAppDir,
+  isDevMode,
+  waitForFunction
+} from './utils';
 import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
@@ -99,11 +104,10 @@ async function appReady(): Promise<boolean> {
 }
 
 /**
- *  * On Mac OSX the PATH env variable a packaged app gets does not
- * contain all the information that is usually set in .bashrc, .bash_profile, etc.
- * This package fixes the PATH variable
+ * On macOS the PATH env variable a packaged GUI app gets does not contain
+ * entries configured in shell profiles (.zshrc, .bash_profile, etc.).
  */
-require('fix-path')();
+fixDarwinPath();
 
 function parseArgs(argv: string[]) {
   return yargs(argv)
@@ -227,14 +231,13 @@ function setupJLabCommand() {
 
   try {
     if (!fs.existsSync(symlinkPath)) {
-      const cmd = `ln -s ${targetPath} ${symlinkPath}`;
-      execSync(cmd, { shell: '/bin/bash' });
+      fs.symlinkSync(targetPath, symlinkPath);
       fs.chmodSync(symlinkPath, 0o755);
     }
 
     // Backward-compatible alias so "neurodeskapp" still works
     if (!fs.existsSync(legacyPath)) {
-      execSync(`ln -s ${symlinkPath} ${legacyPath}`, { shell: '/bin/bash' });
+      fs.symlinkSync(symlinkPath, legacyPath);
     }
 
     // after a DMG install, mode resets
@@ -277,6 +280,18 @@ function setApplicationMenu() {
   Menu.setApplicationMenu(menu);
 }
 
+// Defense-in-depth: never allow <webview> attachment in any WebContents,
+// and enforce deny-by-default browser permissions on every Electron session.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', event => {
+    event.preventDefault();
+  });
+});
+
+app.on('session-created', ses => {
+  configureSessionPermissions(ses);
+});
+
 // Ensure SIGTERM/SIGHUP trigger Electron's will-quit flow so that
 // dispose() -> killAllServers() -> docker rm runs before the process exits.
 // Without this, sending kill -TERM to the app leaves the container running.
@@ -292,6 +307,7 @@ for (const sig of ['SIGTERM', 'SIGHUP'] as const) {
  * ready.
  */
 app.on('ready', () => {
+  configureSessionPermissions(session.defaultSession);
   handleMultipleAppInstances()
     .then(() => {
       setApplicationMenu();

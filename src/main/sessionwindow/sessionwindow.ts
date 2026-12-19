@@ -24,10 +24,13 @@ import { TitleBarView } from '../titlebarview/titlebarview';
 import {
   clearSession,
   DarkThemeBGColor,
+  escapeHtml,
   getLogFilePath,
+  isAllowedHttpUrl,
   isDarkTheme,
   LightThemeBGColor
 } from '../utils';
+import { isTrustedDialogSender } from '../dialog/themedwindow';
 import { IServerFactory, JupyterServer, JupyterServerFactory } from '../server';
 import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
@@ -108,7 +111,12 @@ export class SessionWindow implements IDisposable {
       titleBarStyle: 'hidden',
       frame: process.platform === 'darwin',
       backgroundColor: this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor,
-      webPreferences: {}
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false
+      }
     });
 
     this._window.setMenuBarVisibility(false);
@@ -354,9 +362,11 @@ export class SessionWindow implements IDisposable {
       this._showProgressView(
         'Failed to load JupyterLab',
         `
-      <div class="message-row">Error: ${errorDescription}</div>
+      <div class="message-row">Error: ${escapeHtml(errorDescription)}</div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>
       `,
         false
@@ -385,6 +395,10 @@ export class SessionWindow implements IDisposable {
 
   get labView(): LabView {
     return this._labView;
+  }
+
+  get welcomeView(): WelcomeView {
+    return this._welcomeView;
   }
 
   get contentViewType(): ContentViewType {
@@ -508,14 +522,18 @@ export class SessionWindow implements IDisposable {
               this._engineType === 'tinyrange' ? 'QEMU' : engineName
             } is running and try again.`,
             `
-            <div class="message-row">${error}</div>
+            <div class="message-row">${escapeHtml(error)}</div>
             ${installEngineURL}
             <div class="message-row">
               <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
-            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>
+            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowLogs
+            }')">Show logs</a></div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>
           `,
             false
@@ -601,6 +619,12 @@ export class SessionWindow implements IDisposable {
     );
 
     this._evm.registerEventHandler(EventTypeMain.ShowLogs, event => {
+      if (
+        event.sender !== this._progressView?.view?.view?.webContents &&
+        !isTrustedDialogSender(event.sender)
+      ) {
+        return;
+      }
       shell.openPath(getLogFilePath());
     });
 
@@ -872,9 +896,11 @@ export class SessionWindow implements IDisposable {
       ).catch(error => {
         this._setProgress(
           'Failed to create session',
-          `<div class="message-row">${error}</div>
+          `<div class="message-row">${escapeHtml(error)}</div>
           <div class="message-row">
-            <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowWelcomeView
+            }')">Go to Welcome Page</a>
           </div>`,
           false
         );
@@ -914,9 +940,11 @@ export class SessionWindow implements IDisposable {
         ).catch(error => {
           this._setProgress(
             'Failed to create session',
-            `<div class="message-row">${error}</div>
+            `<div class="message-row">${escapeHtml(error)}</div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>`,
             false
           );
@@ -966,11 +994,15 @@ export class SessionWindow implements IDisposable {
     this._showProgressView('Connecting to Neurodesk Server');
 
     try {
+      if (!isAllowedHttpUrl(remoteURL)) {
+        throw new Error('Only http:// and https:// URLs are supported');
+      }
       const url = new URL(remoteURL);
+      const normalizedUrl = url.href;
       const token = url.searchParams.get('token');
 
       this._sessionConfig = SessionConfig.createRemote(
-        remoteURL,
+        normalizedUrl,
         persistSessionData,
         partition
       );
@@ -978,7 +1010,7 @@ export class SessionWindow implements IDisposable {
       sessionConfig.url = url;
       sessionConfig.token = token;
 
-      appData.addRemoteURLToRecents(remoteURL);
+      appData.addRemoteURLToRecents(normalizedUrl);
       if (persistSessionData) {
         appData.addPersistentRemotePartition(sessionConfig.partition);
       }
@@ -992,9 +1024,11 @@ export class SessionWindow implements IDisposable {
     } catch (error) {
       this._setProgress(
         'Connection Error',
-        `<div class="message-row">${error.message}</div>
+        `<div class="message-row">${escapeHtml(error.message)}</div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>`,
         false
       );

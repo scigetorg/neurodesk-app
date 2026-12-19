@@ -9,6 +9,7 @@ commonLaunchArgs:
   - '-e GRANT_SUDO=yes'
   - '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager'
   - '-e NEURODESK_STORAGE_MOUNT={storageMount}'
+  - '-e JUPYTER_TOKEN'
 
 # Engine-specific configurations.
 #
@@ -132,8 +133,8 @@ conditionalRunArgs:
 # It opens the -E quote that tinyrangePostArgs closes, so the two are only
 # emitted together with the default server args.
 tinyrangePrelude:
-  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R 1000:1000 /{storageMount}; chmod -R 777 /{storageMount};'
-  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R "$(id -u)":"$(id -g)" /{storageMount}; chmod -R 777 /{storageMount};'
+  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e JUPYTER_TOKEN={token} -E "chmod 777 /dev/fuse; chown -R 1000:1000 /{storageMount}; chmod -R 777 /{storageMount};'
+  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e JUPYTER_TOKEN={token} -E "chmod 777 /dev/fuse; chown -R "$(id -u)":"$(id -g)" /{storageMount}; chmod -R 777 /{storageMount};'
 
 # Appended to the TinyRange prelude when an additional directory is mounted at
 # /data. TinyRange has no --user, so the mount is owned by root until fixed.
@@ -144,11 +145,12 @@ tinyrangeAdditionalDirPrelude:
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # For Docker/Podman, {serverPort} resolves to {containerPort} (8888).
 # For TinyRange, {serverPort} resolves to {port} (the forwarded port).
+# Token is passed via the JUPYTER_TOKEN env var (not CLI args) to keep it out
+# of process listings and host launch scripts on Docker/Podman.
 defaultServerArgs:
   - "start.sh jupyter lab --ServerApp.password=''"
   - '--no-browser'
   - '--expose-app-in-browser'
-  - "--ServerApp.token='{token}'"
   - '--ServerApp.port={serverPort}'
   - '--LabApp.quit_button=False'
   - '--NotebookIntelligence.github_access_token=remember'

@@ -65,6 +65,13 @@ function copyAssests() {
     'src/main/config/baseContainerConfig.yml',
     path.join(dest, 'main/config/baseContainerConfig.yml')
   );
+  const catalogPublicKeyPath = 'src/main/config/catalog-public-key.pem';
+  if (fs.existsSync(catalogPublicKeyPath)) {
+    fs.copySync(
+      catalogPublicKeyPath,
+      path.join(dest, 'main/config/catalog-public-key.pem')
+    );
+  }
   // Copy yml files from container_installer directory into build directory
   if (fs.existsSync(containerConfigDir)) {
     walkSync(containerConfigDir, srcPath => {
