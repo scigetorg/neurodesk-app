@@ -38,7 +38,7 @@ export class AuthDialog {
           width: 100%;
         }
       </style>
-      <form onsubmit="handleSubmit()">
+      <form onsubmit="handleSubmit(event)">
         <div class="update-result-container">
           <div class="row" title="<%= host %>"><%= host %></div>
           <div class="row" style="width: 100%">
@@ -54,7 +54,10 @@ export class AuthDialog {
       </form>
 
       <script>
-        function handleSubmit(el) {
+        function handleSubmit(event) {
+          if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+          }
           const username = document.getElementById('username').value;
           const password = document.getElementById('password').value;
           window.electronAPI.setAuthDialogResponse(username, password);

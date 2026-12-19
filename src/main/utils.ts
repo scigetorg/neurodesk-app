@@ -7,7 +7,7 @@ import * as semver from 'semver';
 import log from 'electron-log';
 import { AddressInfo, createServer, Socket } from 'net';
 import { app, nativeTheme, shell } from 'electron';
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 
 export const DarkThemeBGColor = '#212121';
 export const LightThemeBGColor = '#ffffff';
@@ -39,13 +39,113 @@ export function getUserDataDir(): string {
 
   if (!fs.existsSync(userDataDir)) {
     try {
-      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
     } catch (error) {
       log.error(error);
     }
   }
 
   return userDataDir;
+}
+
+/**
+ * Write a user configuration or state file with owner-only permissions
+ * (0o600 on POSIX). Also chmods best-effort if the file already existed.
+ */
+export function writePrivateFileSync(filePath: string, data: string): void {
+  fs.writeFileSync(filePath, data, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Best-effort on filesystems without POSIX permissions
+    }
+  }
+}
+
+/**
+ * Defense-in-depth CSP for internal data: HTML views (dialogs, progress,
+ * welcome, titlebar). Blocks network requests, remote scripts, framing,
+ * plugins, base-URI hijacking, and form navigation.
+ */
+export const INTERNAL_VIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+
+const DARWIN_FALLBACK_PATH_ENTRIES = [
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin'
+];
+
+const SHELL_ENV_BOUNDARY = '__SCIGET_SHELL_ENV_BOUNDARY__';
+
+export interface IFixDarwinPathOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  execFileSyncFn?: typeof execFileSync;
+}
+
+/**
+ * Resolve the user's login-shell PATH on macOS so GUI-launched apps can find
+ * Docker/Podman binaries (e.g. Homebrew, Rancher Desktop, OrbStack).
+ * Replaces the deprecated `fix-path` package (which pulled in vulnerable
+ * `cross-spawn@4.x` and appended relative `./node_modules/.bin`).
+ */
+export function fixDarwinPath(options: IFixDarwinPathOptions = {}): void {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'darwin') {
+    return;
+  }
+
+  const env = options.env ?? process.env;
+  const runFileSync = options.execFileSyncFn ?? execFileSync;
+  const shellBin =
+    env.SHELL && path.isAbsolute(env.SHELL) ? env.SHELL : '/bin/zsh';
+
+  let resolvedPath = '';
+  try {
+    const raw = runFileSync(
+      shellBin,
+      ['-ilc', `echo ${SHELL_ENV_BOUNDARY}; env; echo ${SHELL_ENV_BOUNDARY}`],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...env, DISABLE_AUTO_UPDATE: 'true' }
+      }
+    );
+    const parts = String(raw).split(SHELL_ENV_BOUNDARY);
+    if (parts.length >= 3) {
+      // Strip ANSI CSI escape sequences emitted by interactive shell profiles.
+      const cleaned = parts[1].replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '');
+      const pathLine = cleaned
+        .split(/\r?\n/)
+        .find(line => line.startsWith('PATH='));
+      if (pathLine) {
+        resolvedPath = pathLine.slice('PATH='.length).trim();
+      }
+    }
+  } catch {
+    // Fall back to standard macOS binary locations below.
+  }
+
+  if (resolvedPath) {
+    env.PATH = resolvedPath;
+    return;
+  }
+
+  const existing = (env.PATH || '').split(':').filter(Boolean);
+  const merged = [...existing];
+  for (const entry of DARWIN_FALLBACK_PATH_ENTRIES) {
+    if (!merged.includes(entry)) {
+      merged.push(entry);
+    }
+  }
+  env.PATH = merged.join(':');
 }
 
 export function getSchemasDir(): string {

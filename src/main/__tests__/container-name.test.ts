@@ -148,16 +148,16 @@ describe('detectSharedHost', () => {
     execFileSyncMock.mockImplementation(() => {
       throw new Error('ETIMEDOUT');
     });
-    expect(
-      detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(false);
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(
+      false
+    );
   });
 
   it('returns false without calling inspect when no containers are running', () => {
     execFileSyncMock.mockReturnValueOnce('');
-    expect(
-      detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(false);
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(
+      false
+    );
     expect(execFileSyncMock).toHaveBeenCalledTimes(1);
     expect(execFileSyncMock).toHaveBeenCalledWith(
       'docker',
@@ -170,9 +170,7 @@ describe('detectSharedHost', () => {
     execFileSyncMock
       .mockReturnValueOnce('abc123\ndef456\n')
       .mockReturnValueOnce(`/neurodeskapp-2000 ${LEGACY_MAC_ADDRESS}\n`);
-    expect(
-      detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(true);
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(true);
     expect(execFileSyncMock).toHaveBeenCalledTimes(2);
     expect(execFileSyncMock.mock.calls[0]).toEqual([
       'docker',

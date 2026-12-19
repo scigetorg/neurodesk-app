@@ -273,24 +273,6 @@ const SHARED_HOST_INSPECT_FORMAT =
   '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
 
 /**
- * One shell command that prints one line per running container:
- * `<name> <mac> [<mac>...]` (one MAC per attached network).
- */
-export function buildSharedHostProbeCommand(
-  engineType: EngineType,
-  platform: string = process.platform
-): string {
-  assertValidEngineType(engineType);
-  if (platform === 'win32') {
-    return `for /f %i in ('${engineType} ps -q') do @${engineType} inspect -f "${SHARED_HOST_INSPECT_FORMAT}" %i`;
-  }
-  return (
-    `ids=$(${engineType} ps -q); ` +
-    `[ -z "$ids" ] || ${engineType} inspect -f '${SHARED_HOST_INSPECT_FORMAT}' $ids`
-  );
-}
-
-/**
  * True when a running container other than this user's own already uses the
  * legacy MAC, i.e. another host user's Neurodesk container (from this or an
  * older app version) is up on the same engine. Starting a second container
@@ -323,8 +305,7 @@ export function parseSharedHostProbe(
  */
 export function detectSharedHost(
   engineType: EngineType,
-  ownContainerName: string,
-  _platform: string = process.platform
+  ownContainerName: string
 ): boolean {
   if (engineType === EngineType.TinyRange) {
     return false;
@@ -1048,7 +1029,11 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
+            ...serverEnvVars,
+            // Pass the session token via process env (`-e JUPYTER_TOKEN`) so
+            // Docker/Podman never expose it in the launch script or `ps` argv.
+            // Set after `...serverEnvVars` so user config cannot override it.
+            JUPYTER_TOKEN: this._info.token
           },
           timeout: 500000000,
           maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB

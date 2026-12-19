@@ -7,8 +7,10 @@ import { EventManager } from '../eventmanager';
 import { EventTypeMain } from '../eventtypes';
 import {
   ContainerCatalog,
+  resolveCatalogPublicKeyPem,
   verifyCatalogSignature
 } from '../config/containerCatalog';
+import { sanitizeRecentRemoteUrl } from '../config/appdata';
 import {
   isTrustedRegistry,
   validateCatalogEntry
@@ -25,8 +27,8 @@ import {
 } from '../config/settings';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import {
-  buildSharedHostProbeCommand,
   detectRootlessDocker,
+  detectSharedHost,
   generateLaunchScript,
   parseOsReleaseVersion,
   redactLaunchScriptForLog,
@@ -38,10 +40,13 @@ import {
   attachInternalViewNavigationGuard,
   configureSessionPermissions,
   escapeHtml,
+  fixDarwinPath,
+  INTERNAL_VIEW_CSP,
   isAllowedHttpUrl,
   isPermissionAllowed,
   isSameServerOrigin,
-  redactUrlForLog
+  redactUrlForLog,
+  writePrivateFileSync
 } from '../utils';
 
 const BASE_CONFIG_PATH = path.resolve(
@@ -281,7 +286,7 @@ describe('Launch script and server command validation', () => {
 
   it('rejects invalid engineType and cvmfsMode before generating or running commands', () => {
     expect(() =>
-      buildSharedHostProbeCommand(('docker; id' as unknown) as EngineType)
+      detectSharedHost(('docker; id' as unknown) as EngineType, 'app')
     ).toThrow(/Invalid container engine type/);
 
     expect(() =>
@@ -674,5 +679,134 @@ describe('Packaging and supply-chain invariants', () => {
     );
     expect(plist).not.toContain('com.apple.security.cs.debugger');
     expect(plist).not.toContain('com.apple.security.automation.apple-events');
+  });
+
+  it('embeds defense-in-depth CSP in internal UI views', () => {
+    expect(INTERNAL_VIEW_CSP).toContain("default-src 'none'");
+    expect(INTERNAL_VIEW_CSP).toContain("connect-src 'none'");
+    expect(INTERNAL_VIEW_CSP).toContain("form-action 'none'");
+
+    for (const relPath of [
+      'src/main/dialog/themedview.ts',
+      'src/main/dialog/themedwindow.ts',
+      'src/main/welcomeview/welcomeview.ts'
+    ]) {
+      const src = fs.readFileSync(path.join(rootDir, relPath), 'utf8');
+      expect(src).toContain('INTERNAL_VIEW_CSP');
+    }
+
+    const titlebar = fs.readFileSync(
+      path.join(rootDir, 'src/main/titlebarview/titlebar.html'),
+      'utf8'
+    );
+    expect(titlebar).toContain('http-equiv="Content-Security-Policy"');
+    expect(titlebar).toContain("connect-src 'none'");
+  });
+});
+
+describe('Phase 3 hardening helpers', () => {
+  it('fixDarwinPath is a no-op off macOS', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    const execMock = jest.fn();
+    fixDarwinPath({
+      platform: 'linux',
+      env,
+      execFileSyncFn: execMock as any
+    });
+    expect(execMock).not.toHaveBeenCalled();
+    expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('fixDarwinPath resolves login-shell PATH on macOS and ignores relative SHELL', () => {
+    const env: NodeJS.ProcessEnv = {
+      SHELL: 'evil-relative-shell',
+      PATH: '/usr/bin'
+    };
+    const execMock = jest
+      .fn()
+      .mockReturnValue(
+        'banner\n__SCIGET_SHELL_ENV_BOUNDARY__\n\u001b[0mPATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin\n__SCIGET_SHELL_ENV_BOUNDARY__\n'
+      );
+
+    fixDarwinPath({
+      platform: 'darwin',
+      env,
+      execFileSyncFn: execMock as any
+    });
+
+    expect(execMock).toHaveBeenCalledWith(
+      '/bin/zsh',
+      expect.any(Array),
+      expect.objectContaining({ timeout: 5000 })
+    );
+    expect(env.PATH).toBe('/opt/homebrew/bin:/usr/local/bin:/usr/bin');
+    expect(env.PATH).not.toContain('./node_modules/.bin');
+  });
+
+  it('fixDarwinPath falls back to standard macOS binary directories when shell fails', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    const execMock = jest.fn().mockImplementation(() => {
+      throw new Error('ETIMEDOUT');
+    });
+
+    fixDarwinPath({
+      platform: 'darwin',
+      env,
+      execFileSyncFn: execMock as any
+    });
+
+    expect(env.PATH).toContain('/opt/homebrew/bin');
+    expect(env.PATH).toContain('/usr/local/bin');
+    expect(env.PATH).not.toContain('./node_modules/.bin');
+  });
+
+  it('sanitizeRecentRemoteUrl strips embedded credentials and token params', () => {
+    expect(
+      sanitizeRecentRemoteUrl(
+        'https://alice:s3cr3t@hub.example.org:8888/lab?token=abc123&view=main&AUTH_TOKEN=xyz'
+      )
+    ).toBe('https://hub.example.org:8888/lab?view=main');
+  });
+
+  it('writePrivateFileSync writes and tightens permissions to 0o600 on POSIX', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neurodesk-priv-'));
+    try {
+      const target = path.join(dir, 'secret.json');
+      fs.writeFileSync(target, '{}', { mode: 0o644 });
+      writePrivateFileSync(target, '{"ok":true}');
+      expect(fs.readFileSync(target, 'utf8')).toBe('{"ok":true}');
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveCatalogPublicKeyPem loads from env var or bundled key file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neurodesk-key-'));
+    try {
+      const pemPath = path.join(dir, 'catalog-public-key.pem');
+      expect(resolveCatalogPublicKeyPem({ env: {} }, pemPath)).toBeUndefined();
+
+      fs.writeFileSync(pemPath, '-----BEGIN PUBLIC KEY-----\nFILE\n');
+      expect(resolveCatalogPublicKeyPem({ env: {} }, pemPath)).toBe(
+        '-----BEGIN PUBLIC KEY-----\nFILE'
+      );
+
+      expect(
+        resolveCatalogPublicKeyPem(
+          {
+            env: {
+              NEURODESK_CATALOG_PUBLIC_KEY:
+                '-----BEGIN PUBLIC KEY-----\\nENV\\n-----END PUBLIC KEY-----'
+            }
+          },
+          pemPath
+        )
+      ).toBe('-----BEGIN PUBLIC KEY-----\nENV\n-----END PUBLIC KEY-----');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -227,12 +227,20 @@ describe('launch script invariants', () => {
       expect(script).not.toContain('docker.io/docker.io/');
     });
 
-    it('propagates token and port into the server args for every engine', () => {
+    it('propagates token via JUPYTER_TOKEN env and port into the server args for every engine', () => {
       for (const engineType of ENGINES) {
         const script = generateLaunchScript(
           baseParams({ engineType, token: 'jlab:srvr:zzz999', port: 9999 })
         );
-        expect(script).toContain("--ServerApp.token='jlab:srvr:zzz999'");
+        expect(script).not.toContain('--ServerApp.token=');
+        if (engineType === EngineType.TinyRange) {
+          expect(script).toContain('-e JUPYTER_TOKEN=jlab:srvr:zzz999');
+        } else {
+          // Docker/Podman pass JUPYTER_TOKEN from the child process env so
+          // the secret never appears in the launch script or host ps argv.
+          expect(script).toContain('-e JUPYTER_TOKEN');
+          expect(script).not.toContain('jlab:srvr:zzz999');
+        }
         // Docker/Podman publish 9999 on the host and keep 8888 inside the
         // container; TinyRange forwards and serves on the same port.
         expect(script).toContain(

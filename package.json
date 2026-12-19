@@ -204,6 +204,7 @@
     "node": ">=22.12.0"
   },
   "devDependencies": {
+    "@electron/notarize": "^3.1.1",
     "@jupyter-notebook/web-components": "0.9.1",
     "@types/ejs": "^3.1.0",
     "@types/jest": "^30.0.0",
@@ -215,7 +216,6 @@
     "@types/yargs": "^17.0.18",
     "@typescript-eslint/eslint-plugin": "~5.28.0",
     "@typescript-eslint/parser": "~5.28.0",
-    "@electron/notarize": "^3.1.1",
     "ajv": "^8.18.0",
     "electron": "^43.8.1",
     "electron-builder": "^26.16.1",
@@ -245,7 +245,6 @@
     "ejs": "^5.0.2",
     "electron-log": "^4.4.8",
     "fast-xml-parser": "^5.12.1",
-    "fix-path": "^3.0.0",
     "js-yaml": "^5.4.1",
     "posthog-node": "^5.47.3",
     "semver": "^7.8.6",

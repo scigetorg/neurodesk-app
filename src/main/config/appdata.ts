@@ -3,8 +3,35 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { getUserDataDir } from '../utils';
+import {
+  getUserDataDir,
+  isAllowedHttpUrl,
+  writePrivateFileSync
+} from '../utils';
 import { SessionConfig } from './sessionconfig';
+
+const SENSITIVE_QUERY_PARAMS = new Set([
+  'token',
+  'auth_token',
+  'access_token',
+  'api_key'
+]);
+
+/**
+ * Strip embedded Basic Auth credentials and token query parameters from a
+ * remote URL before saving it to recent history.
+ */
+export function sanitizeRecentRemoteUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  parsed.username = '';
+  parsed.password = '';
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      parsed.searchParams.delete(key);
+    }
+  }
+  return parsed.href;
+}
 
 export interface INewsItem {
   title: string;
@@ -128,12 +155,16 @@ export class ApplicationData {
       });
     }
 
-    fs.writeFileSync(appDataPath, JSON.stringify(appDataJSON, null, 2));
+    writePrivateFileSync(appDataPath, JSON.stringify(appDataJSON, null, 2));
   }
 
   addRemoteURLToRecents(url: string) {
+    if (!isAllowedHttpUrl(url)) {
+      return;
+    }
+    const sanitized = sanitizeRecentRemoteUrl(url);
     const existing = this.recentRemoteURLs.find(value => {
-      return value.url === url;
+      return value.url === sanitized;
     });
 
     const now = new Date();
@@ -142,7 +173,7 @@ export class ApplicationData {
       existing.date = now;
     } else {
       this.recentRemoteURLs.push({
-        url,
+        url: sanitized,
         date: now
       });
     }

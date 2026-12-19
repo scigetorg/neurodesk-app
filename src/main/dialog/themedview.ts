@@ -7,6 +7,7 @@ import * as path from 'path';
 import {
   attachInternalViewNavigationGuard,
   DarkThemeBGColor,
+  INTERNAL_VIEW_CSP,
   LightThemeBGColor
 } from '../utils';
 
@@ -53,6 +54,7 @@ export class ThemedView {
     const pageSource = `
       <html>
         <head>
+          <meta http-equiv="Content-Security-Policy" content="${INTERNAL_VIEW_CSP}" />
           <style>
           :root {
             --jp-brand-color1: var(--md-blue-700);

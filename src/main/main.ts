@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   configureSessionPermissions,
+  fixDarwinPath,
   getAppDir,
   isDevMode,
   waitForFunction
@@ -103,11 +104,10 @@ async function appReady(): Promise<boolean> {
 }
 
 /**
- *  * On Mac OSX the PATH env variable a packaged app gets does not
- * contain all the information that is usually set in .bashrc, .bash_profile, etc.
- * This package fixes the PATH variable
+ * On macOS the PATH env variable a packaged GUI app gets does not contain
+ * entries configured in shell profiles (.zshrc, .bash_profile, etc.).
  */
-require('fix-path')();
+fixDarwinPath();
 
 function parseArgs(argv: string[]) {
   return yargs(argv)

@@ -366,7 +366,7 @@ jobs:
               if [ -n "$CONTAINER" ]; then
                 # Container name is fixed "neurodesktop" — get port from published port mapping
                 PORT=$($ENGINE inspect "$CONTAINER" --format '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostPort}}{{"\n"}}{{end}}{{end}}' | grep -oE '[0-9]+' | head -1)
-                TOKEN=$($ENGINE inspect "$CONTAINER" --format '{{json .Config.Cmd}}' | grep -oE "jlab:srvr:[a-f0-9]+")
+                TOKEN=$($ENGINE inspect "$CONTAINER" --format '{{json .Config.Env}} {{json .Config.Cmd}}' | grep -oE "jlab:srvr:[a-f0-9]+" | head -1)
                 echo "Container found: $CONTAINER (port=$PORT) after $((i * 5))s"
                 break
               fi

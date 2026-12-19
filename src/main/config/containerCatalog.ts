@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import log from 'electron-log';
 import { fetchText } from '../net/fetchText';
+import { writePrivateFileSync } from '../utils';
 import {
   CATALOG_SCHEMA_VERSION,
   IContainerCatalogEntry,
@@ -333,10 +334,10 @@ export class ContainerCatalog {
       )
     };
     try {
-      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
       // Write then rename, so a crash mid-write never leaves a torn cache.
       const tmp = `${cacheFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+      writePrivateFileSync(tmp, JSON.stringify(data));
       fs.renameSync(tmp, cacheFile);
     } catch (error) {
       log.warn(`Cannot write container catalog cache: ${error}`);
@@ -400,6 +401,39 @@ export interface ICreateContainerCatalogOptions {
   bundledDir: string;
   cacheDir: string;
   env?: NodeJS.ProcessEnv;
+  publicKeyPem?: string;
+}
+
+/**
+ * Load an optional Ed25519 SPKI public key (PEM) for verifying remote catalog
+ * `.sig` files. Checks explicit option, `NEURODESK_CATALOG_PUBLIC_KEY` env var,
+ * and an optional bundled `catalog-public-key.pem` alongside this module.
+ */
+export function resolveCatalogPublicKeyPem(
+  options?: Pick<ICreateContainerCatalogOptions, 'env' | 'publicKeyPem'>,
+  bundledKeyPath: string = path.join(__dirname, 'catalog-public-key.pem')
+): string | undefined {
+  const direct = options?.publicKeyPem?.trim();
+  if (direct) {
+    return direct;
+  }
+  const fromEnv = (
+    options?.env ?? process.env
+  ).NEURODESK_CATALOG_PUBLIC_KEY?.trim();
+  if (fromEnv) {
+    return fromEnv.replace(/\\n/g, '\n');
+  }
+  try {
+    if (fs.existsSync(bundledKeyPath)) {
+      const fromFile = fs.readFileSync(bundledKeyPath, 'utf8').trim();
+      if (fromFile) {
+        return fromFile;
+      }
+    }
+  } catch (error) {
+    log.warn(`Cannot read bundled catalog public key: ${error}`);
+  }
+  return undefined;
 }
 
 /**
@@ -411,9 +445,11 @@ export function createContainerCatalog(
   options: ICreateContainerCatalogOptions
 ): ContainerCatalog {
   const override = (options.env ?? process.env).NEURODESK_CATALOG_URL;
+  const publicKeyPem = resolveCatalogPublicKeyPem(options);
   const base = {
     appVersion: options.appVersion,
-    bundledDir: options.bundledDir
+    bundledDir: options.bundledDir,
+    ...(publicKeyPem ? { publicKeyPem } : {})
   };
   if (!override) {
     return new ContainerCatalog({

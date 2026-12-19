@@ -3,7 +3,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { getUserDataDir, getUserHomeDir } from '../utils';
+import { getUserDataDir, getUserHomeDir, writePrivateFileSync } from '../utils';
 
 export const DEFAULT_WIN_WIDTH = 1024;
 export const DEFAULT_WIN_HEIGHT = 768;
@@ -292,7 +292,10 @@ export class UserSettings {
       }
     }
 
-    fs.writeFileSync(userSettingsPath, JSON.stringify(userSettings, null, 2));
+    writePrivateFileSync(
+      userSettingsPath,
+      JSON.stringify(userSettings, null, 2)
+    );
   }
 
   get resolvedWorkingDirectory(): string {
