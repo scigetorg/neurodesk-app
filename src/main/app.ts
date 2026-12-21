@@ -15,7 +15,16 @@ import log from 'electron-log';
 import * as yaml from 'js-yaml';
 import * as semver from 'semver';
 import * as fs from 'fs';
-import { clearSession, customRelaunch, isDarkTheme } from './utils';
+import {
+  clearSession,
+  customRelaunch,
+  getUserDataDir,
+  isDarkTheme
+} from './utils';
+import {
+  clearCrumbleCrackerImageCache,
+  CRUMBLECRACKER_CACHE_DIR
+} from './crumblecrackercache';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -66,6 +75,23 @@ export interface IApplication {
 interface IClearHistoryOptions {
   sessionData: boolean;
   recentRemoteURLs: boolean;
+  crumbleCrackerImages?: boolean;
+}
+
+interface IClearHistoryResult {
+  /** Shown under the Clear selected button; absent when there is nothing to say. */
+  message?: string;
+}
+
+function formatBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 const minimumWindowSpacing = 15;
@@ -883,7 +909,11 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerSyncEventHandler(
       EventTypeMain.ClearHistory,
-      async (event, options: IClearHistoryOptions) => {
+      async (
+        event,
+        options: IClearHistoryOptions
+      ): Promise<IClearHistoryResult> => {
+        const result: IClearHistoryResult = {};
         if (options.recentRemoteURLs) {
           appData.recentRemoteURLs = [];
         }
@@ -904,9 +934,51 @@ export class JupyterApplication implements IApplication, IDisposable {
         }
 
         appData.save();
-        return true;
+
+        if (options.crumbleCrackerImages) {
+          result.message = await this._clearCrumbleCrackerImages();
+        }
+        return result;
       }
     );
+  }
+
+  /**
+   * Delete the downloaded CrumbleCracker images. The Settings page shows the
+   * warning in the page while the option is ticked: a native message box
+   * crashes Electron under Wayland. Persistent home folders are kept. Refuses while a
+   * CrumbleCracker session is open, because its backend holds the cache.
+   */
+  private async _clearCrumbleCrackerImages(): Promise<string> {
+    if (this._serverFactory.hasCrumbleCrackerServer()) {
+      return 'Close all CrumbleCracker sessions before clearing its image cache.';
+    }
+
+    const root = path.join(getUserDataDir(), CRUMBLECRACKER_CACHE_DIR);
+    try {
+      const cleared = await clearCrumbleCrackerImageCache(root);
+      if (cleared.errors.length > 0) {
+        log.error(
+          `Clearing CrumbleCracker images failed:\n${cleared.errors.join('\n')}`
+        );
+        return `Some CrumbleCracker images could not be deleted (${formatBytes(
+          cleared.freedBytes
+        )} freed). See the app log for details.`;
+      }
+      log.info(
+        `Cleared CrumbleCracker images from ${
+          cleared.workspaces
+        } workspace(s), ${formatBytes(cleared.freedBytes)}`
+      );
+      return cleared.workspaces === 0
+        ? 'There were no CrumbleCracker images to delete.'
+        : `Deleted CrumbleCracker images, ${formatBytes(
+            cleared.freedBytes
+          )} freed.`;
+    } catch (error) {
+      log.error('Clearing CrumbleCracker images failed:', error);
+      return 'Could not clear the CrumbleCracker image cache. See the app log for details.';
+    }
   }
 
   private _showUpdateDialog(

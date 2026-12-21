@@ -1,4 +1,5 @@
 import { CrumbleCracker } from './crumblecracker';
+import { CRUMBLECRACKER_CACHE_DIR } from './crumblecrackercache';
 import { ChildProcess, execFile, execSync } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
@@ -827,7 +828,7 @@ export class JupyterServer {
         .update(path.resolve(this._info.workingDirectory))
         .digest('hex')
         .slice(0, 24);
-    const cache = path.join(getUserDataDir(), 'crumblecracker', name);
+    const cache = path.join(getUserDataDir(), CRUMBLECRACKER_CACHE_DIR, name);
     fs.mkdirSync(cache, { recursive: true });
     this._crumble = new CrumbleCracker({ binary, cache });
     this._info.port = port || this._options.port || (await getFreePort());
@@ -1540,6 +1541,18 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     // Empty the server array.
     this._servers = [];
     return Promise.all(stopPromises);
+  }
+
+  /**
+   * Whether a CrumbleCracker session is starting, running or stopping. Its
+   * backend holds the workspace cache open while it runs.
+   */
+  hasCrumbleCrackerServer(): boolean {
+    return this._servers.some(
+      item =>
+        item.server.info.engine === EngineType.CrumbleCracker ||
+        item.server.info.engine === EngineType.TinyRange
+    );
   }
 
   dispose(): Promise<void> {

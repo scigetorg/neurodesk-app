@@ -303,24 +303,45 @@ export class SettingsDialog {
                 </div>
                 <jp-checkbox id='checkbox-clear-session-data' type='checkbox' checked="true">Browser session cache & data</jp-checkbox>
                 <jp-checkbox id='checkbox-clear-recent-remote-urls' type='checkbox'>Recent remote URLs</jp-checkbox>
-              
+                <jp-checkbox id='checkbox-clear-crumblecracker-images' type='checkbox' onchange='updateCrumbleCrackerWarning();'>CrumbleCracker image cache</jp-checkbox>
+                <div id="clear-crumblecracker-warning" class="row" style="display: none; font-size: 12px; margin-top: 4px;">
+                  <label><b>Warning:</b> Clear selected deletes the downloaded CrumbleCracker images. The next CrumbleCracker session downloads its image again, which can be several GB and take a while. Home folders, your storage directory and mounted folders are kept. Close all CrumbleCracker sessions first.</label>
+                </div>
 
                 <div class="row" style="height: 60px">
                 <jp-button onclick='handleClearHistory(this);'>Clear selected</jp-button><jp-progress-ring id="clear-history-progress"></jp-progress-ring>
+                </div>
+                <div class="row" style="font-size: 12px;">
+                  <label id="clear-history-message"></label>
                 </div>
               </div>
               <script>
                 const clearSessionDataCheckbox = document.getElementById('checkbox-clear-session-data');
                 const clearRecentRemoteURLs = document.getElementById('checkbox-clear-recent-remote-urls');
+                const clearCrumbleCrackerImages = document.getElementById('checkbox-clear-crumblecracker-images');
+                const clearCrumbleCrackerWarning = document.getElementById('clear-crumblecracker-warning');
+                const clearHistoryMessage = document.getElementById('clear-history-message');
                 const clearUserSetPythonEnvs = document.getElementById('checkbox-clear-user-set-python-envs');
                 const clearHistoryProgress = document.getElementById('clear-history-progress');
 
+                // The warning is shown in the page while the box is ticked: a
+                // native message box crashes Electron under Wayland.
+                function updateCrumbleCrackerWarning() {
+                  clearCrumbleCrackerWarning.style.display = clearCrumbleCrackerImages.checked ? 'flex' : 'none';
+                }
+
                 function handleClearHistory(el) {
                   clearHistoryProgress.style.visibility = 'visible';
+                  clearHistoryMessage.textContent = '';
                   window.electronAPI.clearHistory({
                     sessionData: clearSessionDataCheckbox.checked,
-                    recentRemoteURLs: clearRecentRemoteURLs.checked
-                  }).then(() => {
+                    recentRemoteURLs: clearRecentRemoteURLs.checked,
+                    crumbleCrackerImages: clearCrumbleCrackerImages.checked
+                  }).then(result => {
+                    clearHistoryMessage.textContent = (result && result.message) || '';
+                  }).catch(() => {
+                    clearHistoryMessage.textContent = 'Clearing failed. See the app log for details.';
+                  }).finally(() => {
                     clearHistoryProgress.style.visibility = 'hidden';
                   });
                 }
