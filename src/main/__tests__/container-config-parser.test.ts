@@ -22,8 +22,6 @@ function makeContext(
     serverPort: '8888',
     token: 'jlab:srvr:abc123',
     cvmfsDisable: 'false',
-    tinyrangePath: '/usr/local/bin/tinyrange',
-    buildDir: '~/neurodesktop-storage/build',
     storageDir: '~/neurodesktop-storage',
     additionalDir: '',
     volumeMount: 'neurodesk-home',
@@ -242,86 +240,6 @@ describe('ContainerConfigParser', () => {
     });
   });
 
-  // ── TinyRange args ──
-
-  describe('TinyRange', () => {
-    let joined: string;
-
-    beforeAll(() => {
-      const ctx = makeContext({ serverPort: '9999' });
-      const args = parser.parseArgs(EngineType.TinyRange, ctx, 'unix');
-      joined = args.join(' ');
-    });
-
-    it('uses tinyrange path as base cmd', () => {
-      expect(joined).toContain('/usr/local/bin/tinyrange');
-    });
-
-    it('includes login subcommand', () => {
-      expect(joined).toContain('login');
-    });
-
-    it('includes --forward with port', () => {
-      expect(joined).toContain('--forward 9999');
-    });
-
-    it('includes --mount-rw for neurodesktop-storage', () => {
-      expect(joined).toContain(
-        '--mount-rw ~/neurodesktop-storage:/neurodesktop-storage'
-      );
-    });
-
-    it('includes --auto-scale', () => {
-      expect(joined).toContain('--auto-scale');
-    });
-
-    it('includes --volume for home persist', () => {
-      expect(joined).toContain('--volume neurodeskHome,20480,/home,persist');
-    });
-
-    it('does not include docker/podman run', () => {
-      expect(joined).not.toContain('docker run');
-      expect(joined).not.toContain('podman run');
-    });
-  });
-
-  // ── TinyRange prelude ──
-
-  describe('TinyRange prelude', () => {
-    it('includes env vars and fuse chmod for unix', () => {
-      const ctx = makeContext();
-      const prelude = parser.getTinyrangePrelude(ctx, 'unix');
-      expect(prelude).toContain('chmod 777 /dev/fuse');
-      expect(prelude).toContain('NEURODESKTOP_VERSION=');
-      expect(prelude).toContain('CVMFS_DISABLE=');
-      expect(prelude).toContain('GRANT_SUDO=yes');
-      expect(prelude).toContain('chown -R');
-      expect(prelude).toContain('chmod -R 777 /neurodesktop-storage');
-    });
-
-    it('uses literal uid on windows', () => {
-      const ctx = makeContext();
-      const prelude = parser.getTinyrangePrelude(ctx, 'windows');
-      expect(prelude).toContain('chown -R 1000:1000');
-      expect(prelude).not.toContain('id -u');
-    });
-
-    it('uses $(id -u) on unix', () => {
-      const ctx = makeContext();
-      const prelude = parser.getTinyrangePrelude(ctx, 'unix');
-      expect(prelude).toContain('"$(id -u)"');
-    });
-  });
-
-  // ── TinyRange post args ──
-
-  describe('TinyRange post args', () => {
-    it('includes FileContentsManager.delete_to_trash', () => {
-      const postArgs = parser.getTinyrangePostArgs();
-      expect(postArgs).toContain('--FileContentsManager.delete_to_trash=False');
-    });
-  });
-
   // ── Default server args ──
 
   describe('defaultServerArgs', () => {
@@ -339,13 +257,6 @@ describe('ContainerConfigParser', () => {
       expect(joined).toContain(
         '--NotebookIntelligence.github_access_token=remember'
       );
-    });
-
-    it('substitutes serverPort for TinyRange (actual port)', () => {
-      const ctx = makeContext({ serverPort: '7777' });
-      const args = parser.getDefaultServerArgs(ctx);
-      const joined = args.join(' ');
-      expect(joined).toContain('--ServerApp.port=7777');
     });
   });
 
@@ -454,51 +365,6 @@ describe('ContainerConfigParser', () => {
       }
     });
 
-    it('TinyRange unix has every required flag', () => {
-      const all = parser
-        .buildLaunchArgs(
-          EngineType.TinyRange,
-          makeContext({ serverPort: '9999' }),
-          { platform: 'unix' }
-        )
-        .join(' ');
-
-      const requiredFlags = [
-        '/usr/local/bin/tinyrange',
-        'login',
-        '--buildDir',
-        '--oci docker.io/vnmd/neurodesktop:',
-        '--forward 9999',
-        '-m //lib/qemu:user',
-        '--mount-rw ~/neurodesktop-storage:/neurodesktop-storage',
-        '--volume neurodeskHome,20480,/home,persist',
-        '--auto-scale',
-        'chmod 777 /dev/fuse',
-        'chown -R',
-        'chmod -R 777 /neurodesktop-storage',
-        '-e NEURODESKTOP_VERSION=',
-        '-e CVMFS_DISABLE=',
-        '-e GRANT_SUDO=yes',
-        '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager',
-        '--ServerApp.port=9999',
-        '--FileContentsManager.delete_to_trash=False'
-      ];
-
-      for (const flag of requiredFlags) {
-        expect(all).toContain(flag);
-      }
-    });
-
-    it('TinyRange takes no trailing image name', () => {
-      // The image goes in inline as --oci; a trailing copy would be read as
-      // the guest command.
-      const args = parser.buildLaunchArgs(EngineType.TinyRange, makeContext(), {
-        platform: 'unix'
-      });
-      expect(parser.usesTrailingImage(EngineType.TinyRange)).toBe(false);
-      expect(args.filter(a => a === parser.getImageName())).toHaveLength(0);
-    });
-
     it('omits the server args when the user overrides them', () => {
       const all = parser
         .buildLaunchArgs(EngineType.Docker, makeContext(), {
@@ -510,19 +376,6 @@ describe('ContainerConfigParser', () => {
       // The run flags and the image are still there.
       expect(all).toContain('docker run -d --rm');
       expect(all).toContain(parser.getImageName());
-    });
-
-    it('drops the TinyRange -E prelude when server args are overridden', () => {
-      // The prelude opens the quote that tinyrangePostArgs closes; emitting
-      // one without the other produces an unterminated string.
-      const all = parser
-        .buildLaunchArgs(EngineType.TinyRange, makeContext(), {
-          platform: 'unix',
-          includeServerArgs: false
-        })
-        .join(' ');
-      expect(all).not.toContain('-E "chmod 777 /dev/fuse');
-      expect(all).not.toContain('--FileContentsManager.delete_to_trash=False"');
     });
   });
 
@@ -550,32 +403,10 @@ describe('ContainerConfigParser', () => {
       ).toHaveLength(0);
     });
 
-    it('is Docker-only — Podman and TinyRange have no apparmor profile', () => {
+    it('is Docker-only — Podman has no apparmor profile', () => {
       expect(
         parser.getConditionalRunArgs(EngineType.Podman, 'unix', '2404')
       ).toHaveLength(0);
-      expect(
-        parser.getConditionalRunArgs(EngineType.TinyRange, 'unix', '2404')
-      ).toHaveLength(0);
-    });
-  });
-
-  // ── TinyRange /data prelude ──
-
-  describe('tinyrangeAdditionalDirPrelude', () => {
-    it('fixes /data ownership when a directory is mounted', () => {
-      const prelude = parser.getTinyrangePrelude(
-        makeContext(),
-        'unix',
-        '/mnt/scratch'
-      );
-      expect(prelude).toContain('find /data -maxdepth 1 -exec chown');
-      expect(prelude).toContain('find /data -maxdepth 1 -exec chmod 777');
-    });
-
-    it('leaves the prelude alone when nothing is mounted at /data', () => {
-      const prelude = parser.getTinyrangePrelude(makeContext(), 'unix');
-      expect(prelude).not.toContain('/data');
     });
   });
 
@@ -590,16 +421,6 @@ describe('ContainerConfigParser', () => {
       );
       expect(result).toContain('--volume');
       expect(result).toContain('/data/work');
-      expect(result).toContain(':/data');
-    });
-
-    it('returns --mount-rw for TinyRange', () => {
-      const result = parser.getAdditionalDirConfig(
-        EngineType.TinyRange,
-        '/data/work',
-        'unix'
-      );
-      expect(result).toContain('--mount-rw');
       expect(result).toContain(':/data');
     });
   });

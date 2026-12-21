@@ -2,8 +2,8 @@
 """
 Run Python code inside a remote Jupyter kernel via the kernel WebSocket protocol.
 
-Primary use case: execute pytest /opt/tests/<file>.py inside a TinyRange VM where
-no `exec` mechanism is available, but the Jupyter HTTP port is forwarded.
+Use case: execute pytest /opt/tests/<file>.py inside a VM where no `exec`
+mechanism is available, but the Jupyter HTTP port is forwarded.
 
 The script:
   1. Creates a python3 kernel via POST /api/kernels.

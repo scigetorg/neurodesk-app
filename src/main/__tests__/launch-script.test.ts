@@ -48,7 +48,6 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     platform,
     cvmfsMode: 'false',
     osVersion: '2204',
-    tinyrangePath: '/usr/local/bin/tinyrange',
     storageDirectory:
       platform === 'win32'
         ? 'C:\\neurodesktop-storage'
@@ -708,7 +707,6 @@ describe('shared-host MAC address', () => {
     platform: 'linux',
     cvmfsMode: 'false',
     osVersion: '2204',
-    tinyrangePath: '/usr/local/bin/tinyrange',
     storageDirectory: '~/neurodesktop-storage',
     sharedHost
   });

@@ -1,4 +1,4 @@
-"""Wire format regression tests for the TinyRange Jupyter e2e helper."""
+"""Wire format regression tests for the Jupyter kernel e2e helper."""
 
 import json
 import struct

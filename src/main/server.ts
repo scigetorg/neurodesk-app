@@ -111,7 +111,6 @@ export interface ILaunchScriptParams {
   cvmfsMode: string;
   /** Host OS version (Ubuntu YYMM); empty when unknown. */
   osVersion: string;
-  tinyrangePath: string;
   /** Name already scoped to the host user, when resolved by createLaunchScript. */
   containerName?: string;
   /**
@@ -328,7 +327,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     token,
     cvmfsMode,
     osVersion,
-    tinyrangePath,
     containerName: resolvedContainerName,
     sharedHost = false,
     macAddress: requestedMacAddress,
@@ -359,7 +357,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  const buildDir = `${storageDir}/build`;
   const additionalDir = isWin
     ? additionalDirectory.replace(/\\/g, '/')
     : additionalDirectory;
@@ -383,9 +380,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     serverPort,
     token,
     cvmfsDisable: cvmfsMode,
-    tinyrangePath,
     containerName,
-    buildDir,
     storageDir,
     additionalDir,
     volumeMount,
@@ -416,10 +411,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   // This prevents "Permission denied" errors like: mkdir: cannot create directory '/home/jovyan/.cache/run-one'
   // or Permission denied: '/home/jovyan/.local'.
   // This runs in a separate container (no FUSE/CVMFS active), so chown -R is safe.
-  const isTinyRange = engineType === EngineType.TinyRange;
-  const fixPermissionsCmd = isTinyRange
-    ? ''
-    : isWin
+  const fixPermissionsCmd = isWin
     ? `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R 1000:100 /home/jovyan >NUL 2>NUL`
     : `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R "$(id -u):100" /home/jovyan 2>/dev/null || true`;
 
@@ -693,7 +685,6 @@ function createLaunchScript(
     token,
     cvmfsMode: serverInfo.cvmfsMode.toString(),
     osVersion: getHostOsVersion(),
-    tinyrangePath: '',
     containerName,
     sharedHost,
     storageDirectory,
@@ -893,6 +884,8 @@ export class JupyterServer {
     if (this._startServer) {
       return this._startServer;
     }
+    // A legacy 'tinyrange' value is migrated on settings read; route it to
+    // the native backend too in case one reaches here some other way.
     if (
       this._info.engine === EngineType.CrumbleCracker ||
       this._info.engine === EngineType.TinyRange
@@ -1045,7 +1038,7 @@ export class JupyterServer {
           if (data.includes('The input device is not a TTY.')) {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
-          } else if (!data.includes('ERROR failed to dial vm port')) {
+          } else {
             log.warn(`stderr: ${data}`);
             stderrChunks = stderrChunks.concat(data);
             if (this._progressView) {
@@ -1054,16 +1047,6 @@ export class JupyterServer {
               log.debug('no progress view');
             }
             this._updatePullProgress(data);
-            if (
-              this._info.engine === EngineType.TinyRange &&
-              !started &&
-              (data.includes('operation not permitted') ||
-                data.includes('FATAL') ||
-                data.includes('panic:'))
-            ) {
-              log.error(`TinyRange fatal error detected: ${data}`);
-              deadline.value = Date.now();
-            }
           }
         });
 
@@ -1093,11 +1076,7 @@ export class JupyterServer {
                 `Last stdout: ${stdoutChunks.slice(-5).join('')}`
             );
           }
-          if (
-            _code === 0 &&
-            !started &&
-            this._info.engine !== EngineType.TinyRange
-          ) {
+          if (_code === 0 && !started) {
             return;
           }
           if (_code === 0 || started) {
@@ -1110,11 +1089,7 @@ export class JupyterServer {
               */
             this._cleanupListeners();
 
-            if (
-              !this._stopping &&
-              this._restartCount < SERVER_RESTART_LIMIT &&
-              this._info.engine !== EngineType.TinyRange
-            ) {
+            if (!this._stopping && this._restartCount < SERVER_RESTART_LIMIT) {
               started = false;
               this._startServer = null;
               this.start(this._info.port, this._info.token).catch(err => {

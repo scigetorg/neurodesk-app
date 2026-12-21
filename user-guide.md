@@ -63,9 +63,12 @@ On Windows, go to `Windows Apps & Features` dialog using `Start Menu` -> `Settin
 
 In order to remove application cache, delete `C:\Users\<username>\AppData\Roaming\neurodeskapp` directory.
 
-# Clean Tinyrange build cache
+# Remove leftover TinyRange data
 
-If you want to clean the Tinyrange build cache, you can use the following command:
+Versions before 2.3.0 used TinyRange, which kept its build cache and the
+persistent home volume in the `build` folder of the storage directory. The app
+no longer uses or removes this folder. Once you have copied anything you need
+out of your old TinyRange home, you can delete it:
 
 ## Linux and macOS
 

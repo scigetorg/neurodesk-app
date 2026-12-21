@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Neurodesk App is a cross-platform Electron desktop application that bundles JupyterLab (Neurodesk front-end) with Docker/Podman/TinyRange as backend for neuroscience computing. It supports macOS (Intel & Apple Silicon), Linux (deb/rpm), and Windows.
+Neurodesk App is a cross-platform Electron desktop application that bundles JupyterLab (Neurodesk front-end) with Docker/Podman/CrumbleCracker as backend for neuroscience computing. It supports macOS (Intel & Apple Silicon), Linux (deb/rpm), and Windows.
 
 ## Build & Development Commands
 
@@ -53,7 +53,7 @@ The app uses Electron's main/renderer process split:
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `main.ts`                            | Entry point, CLI arg parsing, app startup                                                                                                                                                                  |
 | `app.ts`                             | `JupyterApplication` — core app orchestration                                                                                                                                                              |
-| `server.ts`                          | `JupyterServerFactory` — Docker/Podman/TinyRange container lifecycle                                                                                                                                       |
+| `server.ts`                          | `JupyterServerFactory` — Docker/Podman container lifecycle; hands CrumbleCracker sessions to `crumblecracker.ts`                                                                                           |
 | `registry.ts`                        | Python environment detection (conda, venv, system) which was reused from previous codebase because this project is a fork from Jupyter Desktop and not yet cleaned up                                      |
 | `eventmanager.ts`                    | IPC event routing between main and renderer                                                                                                                                                                |
 | `eventtypes.ts`                      | `EventTypeMain` / `EventTypeRenderer` enums (60+ event types)                                                                                                                                              |
@@ -75,11 +75,15 @@ Key views: `sessionwindow/`, `labview/`, `welcomeview/`, `progressview/`, `setti
 
 ### Container Engine Support
 
-Three backend engines managed in `server.ts`:
+Three backend engines, started from `server.ts`:
 
 - **Docker** (primary)
 - **Podman** (Linux alternative)
-- **TinyRange** (lightweight QEMU-based VM, cross-platform)
+- **CrumbleCracker** (bundled native VM backend driven over its API by
+  `crumblecracker.ts`, not a launch script; see `CRUMBLECRACKER.md`)
+
+TinyRange was removed. `EngineType.TinyRange` remains only so a saved
+`"tinyrange"` setting can be migrated to CrumbleCracker on read.
 
 Container naming: `neurodeskapp-<host UID>` on Unix, or the account name on Windows.
 
@@ -87,7 +91,7 @@ Container naming: `neurodeskapp-<host UID>` on Unix, or the account name on Wind
 
 - `container_installer/neurodesk.yml` — Default container image version, registry, and container details
 - `src/main/config/baseContainerConfig.yml` — Container launch flags and default server arguments
-- `package.json` — App version, tinyrange version, electron-builder config
+- `package.json` — App version, electron-builder config (bundles the CrumbleCracker backend from `crumblecracker/<arch>`)
 
 ## Code Conventions
 
