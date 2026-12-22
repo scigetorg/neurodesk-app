@@ -17,6 +17,8 @@ export enum ThemeType {
 export enum EngineType {
   Docker = 'docker',
   Podman = 'podman',
+  CrumbleCracker = 'crumblecracker',
+  /** Legacy persisted value, migrated on read. */
   TinyRange = 'tinyrange'
 }
 
@@ -96,10 +98,6 @@ export class Setting<T> {
     return this._valueSet ? this._value : this._defaultValue;
   }
 
-  get valueSet(): boolean {
-    return this._valueSet;
-  }
-
   get differentThanDefault(): boolean {
     return this.value !== this._defaultValue;
   }
@@ -176,7 +174,10 @@ export class UserSettings {
     for (let key in SettingType) {
       if (key in jsonData) {
         const setting = this._settings[key];
-        setting.value = jsonData[key];
+        setting.value =
+          key === SettingType.engineType && jsonData[key] === 'tinyrange'
+            ? EngineType.CrumbleCracker
+            : jsonData[key];
       }
     }
   }

@@ -8,10 +8,16 @@ import { EngineType } from '../config/settings';
 import { JupyterServer } from '../server';
 
 const execFileMock = execFile as jest.Mock;
+const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 
 describe('JupyterServer.stop', () => {
   beforeEach(() => {
     execFileMock.mockReset();
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', originalPlatform);
   });
 
   it('waits for container removal without requesting shutdown over HTTP', async () => {
@@ -93,15 +99,8 @@ describe('JupyterServer.stop', () => {
     };
     (server as any)._nbServer = { pid: 1234 };
 
-    const original = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
-      await server.stop();
-    } finally {
-      if (original) {
-        Object.defineProperty(process, 'platform', original);
-      }
-    }
+    await server.stop();
 
     expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
       'taskkill',

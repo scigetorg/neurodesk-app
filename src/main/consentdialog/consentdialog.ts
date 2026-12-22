@@ -76,7 +76,7 @@ export class ConsentDialog {
           <ul>
             <li>Error details and stack traces</li>
             <li>OS, platform, and app version</li>
-            <li>Container engine type (Docker/Podman/TinyRange)</li>
+            <li>Container engine type (Docker/Podman/CrumbleCracker)</li>
             <li>Last 50 lines of the app log</li>
             <li>Selected mini app and local or remote session launches</li>
           </ul>

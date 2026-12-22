@@ -103,7 +103,7 @@ jobs:
       #       version "${APP_VERSION}"
       #       sha256 arm: "${SHA256_ARM64}", intel: "${SHA256_X64}"
 
-      #       url "https://github.com/scigetorg/neurodesk-app/releases/download/v#{version}/ScigetApp-Setup-macOS-#{arch}.dmg"
+      #       url "https://github.com/scigetorg/sciget-app/releases/download/v#{version}/ScigetApp-Setup-macOS-#{arch}.dmg"
       #       name "Sciget App"
       #       desc "Desktop application for neuroscience computing"
       #       homepage "https://neurodesk.org/"
@@ -131,10 +131,10 @@ jobs:
       #     **Name:** Sciget
       #     **Description:** Desktop application for neuroscience computing
       #     **Homepage:** https://neurodesk.org/
-      #     **Download:** https://github.com/scigetorg/neurodesk-app/releases
+      #     **Download:** https://github.com/scigetorg/sciget-app/releases
 
       #     - [x] macOS app (.dmg) with arm64 and x64 support
-      #     - [x] Open source: https://github.com/scigetorg/neurodesk-app
+      #     - [x] Open source: https://github.com/scigetorg/sciget-app
       #     PR_EOF
       #     )"
 
@@ -170,7 +170,7 @@ jobs:
             version "${APP_VERSION}"
             sha256 arm: "${SHA256_ARM64}", intel: "${SHA256_X64}"
 
-            url "https://github.com/scigetorg/neurodesk-app/releases/download/v#{version}/ScigetApp-Setup-macOS-#{arch}.dmg"
+            url "https://github.com/scigetorg/sciget-app/releases/download/v#{version}/ScigetApp-Setup-macOS-#{arch}.dmg"
             name "Sciget App"
             desc "Desktop application for scientific computing"
             homepage "https://sciget.org/"

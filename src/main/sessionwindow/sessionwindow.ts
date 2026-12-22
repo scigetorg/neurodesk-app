@@ -3,6 +3,7 @@
 
 import {
   BrowserWindow,
+  clipboard,
   dialog,
   Menu,
   MenuItemConstructorOptions,
@@ -33,11 +34,12 @@ import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
 import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
-import { ProgressView } from '../progressview/progressview';
+import { escapeHtml, ProgressView } from '../progressview/progressview';
+import { loadingJupyter } from '../progressview/startup';
 import { appData } from '../config/appdata';
 import { SessionConfig } from '../config/sessionconfig';
 import { ISignal, Signal } from '@lumino/signaling';
-import { EventTypeMain } from '../eventtypes';
+import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 import { EventManager } from '../eventmanager';
 import {
   captureLocalSessionStartup,
@@ -51,6 +53,8 @@ export enum ContentViewType {
 }
 
 export interface IServerInfo {
+  nativeDesktop?: boolean;
+  nativeDesktopStarting?: boolean;
   type: 'local' | 'remote';
   url?: string;
   persistSessionData?: boolean;
@@ -181,10 +185,7 @@ export class SessionWindow implements IDisposable {
         );
       } else {
         // Local Lab session - start it
-        this._createSessionForLocal(
-          this._sessionConfig.workingDirectory,
-          this._sessionConfig.filesToOpen
-        );
+        this._createSessionForLocal(this._sessionConfig);
       }
     } else {
       this._updateContentView();
@@ -243,29 +244,38 @@ export class SessionWindow implements IDisposable {
       return this._disposePromise;
     }
 
-    this._evm.dispose();
-    this._disposePromise = this._disposeSession().finally(() => {
-      // _disposeSession only closes the labView. The persistent titlebar and
-      // progress views (and a still-mounted welcome view) keep their
-      // renderers alive on window close (electron/electron#42884), so close
-      // each one that is still alive.
-      const closeIfAlive = (wc?: Electron.WebContents) => {
-        if (wc && !wc.isDestroyed()) {
-          wc.close();
-        }
-      };
-      closeIfAlive(this._titleBarView?.view?.webContents);
-      closeIfAlive(this._progressView?.view?.view?.webContents);
-      closeIfAlive(this._welcomeView?.view?.webContents);
-      this._disposePromise = null;
-    });
+    this._disposePromise = Promise.resolve()
+      .then(() => {
+        this._evm.dispose();
+        return this._disposeSession();
+      })
+      .finally(() => {
+        // Close the persistent renderers on window disposal
+        // (electron/electron#42884).
+        const closeIfAlive = (wc?: Electron.WebContents) => {
+          if (wc && !wc.isDestroyed()) {
+            wc.close();
+          }
+        };
+        closeIfAlive(this._titleBarView?.view?.webContents);
+        closeIfAlive(this._progressView?.view?.view?.webContents);
+        closeIfAlive(this._welcomeView?.view?.webContents);
+      });
 
     return this._disposePromise;
   }
 
+  private _reportSessionStopFailure(error: unknown): void {
+    log.error('Failed to stop session', error);
+    dialog.showErrorBox('Failed to stop session', String(error));
+  }
+
   private _loadWelcomeView() {
     const welcomeView = new WelcomeView({
-      isDarkTheme: this._isDarkTheme
+      isDarkTheme: this._isDarkTheme,
+      useBundledWindowsImage:
+        process.platform === 'win32' &&
+        this._engineType === EngineType.CrumbleCracker
     });
     this._window.contentView.addChildView(welcomeView.view);
     welcomeView.view.setBounds({
@@ -292,6 +302,11 @@ export class SessionWindow implements IDisposable {
     detail?: string,
     showAnimation?: boolean
   ) {
+    this._attachProgressView();
+    this._progressView.setProgress(title, detail, showAnimation !== false);
+  }
+
+  private _attachProgressView() {
     if (!this._progressViewVisible) {
       this._window.contentView.addChildView(this._progressView.view.view);
       this._progressViewVisible = true;
@@ -299,8 +314,6 @@ export class SessionWindow implements IDisposable {
     }
 
     this._resizeViews();
-
-    this._progressView.setProgress(title, detail, showAnimation !== false);
   }
 
   private _setProgress(title: string, detail: string, showAnimation: boolean) {
@@ -337,33 +350,52 @@ export class SessionWindow implements IDisposable {
       parent: this,
       sessionConfig: this._sessionConfig
     });
-    this._window.contentView.addChildView(labView.view);
+    const content = this._window.contentView;
+    const progressIndex = content.children.indexOf(
+      this._progressView.view.view
+    );
+    if (progressIndex < 0) {
+      content.addChildView(labView.view);
+    } else {
+      content.addChildView(labView.view, progressIndex);
+    }
     this._titleBarView.showServerStatus(true);
-    // transfer focus to labView
+    // transfer focus to labView when progress view is not covering it
     this._window.webContents.on('focus', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
     this._titleBarView.view.webContents.on('focus', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
     labView.view.webContents.on('did-finish-load', () => {
-      labView.view.webContents.focus();
+      if (!this._progressViewVisible) {
+        labView.view.webContents.focus();
+      }
     });
 
-    labView.load((errorCode: number, errorDescription: string) => {
+    this._labView = labView;
+    labView.load((_errorCode: number, errorDescription: string) => {
+      if (this._labView !== labView || this._window.isDestroyed()) return;
       this._showProgressView(
         'Failed to load JupyterLab',
         `
-      <div class="message-row">Error: ${errorDescription}</div>
+      <div class="message-row error-message">Error: ${escapeHtml(
+        errorDescription
+      )}</div>
+        <div class="message-row"><a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a></div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>
       `,
         false
       );
     });
-
-    this._labView = labView;
 
     this.labView.view.webContents.on('page-title-updated', (event, title) => {
       this.titleBarView.setTitle(title);
@@ -453,6 +485,42 @@ export class SessionWindow implements IDisposable {
       this._window.unmaximize();
     });
 
+    this._evm.registerEventHandler(
+      EventTypeMain.OpenNativeDesktop,
+      async event => {
+        const server = this._server?.server;
+        if (
+          !server ||
+          server.info.engine !== 'crumblecracker' ||
+          event.senderFrame !== event.sender.mainFrame
+        ) {
+          return;
+        }
+        // The titlebar is loaded as a data: URI by TitleBarView. If the
+        // loading scheme ever changes (e.g. to file:// or app://), this
+        // guard will silently reject Desktop-open requests from the titlebar.
+        const fromTitlebar =
+          event.sender === this._titleBarView?.view.webContents &&
+          event.sender.getURL().startsWith('data:text/html');
+        const fromLab =
+          event.sender === this._labView?.view.webContents &&
+          new URL(event.sender.getURL()).origin === server.info.url.origin;
+        if ((!fromTitlebar && !fromLab) || this._nativeDesktopStarting) {
+          return;
+        }
+        this._setNativeDesktopStarting(true);
+        try {
+          await server.openDesktop();
+        } catch (error) {
+          if (!this._window.isDestroyed()) {
+            dialog.showErrorBox('Could not open native desktop', String(error));
+          }
+        } finally {
+          this._setNativeDesktopStarting(false);
+        }
+      }
+    );
+
     this._evm.registerEventHandler(EventTypeMain.CloseWindow, event => {
       if (event.sender !== this._titleBarView?.view?.webContents) {
         return;
@@ -475,6 +543,7 @@ export class SessionWindow implements IDisposable {
 
         captureMiniAppSelection(miniAppId, 'local');
 
+        this._progressView.clearChildProcessLog();
         this._showProgressView(
           'Creating new session',
           `<div class="message-row">Checking for container image...</div>
@@ -496,7 +565,7 @@ export class SessionWindow implements IDisposable {
             ? '<div class="message-row"><a href="https://docs.docker.com/engine/install/">Install Docker</a></div>'
             : this._engineType === 'podman'
             ? '<div class="message-row"><a href="https://podman.io/docs/installation">Install Podman</a></div>'
-            : '<div class="message-row"><a href="https://www.neurodesk.org/docs/getting-started/local/neurodeskapp/#install-qemu">Install QEMU</a></div>';
+            : '<div class="message-row">Check the bundled CrumbleCracker runtime and virtualization support.</div>';
         let engineName =
           this._engineType.charAt(0).toUpperCase() + this._engineType.slice(1);
 
@@ -505,17 +574,29 @@ export class SessionWindow implements IDisposable {
         } catch (error) {
           this._showProgressView(
             `Failed to create session!\nCheck if ${
-              this._engineType === 'tinyrange' ? 'QEMU' : engineName
+              this._engineType === 'crumblecracker'
+                ? 'CrumbleCracker'
+                : engineName
             } is running and try again.`,
             `
-            <div class="message-row">${error}</div>
+            <div class="message-row error-message">${escapeHtml(
+              String(error)
+            )}</div>
             ${installEngineURL}
             <div class="message-row">
-              <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
+              <a href="https://github.com/scigetorg/sciget-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
-            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+              &nbsp;|&nbsp;
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowLogs
+              }')">Show logs</a>
+            </div>
+            <div class="message-row">
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>
           `,
             false
@@ -529,7 +610,12 @@ export class SessionWindow implements IDisposable {
         this._updateSessionWindowPositionConfig();
         this._sessionConfigChanged.emit();
 
-        if (type === 'notebook') {
+        if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
+          void this._finishCrumbleLabStartup(
+            false,
+            this._server.server.info.appTitle
+          );
+        } else if (type === 'notebook') {
           this.labView.labUIReady.then(() => {
             // this.labView.newNotebook();
             this._hideProgressView();
@@ -603,6 +689,18 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(EventTypeMain.ShowLogs, event => {
       shell.openPath(getLogFilePath());
     });
+
+    this._evm.registerEventHandler(
+      EventTypeMain.CopyToClipboard,
+      (event, text: string) => {
+        if (event.sender !== this._progressView?.view?.view?.webContents) {
+          return;
+        }
+        if (typeof text === 'string') {
+          clipboard.writeText(text);
+        }
+      }
+    );
 
     this._evm.registerEventHandler(
       EventTypeMain.OpenDroppedFiles,
@@ -731,6 +829,8 @@ export class SessionWindow implements IDisposable {
         const info = this._server?.server.info;
         const serverInfo: IServerInfo = {
           type: 'local',
+          nativeDesktop: info.engine === 'crumblecracker',
+          nativeDesktopStarting: this._nativeDesktopStarting,
           workingDirectory: info.workingDirectory,
           url: this._sessionConfig.url?.href
         };
@@ -865,21 +965,31 @@ export class SessionWindow implements IDisposable {
       }
     }
 
-    this._disposeSession().then(() => {
-      this._createSessionForLocal(
-        sessionConfig.workingDirectory,
-        sessionConfig.filesToOpen
-      ).catch(error => {
-        this._setProgress(
-          'Failed to create session',
-          `<div class="message-row">${error}</div>
+    this._disposeSession()
+      .then(() => {
+        this._createSessionForLocal(sessionConfig).catch(error => {
+          this._setProgress(
+            'Failed to create session',
+            `<div class="message-row error-message">${escapeHtml(
+              String(error)
+            )}</div>
           <div class="message-row">
-            <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+            <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+            &nbsp;|&nbsp;
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowLogs
+            }')">Show logs</a>
+          </div>
+          <div class="message-row">
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowWelcomeView
+            }')">Go to Welcome Page</a>
           </div>`,
-          false
-        );
-      });
-    });
+            false
+          );
+        });
+      })
+      .catch(error => this._reportSessionStopFailure(error));
   }
 
   handleOpenFilesOrFolders(fileOrFolders?: string[]) {
@@ -907,34 +1017,40 @@ export class SessionWindow implements IDisposable {
         }
       }
 
-      this._disposeSession().then(() => {
-        this._createSessionForLocal(
-          sessionConfig.workingDirectory,
-          sessionConfig.filesToOpen
-        ).catch(error => {
-          this._setProgress(
-            'Failed to create session',
-            `<div class="message-row">${error}</div>
+      this._disposeSession()
+        .then(() => {
+          this._createSessionForLocal(sessionConfig).catch(error => {
+            this._setProgress(
+              'Failed to create session',
+              `<div class="message-row error-message">${escapeHtml(
+                String(error)
+              )}</div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+              &nbsp;|&nbsp;
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowLogs
+              }')">Show logs</a>
+            </div>
+            <div class="message-row">
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>`,
-            false
-          );
-        });
-      });
+              false
+            );
+          });
+        })
+        .catch(error => this._reportSessionStopFailure(error));
     }
   }
 
-  private async _createSessionForLocal(
-    workingDirectory?: string,
-    filesToOpen?: string[]
-  ) {
-    const resolvedWorkingDirectory = resolveWorkingDirectory(workingDirectory);
-    const sessionConfig = SessionConfig.createLocal(
-      resolvedWorkingDirectory,
-      filesToOpen
+  private async _createSessionForLocal(sessionConfig: SessionConfig) {
+    sessionConfig.workingDirectory = resolveWorkingDirectory(
+      sessionConfig.workingDirectory
     );
 
+    this._progressView.clearChildProcessLog();
     this._showProgressView('Creating new session');
 
     this._wsSettings = new WorkspaceSettings(sessionConfig.workingDirectory);
@@ -948,13 +1064,67 @@ export class SessionWindow implements IDisposable {
     this._updateSessionWindowPositionConfig();
     this._sessionConfigChanged.emit();
 
-    if (filesToOpen) {
-      this.labView.labUIReady.then(() => {
-        this.labView.openFiles();
+    if (this._server?.server.info.engine === EngineType.CrumbleCracker) {
+      void this._finishCrumbleLabStartup(
+        sessionConfig.filesToOpen.length > 0,
+        this._server.server.info.appTitle
+      );
+    } else {
+      const lab = this.labView;
+      void lab.labUIReady.then(() => {
+        if (this._labView !== lab || this._window.isDestroyed()) return;
+        void lab.openFiles();
         this._hideProgressView();
       });
-    } else {
-      this._hideProgressView();
+    }
+  }
+
+  private async _finishCrumbleLabStartup(openFiles = false, appTitle?: string) {
+    const lab = this._labView;
+    if (!lab) return;
+    const isCurrent = () =>
+      this._labView === lab && !this._window.isDestroyed();
+    const homeNotice =
+      process.platform === 'win32'
+        ? ' Your guest home is temporary. Save files in neurodesktop-storage to keep them.'
+        : '';
+    const jupyter = loadingJupyter(appTitle);
+    this._progressView.setStartupProgress({
+      ...jupyter,
+      detail: jupyter.detail + homeNotice
+    });
+    let status = await lab.waitForWorkspace(60000);
+    if (!isCurrent()) return;
+    if (status !== 'ready') {
+      this._progressView.setStartupProgress({
+        ...jupyter,
+        title: 'Retrying JupyterLab',
+        detail: 'Reloading the workspace and its assets.' + homeNotice
+      });
+      lab.view.webContents.reloadIgnoringCache();
+      // Keep watching after the automatic retry. LabView reports real load
+      // errors through its navigation callback, including during this wait.
+      status = await lab.waitForWorkspace(25000, false);
+    }
+    if (!isCurrent()) return;
+    if (status === 'timeout' && !lab.mainFrameLoadFailed) {
+      this._setProgress(
+        'JupyterLab is taking too long to open',
+        `<div class="message-row">You can still open the native desktop from the title bar.</div>
+         <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>`,
+        false
+      );
+    }
+    while (status === 'timeout' && isCurrent()) {
+      status = await lab.waitForWorkspace(25000, false);
+    }
+    if (status !== 'ready' || !isCurrent()) return;
+    this._hideProgressView();
+    lab.view.webContents.invalidate();
+    if (openFiles) {
+      void lab.labUIReady.then(() => {
+        if (isCurrent()) return lab.openFiles();
+      });
     }
   }
 
@@ -992,9 +1162,14 @@ export class SessionWindow implements IDisposable {
     } catch (error) {
       this._setProgress(
         'Connection Error',
-        `<div class="message-row">${error.message}</div>
+        `<div class="message-row error-message">${escapeHtml(
+          String(error.message || error)
+        )}</div>
+        <div class="message-row"><a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a></div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>`,
         false
       );
@@ -1002,6 +1177,7 @@ export class SessionWindow implements IDisposable {
   }
 
   private _showWelcomeView() {
+    this._progressView.clearChildProcessLog();
     this._hideProgressView();
 
     this._contentViewType = ContentViewType.Welcome;
@@ -1014,10 +1190,12 @@ export class SessionWindow implements IDisposable {
       this._updateContentView();
     };
 
-    this._disposeSession().then(() => {
-      showWelcome();
-      this._sessionConfigChanged.emit();
-    });
+    return this._disposeSession()
+      .then(() => {
+        showWelcome();
+        this._sessionConfigChanged.emit();
+      })
+      .catch(error => this._reportSessionStopFailure(error));
   }
 
   private async _handleFileOrFolderOpenSession(
@@ -1062,6 +1240,17 @@ export class SessionWindow implements IDisposable {
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _engineType: EngineType;
+  private _nativeDesktopStarting = false;
+
+  private _setNativeDesktopStarting(starting: boolean) {
+    this._nativeDesktopStarting = starting;
+    for (const view of [this._titleBarView, this._labView]) {
+      const contents = view?.view.webContents;
+      if (contents && !contents.isDestroyed()) {
+        contents.send(EventTypeRenderer.NativeDesktopStarting, starting);
+      }
+    }
+  }
 }
 
 export namespace SessionWindow {

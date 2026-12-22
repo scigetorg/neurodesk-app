@@ -14,7 +14,7 @@ describe('Sciget upgrade compatibility', () => {
     expect(pkg.build.artifactName).toBe('${productName}.${ext}');
     expect(pkg.build.nsis.artifactName).toBe('${productName}-Setup.${ext}');
     expect(pkg.build.mac.artifactName).toBe('${productName}-${arch}.${ext}');
-    expect(pkg.repository).toBe('https://github.com/scigetorg/neurodesk-app');
+    expect(pkg.repository).toBe('https://github.com/scigetorg/sciget-app');
     expect(pkg.build.mac.extendInfo.CFBundleDisplayName).toBe('Sciget App');
     expect(pkg.build.linux.desktop.entry.Name).toBe('Sciget App');
     expect(pkg.build.nsis.shortcutName).toBe('Sciget App');

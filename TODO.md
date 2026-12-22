@@ -1,6 +1,6 @@
 # TODO: WSL Engine (wslc) Support
 
-Deferred from v2.0.0 release. To be revisited when vmsh replaces wslc + TinyRange.
+Deferred from v2.0.0 release. To be revisited when vmsh replaces wslc. (TinyRange has since been replaced by CrumbleCracker.)
 
 ## Summary
 

@@ -48,7 +48,6 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     platform,
     cvmfsMode: 'false',
     osVersion: '2404',
-    tinyrangePath: '/usr/local/bin/tinyrange',
     storageDirectory:
       platform === 'win32'
         ? 'C:\\neurodesktop-storage'
@@ -63,7 +62,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
 const IMAGE = `docker.io/vnmd/neurodesktop:${TAG}`;
 
 const PLATFORMS = ['linux', 'darwin', 'win32'];
-const ENGINES = [EngineType.Docker, EngineType.Podman, EngineType.TinyRange];
+const ENGINES = [EngineType.Docker, EngineType.Podman];
 
 /** Every (platform, engine) pair, with and without a /data mount. */
 const MATRIX: Array<[string, EngineType, string]> = [];
@@ -133,7 +132,7 @@ describe('launch script invariants', () => {
         .filter(line =>
           line.includes(
             engineType === EngineType.Podman
-              ? 'podman run --cgroups=disabled -d --rm'
+              ? 'podman run -d --rm'
               : 'docker run -d --rm'
           )
         );
@@ -186,18 +185,12 @@ describe('launch script invariants', () => {
           token: 'jlab:srvr:abc123',
           platform: 'linux',
           cvmfsMode: 'false',
-          osVersion: '2404',
-          tinyrangePath: '/usr/local/bin/tinyrange'
+          osVersion: '2404'
         });
         expect(script).not.toContain('undefined');
-        // TinyRange has no --name flag; only Docker/Podman name the container.
-        if (engineType !== EngineType.TinyRange) {
-          expect(script).toContain(
-            `--name neurodeskapp-${
-              process.getuid?.() ?? os.userInfo().username
-            }`
-          );
-        }
+        expect(script).toContain(
+          `--name neurodeskapp-${process.getuid?.() ?? os.userInfo().username}`
+        );
       }
     });
 
@@ -234,12 +227,8 @@ describe('launch script invariants', () => {
         );
         expect(script).toContain("--ServerApp.token='jlab:srvr:zzz999'");
         // Docker/Podman publish 9999 on the host and keep 8888 inside the
-        // container; TinyRange forwards and serves on the same port.
-        expect(script).toContain(
-          engineType === EngineType.TinyRange
-            ? '--ServerApp.port=9999'
-            : '--ServerApp.port=8888'
-        );
+        // container.
+        expect(script).toContain('--ServerApp.port=8888');
       }
     });
   });
@@ -270,10 +259,10 @@ describe('launch script invariants', () => {
   });
 
   describe('environment variables', () => {
-    // The image needs these regardless of engine. Docker/Podman emit them
-    // before the image name, TinyRange after it, but both build from the same
-    // containerEnvArgs list in server.ts — this is the test that keeps that
-    // single source of truth honest. A new common variable belongs here.
+    // The image needs these regardless of engine. Docker and Podman both
+    // build them from commonLaunchArgs in baseContainerConfig.yml — this is
+    // the test that keeps that single source of truth honest. A new common
+    // variable belongs here.
     const ALL_ENGINES_ENV = [
       `NEURODESKTOP_VERSION=${TAG}`,
       'CVMFS_DISABLE=false',
@@ -315,28 +304,20 @@ describe('launch script invariants', () => {
       }
     });
 
-    // Docker/Podman-only: OLLAMA_HOST is meaningless without the
-    // --add-host=host.docker.internal mapping, which TinyRange does not have.
-    it('sets OLLAMA_HOST for Docker/Podman only', () => {
+    // OLLAMA_HOST relies on the --add-host=host.docker.internal mapping.
+    it('sets OLLAMA_HOST for Docker and Podman', () => {
       expect(
         generateLaunchScript(baseParams({ engineType: EngineType.Docker }))
       ).toContain('OLLAMA_HOST');
       expect(
         generateLaunchScript(baseParams({ engineType: EngineType.Podman }))
       ).toContain('OLLAMA_HOST');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.TinyRange }))
-      ).not.toContain('OLLAMA_HOST');
     });
 
-    it('passes NB_UID/NB_GID to Docker/Podman only', () => {
-      // TinyRange fixes ownership through its -E chown prelude instead.
+    it('passes NB_UID/NB_GID to Docker', () => {
       expect(
         generateLaunchScript(baseParams({ engineType: EngineType.Docker }))
       ).toContain('-e NB_UID=');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.TinyRange }))
-      ).not.toContain('-e NB_UID=');
     });
   });
 

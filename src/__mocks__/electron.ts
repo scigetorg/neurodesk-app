@@ -12,13 +12,43 @@ export const dialog = {
   showErrorBox: jest.fn()
 };
 
-export const BrowserWindow = jest.fn().mockImplementation(() => ({
-  loadURL: jest.fn(),
-  on: jest.fn(),
-  webContents: { send: jest.fn(), on: jest.fn() },
-  close: jest.fn(),
-  show: jest.fn()
+export const BrowserWindow = Object.assign(
+  jest.fn().mockImplementation(() => ({
+    loadURL: jest.fn(),
+    on: jest.fn(),
+    webContents: { send: jest.fn(), on: jest.fn() },
+    close: jest.fn(),
+    show: jest.fn()
+  })),
+  {
+    fromWebContents: jest.fn().mockReturnValue(null)
+  }
+);
+
+export const WebContentsView = jest.fn().mockImplementation(() => ({
+  setBackgroundColor: jest.fn(),
+  setBounds: jest.fn(),
+  webContents: {
+    loadURL: jest.fn(),
+    send: jest.fn(),
+    on: jest.fn(),
+    once: jest.fn(),
+    copy: jest.fn(),
+    selectAll: jest.fn(),
+    isDestroyed: jest.fn().mockReturnValue(false)
+  }
 }));
+
+export const Menu = {
+  buildFromTemplate: jest.fn().mockImplementation(() => ({
+    popup: jest.fn()
+  }))
+};
+
+export const clipboard = {
+  writeText: jest.fn(),
+  readText: jest.fn().mockReturnValue('')
+};
 
 export const ipcMain = {
   on: jest.fn(),
@@ -30,4 +60,13 @@ export const nativeTheme = {
   on: jest.fn()
 };
 
-export default { app, dialog, BrowserWindow, ipcMain, nativeTheme };
+export default {
+  app,
+  dialog,
+  BrowserWindow,
+  WebContentsView,
+  Menu,
+  clipboard,
+  ipcMain,
+  nativeTheme
+};

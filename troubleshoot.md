@@ -57,32 +57,26 @@ Sciget installers use the following paths for application. It is recommended to 
 
 Application install paths:
 
-- On Windows: `C:\NeurodeskApp\`
-- On macOS: `/Applications/NeurodeskApp.app`
-- On Linux: `/opt/NeurodeskApp`
+- On Windows: `C:\ScigetApp\`
+- On macOS: `/Applications/ScigetApp.app`
+- On Linux: `/opt/ScigetApp`
 
-Bundled TinyRange installers are located in:
+The bundled CrumbleCracker executable is located at:
 
-- On Windows: `C:\NeurodeskApp\resources\app\tinyrange`
-- On macOS: `/Applications/NeurodeskApp.app/Contents/Resources/app/tinyrange`
-- On Linux: `/opt/NeurodeskApp/resources/app/tinyrange`
-
-Bundled TinyRange is installed to:
-
-- On Windows: `C:\neurodesktop-storage\build`
-- On macOS: `~/neurodesktop-storage/build`
-- On Linux: `~/neurodesktop-storage/build`
+- On Windows: `C:\ScigetApp\resources\crumblecracker\NeurodeskAppX.exe`
+- On macOS: `/Applications/ScigetApp.app/Contents/Resources/crumblecracker/NeurodeskAppX`
+- On Linux: `/opt/ScigetApp/resources/crumblecracker/NeurodeskAppX`
 
 ## macOS write permission issues
 
-JLD installers for Windows and Linux create `neurodeskapp` CLI command as part of the installation process. However, macOS application creates this command at first launch and after updates. This command creation might sometimes fail if the user doesn't have the right permissions. This command is created as a symlink at `/usr/local/bin/neurodeskapp`. The symlink points to `/Applications/NeurodeskApp.app/Contents/Resources/app/neurodeskapp` script that launches the desktop application. If you are having issues with running `neurodeskapp` command on macOS. Try these:
+Windows and Linux installers set up the `scigetapp` command during installation. On macOS, the app creates `/usr/local/bin/scigetapp` at first launch and after updates. The symlink points to `/Applications/ScigetApp.app/Contents/Resources/app/scigetapp`. The app also creates a `neurodeskapp` alias for existing scripts. If the command fails on macOS, check the following.
 
-- Make sure you can launch JLD from desktop launcher links
+- Make sure you can launch Sciget from Applications
 - Make sure you have write access to `/usr/local/bin/` directory
-- If you are still having issues make sure `/Applications/NeurodeskApp.app/Contents/Resources/app/neurodeskapp` is executable. You can run the command below to enable execution.
+- If the command still fails, make sure `/Applications/ScigetApp.app/Contents/Resources/app/scigetapp` is executable.
 
 ```bash
-chmod 755 /Applications/NeurodeskApp.app/Contents/Resources/app/neurodeskapp
+chmod 755 /Applications/ScigetApp.app/Contents/Resources/app/scigetapp
 ```
 
 - If you get `Operation not permitted` errors with the command above then you will need to allow Terminal to update other applications. In order to do that, go to `Settings` -> `Privacy & Security` -> `App Management` on your macOS and toggle Terminal in the list. Restart Terminal and try the command above again.

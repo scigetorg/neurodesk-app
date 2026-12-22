@@ -3,8 +3,12 @@ import log, { LevelOption } from 'electron-log';
 import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, isDevMode, waitForFunction } from './utils';
-import { execSync } from 'child_process';
+import {
+  getAppDir,
+  isDevMode,
+  setupCliSymlinks,
+  waitForFunction
+} from './utils';
 import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
@@ -181,7 +185,7 @@ app.setAboutPanelOptions({
   applicationName: 'Sciget App',
   applicationVersion: release,
   version: release,
-  website: 'https://github.com/scigetorg/neurodesk-app',
+  website: 'https://github.com/scigetorg/sciget-app',
   copyright: `© MIT License ${thisYear}`
 });
 
@@ -213,35 +217,9 @@ app.on('open-file', (event: Electron.Event, filePath: string) => {
 });
 
 function setupJLabCommand() {
-  if (process.platform !== 'darwin') {
-    return;
-  }
-
-  const symlinkPath = '/usr/local/bin/scigetapp';
-  const legacyPath = '/usr/local/bin/neurodeskapp';
-  const targetPath = `${getAppDir()}/app/scigetapp`;
-
-  if (!fs.existsSync(targetPath)) {
-    return;
-  }
-
-  try {
-    if (!fs.existsSync(symlinkPath)) {
-      const cmd = `ln -s ${targetPath} ${symlinkPath}`;
-      execSync(cmd, { shell: '/bin/bash' });
-      fs.chmodSync(symlinkPath, 0o755);
-    }
-
-    // Backward-compatible alias so "neurodeskapp" still works
-    if (!fs.existsSync(legacyPath)) {
-      execSync(`ln -s ${symlinkPath} ${legacyPath}`, { shell: '/bin/bash' });
-    }
-
-    // after a DMG install, mode resets
-    fs.chmodSync(targetPath, 0o755);
-  } catch (error) {
-    log.error(error);
-  }
+  setupCliSymlinks({
+    targetPath: `${getAppDir()}/app/scigetapp`
+  });
 }
 
 function setApplicationMenu() {
