@@ -3,8 +3,6 @@ name: Publish
 on:
   push:
     branches: [master]
-  pull_request:
-    branches: [master]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -12,8 +10,32 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: publish-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  lint:
+    name: Lint & Prettier
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.x'
+          cache: 'yarn'
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+      - name: Check Lint & Prettier
+        run: yarn lint:check
+
   publish:
+    needs: lint
+    timeout-minutes: 45
     strategy:
       matrix:
         cfg:
@@ -75,10 +97,6 @@ jobs:
         with:
           arch: ${{ matrix.cfg.arch }}
 
-      - name: Check Lint & Prettier
-        run: |
-          yarn lint:check
-
       - name: Get package info
         shell: bash
         id: package-info
@@ -137,6 +155,7 @@ jobs:
           name: ScigetApp-debian-installer-x64
           path: |
             dist/ScigetApp.deb
+          retention-days: 7
 
       - name: Upload Fedora x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -145,6 +164,7 @@ jobs:
           name: ScigetApp-fedora-installer-x64
           path: |
             dist/ScigetApp.rpm
+          retention-days: 7
 
       - name: Upload Debian arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -153,6 +173,7 @@ jobs:
           name: ScigetApp-debian-installer-arm64
           path: |
             dist/ScigetApp.deb
+          retention-days: 7
 
       - name: Upload Fedora arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -161,6 +182,7 @@ jobs:
           name: ScigetApp-fedora-installer-arm64
           path: |
             dist/ScigetApp.rpm
+          retention-days: 7
 
       - name: Upload macOS x64 Installer
         if: matrix.cfg.platform == 'mac' && matrix.cfg.arch == 'x64'
@@ -169,6 +191,7 @@ jobs:
           name: ScigetApp-mac-installer-x64
           path: |
             dist/ScigetApp-x64.dmg
+          retention-days: 7
 
       - name: Upload macOS arm64 Installer
         if: matrix.cfg.platform == 'mac' && matrix.cfg.arch == 'arm64'
@@ -177,6 +200,7 @@ jobs:
           name: ScigetApp-mac-installer-arm64
           path: |
             dist/ScigetApp-arm64.dmg
+          retention-days: 7
 
       - name: Upload Windows Installer
         if: matrix.cfg.platform == 'win'
@@ -185,6 +209,7 @@ jobs:
           name: ScigetApp-windows-installer
           path: |
             dist/ScigetApp-Setup.exe
+          retention-days: 7
 
       - name: Upload Debian Installer x64 as Release asset
         if: matrix.cfg.platform == 'linux-64' && steps.release-exists.outputs.result == 'true'
