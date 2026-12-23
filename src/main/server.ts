@@ -1,6 +1,6 @@
 import { CrumbleCracker } from './crumblecracker';
 import { CRUMBLECRACKER_CACHE_DIR } from './crumblecrackercache';
-import { ChildProcess, execFile, execSync } from 'child_process';
+import { ChildProcess, execFile, execSync, spawn } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
 import log from 'electron-log';
@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
+import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
 import { getFreePort, getUserDataDir } from './utils';
 
@@ -25,6 +26,13 @@ import { createHash, randomBytes } from 'crypto';
 import { ProgressView } from './progressview/progressview';
 import { imageProgress } from './progressview/startup';
 import {
+  ImageDownloadError,
+  LineBuffer,
+  PULL_STALL_TIMEOUT,
+  PullProgress,
+  stalledDownload
+} from './pullprogress';
+import {
   ContainerConfigParser,
   PlatformType,
   VariableContext
@@ -37,13 +45,37 @@ import {
 
 export { getDefaultStorageDirectory } from './config/storageMount';
 
-const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds
+const SERVER_LAUNCH_TIMEOUT = 40 * 60000;
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
 
-function waitForDeadline(deadline: { value: number }): Promise<boolean> {
+const PULL_STARTED_MARKER = '[neurodesk-app] Image download started';
+const PULL_FINISHED_MARKER = '[neurodesk-app] Image download finished';
+
+export { ImageDownloadError } from './pullprogress';
+
+/** The user cancelled the launch. */
+export class LaunchCancelledError extends Error {}
+
+/** Time limit of one launch. Nothing may act on it once the launch has ended. */
+interface ILaunchDeadline {
+  value: number;
+  ended: boolean;
+}
+
+function waitForDeadline(deadline: ILaunchDeadline): Promise<boolean> {
   return new Promise(resolve => {
+    let lastCheck = Date.now();
     const check = () => {
+      if (deadline.ended) {
+        return;
+      }
+      // Checks stop while the computer sleeps, and so does the download.
+      const pause = Date.now() - lastCheck;
+      if (pause > 30000) {
+        deadline.value += pause;
+      }
+      lastCheck = Date.now();
       if (Date.now() >= deadline.value) {
         resolve(false);
       } else {
@@ -429,6 +461,35 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         isLinux ? 'timeout 30 ' : ''
       }${engineType} rm -f ${containerName} &> /dev/null`;
 
+  const pullCmd = `${engineType} pull ${imageName}`;
+  // Docker and Podman only report bytes to a terminal, which `script` provides.
+  // Podman omits its progress bars when the terminal has no width.
+  const ttyPullCmd = `stty cols 200; exec ${pullCmd}`;
+  const [ttyProbe, ttyPull] = isLinux
+    ? ['script -qefc true /dev/null', `script -qefc '${ttyPullCmd}' /dev/null`]
+    : [
+        'script -q /dev/null true',
+        `script -q /dev/null /bin/sh -c '${ttyPullCmd}'`
+      ];
+  // Fails with the engine's own message when it is missing or not running.
+  const engineProbe = `${engineType} version`;
+  const pullUnix = `${engineProbe} >/dev/null || exit 1
+          echo "${PULL_STARTED_MARKER}"
+          trap 'kill $! 2>/dev/null; exit 143' TERM
+          if ${ttyProbe} </dev/null &>/dev/null; then
+            ${ttyPull} </dev/null &
+          else
+            ${pullCmd} &
+          fi
+          wait $!
+          PULL_EXIT=$?
+          trap - TERM
+          if [ $PULL_EXIT -ne 0 ]; then
+            echo "[neurodesk-app] ERROR: ${engineType} pull exited with code $PULL_EXIT" >&2
+            exit $PULL_EXIT
+          fi
+          echo "${PULL_FINISHED_MARKER}"`;
+
   let script: string;
 
   // Resolve HOST_GATEWAY_IP: use 'host-gateway' if supported, otherwise resolve the actual IP.
@@ -487,7 +548,15 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
             echo "Image does not exist. Start downloading..."
             ${stopCmd}
             ${volumeCreate}
-            ${engineType} pull ${imageName}
+            ${engineProbe} >nul
+            if !ERRORLEVEL! neq 0 exit 1
+            echo ${PULL_STARTED_MARKER}
+            ${pullCmd}
+            if !ERRORLEVEL! neq 0 (
+                echo "[neurodesk-app] ERROR: ${engineType} pull failed" 1>&2
+                exit 1
+            )
+            echo ${PULL_FINISHED_MARKER}
             ${fixPermissionsCmd}
             ${launchCmd}
         )
@@ -537,7 +606,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         else
           ${stopCmd}
           ${volumeCreate}
-          ${isLinux ? 'timeout 300 ' : ''}${engineType} pull ${imageName}
+          ${pullUnix}
           ${fixPermissionsCmd}
           CONTAINER_ID=$(${isLinux ? 'timeout 300 ' : ''}${launchCmd})
           LAUNCH_EXIT=$?
@@ -738,10 +807,16 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
   });
 }
 
-export async function waitUntilServerIsUp(url: URL): Promise<boolean> {
+async function waitUntilServerIsUp(
+  url: URL,
+  deadline: ILaunchDeadline
+): Promise<boolean> {
   return new Promise<boolean>(resolve => {
     async function checkUrl() {
       const exists = await checkIfUrlExists(url);
+      if (deadline.ended) {
+        return;
+      }
       if (exists) {
         return resolve(true);
       } else {
@@ -891,7 +966,11 @@ export class JupyterServer {
       this._info.engine === EngineType.CrumbleCracker ||
       this._info.engine === EngineType.TinyRange
     ) {
-      this._startServer = this._startCrumbleCracker(port);
+      this._startServer = this._startCrumbleCracker(port).catch(error => {
+        throw this._stopping
+          ? new LaunchCancelledError('The launch was cancelled')
+          : error;
+      });
       return this._startServer;
     }
     let started = false;
@@ -969,8 +1048,7 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
             ...serverEnvVars
           },
-          timeout: 500000000,
-          maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB
+          timeout: 500000000
         };
 
         // console.debug(
@@ -979,15 +1057,25 @@ export class JupyterServer {
         //   )}`
         // );
 
-        this._nbServer = execFile(launchScriptPath, execOptions);
+        // Not execFile: it kills the script once its output exceeds a limit,
+        // which a long download with live progress would reach.
+        this._nbServer = spawn(launchScriptPath, [], execOptions);
+        this._nbServer.stdout!.setEncoding('utf8');
+        this._nbServer.stderr!.setEncoding('utf8');
 
-        const deadline = { value: Date.now() + SERVER_LAUNCH_TIMEOUT };
+        const deadline: ILaunchDeadline = (this._deadline = {
+          value: Date.now() + SERVER_LAUNCH_TIMEOUT,
+          ended: false
+        });
+        this._pullProgress = new PullProgress();
+        this._isPulling = false;
 
         Promise.race([
-          waitUntilServerIsUp(this._info.url),
+          waitUntilServerIsUp(this._info.url, deadline),
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
+            deadline.ended = true;
             if (up) {
               started = true;
               fs.unlinkSync(launchScriptPath);
@@ -996,6 +1084,10 @@ export class JupyterServer {
             } else {
               log.error("Server didn't start in time");
               this._serverStartFailed();
+              if (this._isPulling) {
+                reject(stalledDownload());
+                return;
+              }
               reject(
                 new Error(
                   formatContainerError(
@@ -1013,13 +1105,18 @@ export class JupyterServer {
             reject(err);
           });
 
-        this._nbServer.stdout!.on('data', (data: string) => {
+        const onStdout = (data: string) => {
           // console.debug(`stdout: ${data}`);
-          stdoutChunks = stdoutChunks.concat(data);
+          data = this._followPull(data, deadline);
+          if (!data) {
+            return;
+          }
+          if (!started) {
+            stdoutChunks = stdoutChunks.concat(data);
+          }
           if (this._progressView) {
             this._progressView.setChildProcessLog(data);
           }
-          this._updatePullProgress(data);
           // When container starts, extend deadline for Jupyter startup
           if (data.includes('[neurodesk-app] Container started:')) {
             const newDeadline = Date.now() + JUPYTER_STARTUP_TIMEOUT;
@@ -1032,24 +1129,34 @@ export class JupyterServer {
               deadline.value = newDeadline;
             }
           }
-        });
+        };
 
-        this._nbServer.stderr!.on('data', (data: string) => {
+        const onStderr = (data: string) => {
           // console.debug(`stderr: ${data}`);
+          data = this._followPull(data, deadline);
+          if (!data) {
+            return;
+          }
           if (data.includes('The input device is not a TTY.')) {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
           } else {
             log.warn(`stderr: ${data}`);
-            stderrChunks = stderrChunks.concat(data);
+            if (!started) {
+              stderrChunks = stderrChunks.concat(data);
+            }
             if (this._progressView) {
               this._progressView.setChildProcessLog(data);
             } else {
               log.debug('no progress view');
             }
-            this._updatePullProgress(data);
           }
-        });
+        };
+
+        const stdoutLines = new LineBuffer(onStdout);
+        const stderrLines = new LineBuffer(onStderr);
+        this._nbServer.stdout!.on('data', data => stdoutLines.push(data));
+        this._nbServer.stderr!.on('data', data => stderrLines.push(data));
 
         this._nbServer.on('error', (err: Error) => {
           if (started) {
@@ -1058,12 +1165,15 @@ export class JupyterServer {
               type: 'error'
             });
           } else {
+            deadline.ended = true;
             this._serverStartFailed();
             reject(err);
           }
         });
 
         this._nbServer.on('exit', (code, signal) => {
+          stdoutLines.flush();
+          stderrLines.flush();
           const _code: number | null = code;
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
@@ -1099,14 +1209,23 @@ export class JupyterServer {
               this._restartCount++;
             }
           } else {
+            deadline.ended = true;
             this._serverStartFailed();
+            const output = [...stdoutChunks, ...stderrChunks].join('');
             reject(
-              new Error(
-                formatContainerError(
-                  'Container process terminated',
-                  stderrChunks
-                )
-              )
+              this._stopping
+                ? new LaunchCancelledError('The launch was cancelled')
+                : this._isPulling
+                ? new ImageDownloadError(
+                    output.split(PULL_STARTED_MARKER).pop()!.trim() ||
+                      'The container engine gave no reason.'
+                  )
+                : new Error(
+                    formatContainerError(
+                      'Container process terminated',
+                      stderrChunks
+                    )
+                  )
             );
           }
         });
@@ -1122,6 +1241,7 @@ export class JupyterServer {
    * @return a promise that is resolved when the server has stopped.
    */
   public stop(): Promise<void> {
+    this._stopping = true;
     if (this._crumble) {
       return this._crumble.stop();
     }
@@ -1129,7 +1249,9 @@ export class JupyterServer {
     if (this._stopServer) {
       return this._stopServer;
     }
-    this._stopping = true;
+    if (this._deadline) {
+      this._deadline.ended = true;
+    }
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer === undefined) {
@@ -1249,88 +1371,67 @@ export class JupyterServer {
   private _stopping: boolean = false;
   private _restartCount: number = 0;
   private _progressView: ProgressView;
-  private _pullLayers: Map<string, boolean> = new Map();
+  private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
+  private _deadline?: ILaunchDeadline;
 
   /**
-   * Parse Docker pull output to track layer progress.
-   * Only works with Docker engine (non-TTY output gives per-layer status):
-   *   "a2318d6c47ec: Pulling fs layer"
-   *   "a2318d6c47ec: Pull complete" / "Already exists"
+   * Show the image download, and let it run for as long as data arrives.
    *
-   * Podman non-TTY does not emit per-layer completion lines, so pull
-   * progress tracking is skipped for Podman.
+   * @return the output without the layer progress lines.
    */
-  private _updatePullProgress(data: string) {
-    if (!this._progressView || this._info.engine !== EngineType.Docker) {
-      return;
-    }
-
-    // Detect pull start
-    if (
-      data.includes('Pulling from') ||
-      data.includes('Image does not exist')
-    ) {
+  private _followPull(data: string, deadline: ILaunchDeadline): string {
+    // Windows also prints the script itself, so only a whole line counts.
+    const lines = data.split(/[\r\n]+/).map(line => line.trim());
+    if (lines.includes(PULL_STARTED_MARKER)) {
       this._isPulling = true;
-      this._pullLayers.clear();
+      deadline.value = Date.now() + PULL_STALL_TIMEOUT;
+      this._showDownload('Downloading image', 'Contacting the image registry');
     }
-
     if (!this._isPulling) {
-      return;
+      return data;
     }
 
-    // Docker non-TTY format: "<12-char-hash>: <status>"
-    const dockerLayers = data.matchAll(/([a-f0-9]{12}):\s+([\w ]+)/g);
-    for (const match of dockerLayers) {
-      const layerId = match[1];
-      const status = match[2].trim();
-      if (
-        status === 'Pull complete' ||
-        status === 'Already exists' ||
-        status === 'Download complete'
-      ) {
-        this._pullLayers.set(layerId, true);
-      } else if (
-        status === 'Pulling fs layer' ||
-        status === 'Waiting' ||
-        status === 'Downloading' ||
-        status === 'Extracting' ||
-        status === 'Verifying Checksum'
-      ) {
-        if (!this._pullLayers.has(layerId)) {
-          this._pullLayers.set(layerId, false);
-        }
-      }
+    const { advanced, log: output } = this._pullProgress.update(data);
+    if (advanced) {
+      deadline.value = this._pullProgress.canDetectStall
+        ? Date.now() + PULL_STALL_TIMEOUT
+        : Infinity;
+      this._showPullProgress();
     }
 
-    // Digest line means pull is complete
-    if (data.includes('Digest:') || data.includes('Status:')) {
+    if (lines.includes(PULL_FINISHED_MARKER)) {
       this._isPulling = false;
-      this._pullLayers.forEach((_, key) => this._pullLayers.set(key, true));
+      deadline.value = Date.now() + SERVER_LAUNCH_TIMEOUT;
+      this._progressView?.setProgress(
+        'Starting container',
+        '<div class="message-row">Image download complete. Starting up...</div>',
+        true
+      );
     }
+    return output;
+  }
 
-    if (this._pullLayers.size > 0) {
-      const total = this._pullLayers.size;
-      let completed = 0;
-      this._pullLayers.forEach(done => {
-        if (done) completed++;
-      });
-      const percent = Math.round((completed / total) * 100);
+  private _showPullProgress() {
+    const { receivedBytes, receivedLayers, totalLayers } = this._pullProgress;
+    const size = receivedBytes
+      ? `, ${(receivedBytes / 1e6).toFixed(0)} MB received`
+      : '';
+    const percent = Math.round((receivedLayers / totalLayers) * 100);
+    this._showDownload(
+      `Downloading image — ${percent}%`,
+      `Downloaded ${receivedLayers} of ${totalLayers} layers${size}`
+    );
+  }
 
-      if (completed === total && !this._isPulling) {
-        this._progressView.setProgress(
-          'Starting container',
-          '<div class="message-row">Image download complete. Starting up...</div>',
-          true
-        );
-      } else {
-        this._progressView.setProgress(
-          `Downloading image — ${percent}%`,
-          `<div class="message-row">Pulled ${completed} of ${total} layers</div>`,
-          true
-        );
-      }
-    }
+  private _showDownload(title: string, status: string) {
+    this._progressView?.setProgress(
+      title,
+      `<div class="message-row">${status}</div>
+      <div class="message-row">Large images can take hours on a slow connection. If you cancel, the next attempt may have to start again.</div>
+      <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.CancelSessionLaunch}')">Cancel</a></div>`,
+      true
+    );
   }
 }
 

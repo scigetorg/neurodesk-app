@@ -490,11 +490,6 @@ describe('generateLaunchScript', () => {
       expect(script).toMatch(/CONTAINER_ID=\$\(timeout 300\s/);
     });
 
-    it('wraps docker pull with timeout 300 on Linux', () => {
-      const script = generateLaunchScript(baseParams({ platform: 'linux' }));
-      expect(script).toContain('timeout 300 docker pull');
-    });
-
     it('includes timeout exit code handling on Linux', () => {
       const script = generateLaunchScript(baseParams({ platform: 'linux' }));
       expect(script).toContain('LAUNCH_EXIT -eq 124');

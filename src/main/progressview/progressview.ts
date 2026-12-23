@@ -11,7 +11,7 @@ import * as path from 'path';
 import * as ejs from 'ejs';
 import * as fs from 'fs';
 import { ThemedView } from '../dialog/themedview';
-import { EventTypeRenderer } from '../eventtypes';
+import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 import type { IStartupProgress } from './startup';
 
 export function escapeHtml(text: string): string {
@@ -328,6 +328,11 @@ export class ProgressView {
             <span id="startup-estimate"></span>
           </div>
           <ul id="startup-artifacts"></ul>
+          <p id="startup-cancel" hidden>
+            <a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.CancelSessionLaunch
+            }')">Cancel</a>
+          </p>
           <ol id="session-steps" class="startup-steps" aria-label="Session startup">
             <li data-step="image">Prepare image</li>
             <li data-step="vm">Start virtual machine</li>
@@ -354,6 +359,7 @@ export class ProgressView {
       const elapsed = document.getElementById('startup-elapsed');
       const meter = document.getElementById('startup-meter');
       const artifacts = document.getElementById('startup-artifacts');
+      const cancel = document.getElementById('startup-cancel');
       const sessionSteps = document.getElementById('session-steps');
       let startedAt = 0;
 
@@ -437,12 +443,30 @@ export class ProgressView {
         childProcessLogWrapper.style.display = 'none';
       }
 
+      // A click is lost when its link is replaced while the button is down, so
+      // rows that did not change stay in place.
+      function showDetail(detail) {
+        const next = document.createElement('div');
+        next.innerHTML = detail;
+        const rows = Array.from(progressDetail.children);
+        const nextRows = Array.from(next.children);
+        if (rows.length === 0 || rows.length !== nextRows.length) {
+          progressDetail.innerHTML = detail;
+          return;
+        }
+        rows.forEach((row, i) => {
+          if (!row.isEqualNode(nextRows[i])) {
+            row.replaceWith(nextRows[i]);
+          }
+        });
+      }
+
       function showProgress(title, detail, showAnimation) {
         startup.hidden = true;
         legacy.hidden = false;
         legacy.style.display = '';
         progressTitle.innerHTML = title || '';
-        progressDetail.innerHTML = detail || '';
+        showDetail(detail || '');
 
         // Show progress bar when title contains a percentage
         const percentMatch = title && title.match(/(\\d+)%/);
@@ -472,6 +496,7 @@ export class ProgressView {
         if (status.brand && brandLabel) brandLabel.textContent = status.brand;
         if (heading.textContent !== status.title) heading.textContent = status.title;
         if (description.textContent !== status.detail) description.textContent = status.detail;
+        cancel.hidden = status.step !== 'image';
         const steps = Array.from(sessionSteps.children);
         const active = steps.findIndex(step => step.dataset.step === status.step);
         steps.forEach((step, index) => {

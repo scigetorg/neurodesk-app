@@ -1,4 +1,5 @@
-import { CrumbleCracker } from '../crumblecracker';
+import { CrumbleCracker, failWhenStalled } from '../crumblecracker';
+import { ImageDownloadError } from '../pullprogress';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -131,3 +132,72 @@ test('does not expose a host data share when none is configured', async () => {
     await client.stop();
   }
 }, 15000);
+
+test('lets an image download take hours', async () => {
+  const client = launch('two-hour-pull');
+  try {
+    await expect(client.start(options)).resolves.toBeDefined();
+  } finally {
+    await client.stop();
+  }
+}, 15000);
+
+describe('a download without new data', () => {
+  let now: number;
+  let check: ReturnType<typeof failWhenStalled>;
+  const poll = (seconds: number, state: string, completed = 5) => {
+    now += seconds * 1000;
+    check({
+      phase: 'downloading',
+      progress: {
+        completed_bytes: completed,
+        total_bytes: null,
+        rate_bytes_per_second: null,
+        eta_seconds: null,
+        planning_complete: false,
+        artifacts: [
+          { artifact_id: 'image:a', state },
+          { artifact_id: 'kernel:b', state: 'preparing' }
+        ]
+      }
+    });
+  };
+  const wait = (minutes: number, state: string, completed?: number) => {
+    for (let i = 0; i <= minutes * 6; i++) {
+      poll(10, state, completed);
+    }
+  };
+
+  beforeEach(() => {
+    now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    check = failWhenStalled();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  test('stops after 10 minutes', () => {
+    wait(9, 'downloading', 5);
+    wait(9, 'downloading', 6);
+    expect(() => wait(2, 'downloading', 6)).toThrow(ImageDownloadError);
+  });
+
+  test('is not a stall while it unpacks', () => {
+    wait(30, 'unpacking');
+    expect(() => wait(11, 'unpacking')).toThrow('operation timeout');
+  });
+
+  test('does not count the time that the computer slept', () => {
+    poll(1, 'downloading');
+    poll(3600, 'downloading');
+    wait(9, 'downloading');
+  });
+
+  test('has a limit before the download starts', () => {
+    expect(() => {
+      for (let i = 0; i < 41 * 6; i++) {
+        now += 10000;
+        check({ phase: 'resolving' });
+      }
+    }).toThrow('operation timeout');
+  });
+});

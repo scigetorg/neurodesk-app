@@ -7,6 +7,11 @@ import {
   ITransferProgress,
   vmProgress
 } from './progressview/startup';
+import {
+  ImageDownloadError,
+  PULL_STALL_TIMEOUT,
+  stalledDownload
+} from './pullprogress';
 
 export interface ICrumbleOptions {
   binary: string;
@@ -40,6 +45,47 @@ interface IOperationProgress {
   phase: string;
   progress?: ITransferProgress;
 }
+
+/**
+ * Largest total time that the backend accepts for a pull. A slow download can
+ * need hours, so `failWhenStalled` ends a dead one instead.
+ */
+const PULL_TIMEOUT_SECONDS = 86400;
+
+/** A longer gap between two polls means that the computer slept. */
+const MAX_POLL_GAP = 30000;
+
+/** Longest time in one phase without progress, except while receiving data. */
+const OPERATION_TIMEOUT = 40 * 60000;
+
+/** Exported for testing. */
+export function failWhenStalled(): (operation: IOperationProgress) => void {
+  let lastPoll = Date.now();
+  let lastStep = '';
+  let idle = 0;
+  return ({ phase, progress }) => {
+    const gap = Date.now() - lastPoll;
+    lastPoll += gap;
+    // Unpacking a large file moves no bytes, but it is not a stall.
+    const receiving = !!progress?.artifacts.some(({ state }) =>
+      ['downloading', 'retrying'].includes(state)
+    );
+    const step = `${phase} ${receiving} ${progress?.completed_bytes}`;
+    if (step !== lastStep) {
+      idle = 0;
+    } else if (gap <= MAX_POLL_GAP) {
+      idle += gap;
+    }
+    lastStep = step;
+    if (receiving && idle >= PULL_STALL_TIMEOUT) {
+      throw stalledDownload();
+    }
+    if (idle >= OPERATION_TIMEOUT) {
+      throw new Error('CrumbleCracker operation timeout');
+    }
+  };
+}
+
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const uuid = () => {
   const bytes = randomBytes(16);
@@ -214,13 +260,14 @@ export class CrumbleCracker {
     options: {
       progress?: (operation: IOperationProgress) => void;
       allowCancellation?: boolean;
+      isPull?: boolean;
     }
   ) {
     if (this.stopping) {
       throw new Error('CrumbleCracker stopped');
     }
     const accepted = await this.api(route, body);
-    const deadline = Date.now() + 40 * 60 * 1000;
+    const deadline = options.isPull ? Infinity : Date.now() + OPERATION_TIMEOUT;
     while (!this.stopping && Date.now() < deadline) {
       const op = await this.api(`/v1/operations/${accepted.operation_id}`);
       if (op.state === 'succeeded') {
@@ -230,9 +277,16 @@ export class CrumbleCracker {
         return;
       }
       if (op.state === 'failed' || op.state === 'cancelled') {
-        throw new Error(`CrumbleCracker ${op.error?.code || op.state}`);
+        const reason = `CrumbleCracker ${op.error?.code || op.state}`;
+        throw options.isPull
+          ? new ImageDownloadError(
+              `The image could not be downloaded (${reason}). Check your internet connection and free disk space, and try again.`
+            )
+          : new Error(reason);
       }
-      options.progress?.(op);
+      if (!this.stopping) {
+        options.progress?.(op);
+      }
       await delay(250);
     }
     throw new Error(
@@ -255,17 +309,21 @@ export class CrumbleCracker {
         );
       }
       const title = options.appTitle;
+      const checkProgress = failWhenStalled();
       const image = await this.operation(
         '/v1/images/pull',
         {
           reference: options.image,
           platform: `linux/${process.arch === 'x64' ? 'amd64' : process.arch}`,
           policy: 'if_missing',
-          timeout_seconds: 1800
+          timeout_seconds: PULL_TIMEOUT_SECONDS
         },
         {
-          progress: operation =>
-            progress(imageProgress(operation.phase, operation.progress, title))
+          isPull: true,
+          progress: operation => {
+            checkProgress(operation);
+            progress(imageProgress(operation.phase, operation.progress, title));
+          }
         }
       );
       progress(vmProgress('preparing_storage', title));
