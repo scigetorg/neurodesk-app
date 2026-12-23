@@ -6,6 +6,7 @@ const log = value => fs.appendFileSync(report, JSON.stringify(value) + '\n');
 let port;
 let glass = false;
 let state;
+let pullSeconds;
 const server = http.createServer((req, res) => {
   if (req.headers.authorization !== `Bearer ${token}`) {
     res.writeHead(401).end();
@@ -39,6 +40,7 @@ const server = http.createServer((req, res) => {
       });
     } else if (req.url === '/v1/images/pull') {
       state = 'image';
+      pullSeconds = json.timeout_seconds;
       send({ operation_id: 'one' }, 202);
     } else if (req.url === '/v1/vms') {
       port = json.jupyter.host_port;
@@ -51,6 +53,10 @@ const server = http.createServer((req, res) => {
     } else if (req.url === '/v1/operations/one') {
       if (mode === 'pending') {
         send({ state: 'running', phase: 'importing' });
+        return;
+      }
+      if (mode === 'two-hour-pull' && pullSeconds < 7200) {
+        send({ state: 'failed', error: { code: 'image_pull_failed' } });
         return;
       }
       send({

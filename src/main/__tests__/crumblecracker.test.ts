@@ -1,4 +1,5 @@
-import { CrumbleCracker } from '../crumblecracker';
+import { CrumbleCracker, failWhenStalled } from '../crumblecracker';
+import { ImageDownloadError } from '../pullprogress';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -131,3 +132,57 @@ test('does not expose a host data share when none is configured', async () => {
     await client.stop();
   }
 }, 15000);
+
+test('lets an image download take hours', async () => {
+  const client = launch('two-hour-pull');
+  try {
+    await expect(client.start(options)).resolves.toBeDefined();
+  } finally {
+    await client.stop();
+  }
+}, 15000);
+
+describe('a download without new data', () => {
+  let now: number;
+  let check: ReturnType<typeof failWhenStalled>;
+  const poll = (seconds: number, completed: number, total: number | null) => {
+    now += seconds * 1000;
+    check({
+      phase: 'downloading',
+      progress: {
+        completed_bytes: completed,
+        total_bytes: total,
+        rate_bytes_per_second: null,
+        eta_seconds: null,
+        planning_complete: true,
+        artifacts: []
+      }
+    });
+  };
+  const wait = (minutes: number, completed: number, total: number | null) => {
+    for (let i = 0; i < minutes * 6; i++) {
+      poll(10, completed, total);
+    }
+  };
+
+  beforeEach(() => {
+    now = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    check = failWhenStalled();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each([null, 100])('stops after 10 minutes (total %s)', total => {
+    wait(9, 5, total);
+    wait(9, 6, total);
+    expect(() => wait(2, 6, total)).toThrow(ImageDownloadError);
+  });
+
+  test('is not stopped while it unpacks or after the computer slept', () => {
+    wait(60, 100, 100);
+    check = failWhenStalled();
+    poll(1, 5, 100);
+    poll(3600, 5, 100);
+    wait(9, 5, 100);
+  });
+});

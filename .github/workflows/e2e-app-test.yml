@@ -78,7 +78,7 @@ jobs:
       # when the selected image is already present. So pre-pulling can:
       #   1. Overlaps the ~2.5 GB fetch with artifact download + apt + dpkg install
       #      instead of paying it serially inside the launch script.
-      #   2. Take the launch script's `timeout 300` pull (server.ts:497) off the
+      #   2. Take the launch script's own pull (`pullUnix` in server.ts) off the
       #      critical path when the fallback version is selected.
       #
       # Best-effort by design: if this fails or times out, the app pulls as before.
