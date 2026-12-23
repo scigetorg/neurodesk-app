@@ -111,7 +111,9 @@ describe('launch script when the image is not on the machine', () => {
   it('waits for the whole download, then starts the container', async () => {
     const { output } = await run('slow').exited;
     expect(calls()).toMatch(/pull finished\n[^]*container started/);
-    expect(output).toMatch(/download started[^]*c606c8e8b92d[^]*finished/);
+    expect(output).toMatch(
+      /^\[neurodesk-app\] Image download started\s*$[^]*c606c8e8b92d[^]*^\[neurodesk-app\] Image download finished\s*$/m
+    );
     if (!isWin) {
       expect(output).toContain('1MB/2MB');
     }
@@ -128,7 +130,7 @@ describe('launch script when the image is not on the machine', () => {
     const { code, output } = await run('stopped').exited;
     expect(code).not.toBe(0);
     expect(output).toContain('Cannot connect to the Docker daemon');
-    expect(output).not.toContain('download started');
+    expect(output).not.toMatch(/^\[neurodesk-app\] Image download started/m);
     expect(calls()).toBe('');
   }, 30000);
 

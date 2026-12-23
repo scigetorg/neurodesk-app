@@ -543,13 +543,13 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
             ${volumeCreate}
             ${engineProbe} >nul
             if !ERRORLEVEL! neq 0 exit 1
-            echo "${PULL_STARTED_MARKER}"
+            echo ${PULL_STARTED_MARKER}
             ${pullCmd}
             if !ERRORLEVEL! neq 0 (
                 echo "[neurodesk-app] ERROR: ${engineType} pull failed" 1>&2
                 exit 1
             )
-            echo "${PULL_FINISHED_MARKER}"
+            echo ${PULL_FINISHED_MARKER}
             ${fixPermissionsCmd}
             ${launchCmd}
         )
@@ -979,10 +979,10 @@ export class JupyterServer {
         this._nbServer.stdout!.setEncoding('utf8');
         this._nbServer.stderr!.setEncoding('utf8');
 
-        const deadline: ILaunchDeadline = {
+        const deadline: ILaunchDeadline = (this._deadline = {
           value: Date.now() + SERVER_LAUNCH_TIMEOUT,
           ended: false
-        };
+        });
         this._pullProgress = new PullProgress();
         this._isPulling = false;
 
@@ -1185,6 +1185,9 @@ export class JupyterServer {
       return this._stopServer;
     }
     this._stopping = true;
+    if (this._deadline) {
+      this._deadline.ended = true;
+    }
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer !== undefined) {
@@ -1333,6 +1336,7 @@ export class JupyterServer {
   private _progressView: ProgressView;
   private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
+  private _deadline?: ILaunchDeadline;
 
   /**
    * Show the image download, and let it run for as long as data arrives.
@@ -1341,7 +1345,9 @@ export class JupyterServer {
    */
   private _followPull(data: string, deadline: ILaunchDeadline): string {
     const isTinyRange = this._info.engine === EngineType.TinyRange;
-    if (data.includes(PULL_STARTED_MARKER)) {
+    // Windows also prints the script itself, so only a whole line counts.
+    const lines = data.split(/[\r\n]+/).map(line => line.trim());
+    if (lines.includes(PULL_STARTED_MARKER)) {
       this._isPulling = true;
       deadline.value = Date.now() + PULL_STALL_TIMEOUT;
       this._showDownload('Downloading image', 'Contacting the image registry');
@@ -1364,7 +1370,7 @@ export class JupyterServer {
       this._showPullProgress();
     }
 
-    if (data.includes(PULL_FINISHED_MARKER)) {
+    if (lines.includes(PULL_FINISHED_MARKER)) {
       this._isPulling = false;
       deadline.value = Date.now() + SERVER_LAUNCH_TIMEOUT;
       this._progressView?.setProgress(

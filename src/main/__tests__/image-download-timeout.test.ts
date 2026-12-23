@@ -49,6 +49,7 @@ describe('time limits while an image downloads', () => {
     );
     server.info.engine = engine;
     server.start().catch(error => (failure = error));
+    return server;
   }
 
   async function print(line: string) {
@@ -153,6 +154,22 @@ describe('time limits while an image downloads', () => {
     ((execFile as unknown) as jest.Mock).mockClear();
     await wait(60);
     expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves later sessions alone when closed before Jupyter answers', async () => {
+    const server = launch(EngineType.Docker);
+    mockChild.emit('exit', 0, null);
+    server.stop();
+    ((execFile as unknown) as jest.Mock).mockClear();
+    await wait(60);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('ignores the script text that Windows prints', async () => {
+    launch(EngineType.Docker);
+    await print('    echo [neurodesk-app] Image download started');
+    await wait(11);
+    expect(failure).toBeUndefined();
   });
 
   it('notices the end of the download when the message is split', async () => {
