@@ -145,23 +145,26 @@ test('lets an image download take hours', async () => {
 describe('a download without new data', () => {
   let now: number;
   let check: ReturnType<typeof failWhenStalled>;
-  const poll = (seconds: number, completed: number, total: number | null) => {
+  const poll = (seconds: number, state: string, completed = 5) => {
     now += seconds * 1000;
     check({
       phase: 'downloading',
       progress: {
         completed_bytes: completed,
-        total_bytes: total,
+        total_bytes: null,
         rate_bytes_per_second: null,
         eta_seconds: null,
-        planning_complete: true,
-        artifacts: []
+        planning_complete: false,
+        artifacts: [
+          { artifact_id: 'image:a', state },
+          { artifact_id: 'kernel:b', state: 'preparing' }
+        ]
       }
     });
   };
-  const wait = (minutes: number, completed: number, total: number | null) => {
-    for (let i = 0; i < minutes * 6; i++) {
-      poll(10, completed, total);
+  const wait = (minutes: number, state: string, completed?: number) => {
+    for (let i = 0; i <= minutes * 6; i++) {
+      poll(10, state, completed);
     }
   };
 
@@ -172,17 +175,29 @@ describe('a download without new data', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  test.each([null, 100])('stops after 10 minutes (total %s)', total => {
-    wait(9, 5, total);
-    wait(9, 6, total);
-    expect(() => wait(2, 6, total)).toThrow(ImageDownloadError);
+  test('stops after 10 minutes', () => {
+    wait(9, 'downloading', 5);
+    wait(9, 'downloading', 6);
+    expect(() => wait(2, 'downloading', 6)).toThrow(ImageDownloadError);
   });
 
-  test('is not stopped while it unpacks or after the computer slept', () => {
-    wait(60, 100, 100);
-    check = failWhenStalled();
-    poll(1, 5, 100);
-    poll(3600, 5, 100);
-    wait(9, 5, 100);
+  test('is not a stall while it unpacks', () => {
+    wait(30, 'unpacking');
+    expect(() => wait(11, 'unpacking')).toThrow('operation timeout');
+  });
+
+  test('does not count the time that the computer slept', () => {
+    poll(1, 'downloading');
+    poll(3600, 'downloading');
+    wait(9, 'downloading');
+  });
+
+  test('has a limit before the download starts', () => {
+    expect(() => {
+      for (let i = 0; i < 41 * 6; i++) {
+        now += 10000;
+        check({ phase: 'resolving' });
+      }
+    }).toThrow('operation timeout');
   });
 });

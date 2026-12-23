@@ -55,27 +55,33 @@ const PULL_TIMEOUT_SECONDS = 86400;
 /** A longer gap between two polls means that the computer slept. */
 const MAX_POLL_GAP = 30000;
 
+/** Longest time in one phase without progress, except while receiving data. */
+const OPERATION_TIMEOUT = 40 * 60000;
+
 /** Exported for testing. */
 export function failWhenStalled(): (operation: IOperationProgress) => void {
   let lastPoll = Date.now();
-  let received = 0;
+  let lastStep = '';
   let idle = 0;
   return ({ phase, progress }) => {
     const gap = Date.now() - lastPoll;
     lastPoll += gap;
-    const receiving =
-      phase === 'downloading' &&
-      progress &&
-      (progress.total_bytes === null ||
-        progress.completed_bytes < progress.total_bytes);
-    if (!receiving || progress!.completed_bytes !== received) {
+    // Unpacking a large file moves no bytes, but it is not a stall.
+    const receiving = !!progress?.artifacts.some(({ state }) =>
+      ['downloading', 'retrying'].includes(state)
+    );
+    const step = `${phase} ${receiving} ${progress?.completed_bytes}`;
+    if (step !== lastStep) {
       idle = 0;
     } else if (gap <= MAX_POLL_GAP) {
       idle += gap;
     }
-    received = progress?.completed_bytes ?? received;
-    if (idle >= PULL_STALL_TIMEOUT) {
+    lastStep = step;
+    if (receiving && idle >= PULL_STALL_TIMEOUT) {
       throw stalledDownload();
+    }
+    if (idle >= OPERATION_TIMEOUT) {
+      throw new Error('CrumbleCracker operation timeout');
     }
   };
 }
@@ -261,7 +267,7 @@ export class CrumbleCracker {
       throw new Error('CrumbleCracker stopped');
     }
     const accepted = await this.api(route, body);
-    const deadline = options.isPull ? Infinity : Date.now() + 40 * 60 * 1000;
+    const deadline = options.isPull ? Infinity : Date.now() + OPERATION_TIMEOUT;
     while (!this.stopping && Date.now() < deadline) {
       const op = await this.api(`/v1/operations/${accepted.operation_id}`);
       if (op.state === 'succeeded') {
@@ -278,7 +284,9 @@ export class CrumbleCracker {
             )
           : new Error(reason);
       }
-      options.progress?.(op);
+      if (!this.stopping) {
+        options.progress?.(op);
+      }
       await delay(250);
     }
     throw new Error(
