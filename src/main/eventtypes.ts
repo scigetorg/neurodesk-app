@@ -20,6 +20,7 @@ export enum EventTypeMain {
   ShowAppContextMenu = 'show-app-context-menu',
   HideProgressView = 'hide-progress-view',
   ShowWelcomeView = 'show-welcome-view',
+  CancelSessionLaunch = 'cancel-session-launch',
   ShowServerSettings = 'show-server-settings',
   TitleBarMouseEvent = 'titlebar-mouse-event',
   DeleteRecentRemoteURL = 'delete-recent-remote-url',
