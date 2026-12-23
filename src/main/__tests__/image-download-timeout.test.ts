@@ -113,6 +113,13 @@ describe('time limits while an image downloads', () => {
     expect(failure!.message).toContain('No data was received for 10 minutes');
   });
 
+  it('stops when the registry never answers', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await wait(11);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+  });
+
   it('waits for an engine that only reports whole layers', async () => {
     launch(EngineType.Docker);
     await print('[neurodesk-app] Image download started');

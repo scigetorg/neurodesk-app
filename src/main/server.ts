@@ -534,7 +534,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
             ${pullCmd}
             if !ERRORLEVEL! neq 0 (
                 echo "[neurodesk-app] ERROR: ${engineType} pull failed" 1>&2
-                exit /b 1
+                exit 1
             )
             echo "${PULL_FINISHED_MARKER}"
             ${fixPermissionsCmd}
@@ -1009,7 +1009,9 @@ export class JupyterServer {
           if (!data) {
             return;
           }
-          stdoutChunks = stdoutChunks.concat(data);
+          if (!started) {
+            stdoutChunks = stdoutChunks.concat(data);
+          }
           if (this._progressView) {
             this._progressView.setChildProcessLog(data);
           }
@@ -1038,7 +1040,9 @@ export class JupyterServer {
             // Handle the error appropriately here
           } else if (!data.includes('ERROR failed to dial vm port')) {
             log.warn(`stderr: ${data}`);
-            stderrChunks = stderrChunks.concat(data);
+            if (!started) {
+              stderrChunks = stderrChunks.concat(data);
+            }
             if (this._progressView) {
               this._progressView.setChildProcessLog(data);
             } else {
@@ -1052,6 +1056,7 @@ export class JupyterServer {
                 data.includes('panic:'))
             ) {
               log.error(`TinyRange fatal error detected: ${data}`);
+              this._isPulling = false;
               deadline.value = Date.now();
             }
           }
@@ -1124,7 +1129,8 @@ export class JupyterServer {
                 ? new LaunchCancelledError('The launch was cancelled')
                 : this._isPulling
                 ? new ImageDownloadError(
-                    output.split(PULL_STARTED_MARKER).pop()!.trim()
+                    output.split(PULL_STARTED_MARKER).pop()!.trim() ||
+                      'The container engine gave no reason.'
                   )
                 : new Error('Container process terminated' + stderrChunks)
             );
@@ -1305,7 +1311,8 @@ export class JupyterServer {
     const isTinyRange = this._info.engine === EngineType.TinyRange;
     if (data.includes(PULL_STARTED_MARKER)) {
       this._isPulling = true;
-      deadline.value = Infinity;
+      deadline.value = Date.now() + PULL_STALL_TIMEOUT;
+      this._showDownload('Downloading image', 'Contacting the image registry');
     }
     if (!this._isPulling && !isTinyRange) {
       return data;
@@ -1343,12 +1350,24 @@ export class JupyterServer {
       ? `, ${(receivedBytes / 1e6).toFixed(0)} MB received`
       : '';
     // TinyRange fetches layers one at a time and never says how many there are.
-    const isTinyRange = this._info.engine === EngineType.TinyRange;
+    if (this._info.engine === EngineType.TinyRange) {
+      this._showDownload(
+        receivedLayers < totalLayers ? 'Downloading image' : 'Preparing image',
+        `Downloaded ${receivedLayers} layers${size}`
+      );
+      return;
+    }
     const percent = Math.round((receivedLayers / totalLayers) * 100);
-    const total = isTinyRange ? '' : ` of ${totalLayers}`;
+    this._showDownload(
+      `Downloading image — ${percent}%`,
+      `Downloaded ${receivedLayers} of ${totalLayers} layers${size}`
+    );
+  }
+
+  private _showDownload(title: string, status: string) {
     this._progressView?.setProgress(
-      isTinyRange ? 'Downloading image' : `Downloading image — ${percent}%`,
-      `<div class="message-row">Downloaded ${receivedLayers}${total} layers${size}</div>
+      title,
+      `<div class="message-row">${status}</div>
       <div class="message-row">Large images can take hours on a slow connection. If you cancel, the next attempt may have to start again.</div>
       <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.CancelSessionLaunch}')">Cancel</a></div>`,
       true
