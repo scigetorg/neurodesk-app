@@ -228,7 +228,7 @@ jobs:
           for p in files:
               h = hashlib.sha256(p.read_bytes()).hexdigest()
               lines.append(f'{h}  {p.name}')
-          (dist / 'SHA256SUMS-${{ matrix.cfg.platform }}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          (dist / 'SHA256SUMS-${{ matrix.cfg.platform }}-${{ matrix.cfg.arch }}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
           PY
 
       - name: Attest build provenance
@@ -347,8 +347,8 @@ jobs:
         uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/SHA256SUMS-${{ matrix.cfg.platform }}.txt
-          asset_name: SHA256SUMS-${{ matrix.cfg.platform }}.txt
+          file: dist/SHA256SUMS-${{ matrix.cfg.platform }}-${{ matrix.cfg.arch }}.txt
+          asset_name: SHA256SUMS-${{ matrix.cfg.platform }}-${{ matrix.cfg.arch }}.txt
           tag: v${{ steps.package-info.outputs.version}}
           overwrite: true
 
