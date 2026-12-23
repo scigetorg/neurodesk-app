@@ -1,4 +1,4 @@
-import { PullProgress } from '../pullprogress';
+import { LineBuffer, PullProgress } from '../pullprogress';
 
 /** Feed engine output and report whether the last chunk was an advance. */
 function follow(progress: PullProgress, ...chunks: string[]): boolean {
@@ -35,9 +35,14 @@ describe('PullProgress', () => {
   });
 
   it('reads a line that arrives in two chunks', () => {
-    const progress = new PullProgress();
-    follow(progress, 'c606c8e8b92d: Downloa', 'ding [>  ]  1.0MB/15.7MB\r\n');
-    expect(progress.receivedBytes).toBe(1e6);
+    const lines: string[] = [];
+    const buffer = new LineBuffer(line => lines.push(line));
+    ['c606: Downloa', 'ding 1MB\r', 'no line ending'].forEach(chunk =>
+      buffer.push(chunk)
+    );
+    expect(lines).toEqual(['c606: Downloading 1MB\r']);
+    buffer.flush();
+    expect(lines[1]).toBe('no line ending\n');
   });
 
   it('cannot call silence a stall when the engine reports no bytes', () => {

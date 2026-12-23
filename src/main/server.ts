@@ -22,7 +22,7 @@ import {
 } from './config/settings';
 import { createHash, randomBytes } from 'crypto';
 import { ProgressView } from './progressview/progressview';
-import { PullProgress } from './pullprogress';
+import { LineBuffer, PullProgress } from './pullprogress';
 import {
   ContainerConfigParser,
   PlatformType,
@@ -47,10 +47,19 @@ export class ImageDownloadError extends Error {}
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
 
-function waitForDeadline(deadline: { value: number }): Promise<boolean> {
+/** Time limit of one launch. Nothing may act on it once the launch has ended. */
+interface ILaunchDeadline {
+  value: number;
+  ended: boolean;
+}
+
+function waitForDeadline(deadline: ILaunchDeadline): Promise<boolean> {
   return new Promise(resolve => {
     let lastCheck = Date.now();
     const check = () => {
+      if (deadline.ended) {
+        return;
+      }
       // Checks stop while the computer sleeps, and so does the download.
       const pause = Date.now() - lastCheck;
       if (pause > 30000) {
@@ -445,15 +454,17 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         'script -q /dev/null true',
         `script -q /dev/null /bin/sh -c '${ttyPullCmd}'`
       ];
-  const pullUnix = `echo "${PULL_STARTED_MARKER}"
+  // Fails with the engine's own message when it is missing or not running.
+  const engineProbe = `${engineType} version`;
+  const pullUnix = `${engineProbe} >/dev/null || exit 1
+          echo "${PULL_STARTED_MARKER}"
+          trap 'kill $! 2>/dev/null; exit 143' TERM
           if ${ttyProbe} </dev/null &>/dev/null; then
             ${ttyPull} </dev/null &
           else
             ${pullCmd} &
           fi
-          PULL_PID=$!
-          trap 'kill $PULL_PID; exit 143' TERM
-          wait $PULL_PID
+          wait $!
           PULL_EXIT=$?
           trap - TERM
           if [ $PULL_EXIT -ne 0 ]; then
@@ -530,6 +541,8 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
             echo "Image does not exist. Start downloading..."
             ${stopCmd}
             ${volumeCreate}
+            ${engineProbe} >nul
+            if !ERRORLEVEL! neq 0 exit 1
             echo "${PULL_STARTED_MARKER}"
             ${pullCmd}
             if !ERRORLEVEL! neq 0 (
@@ -818,10 +831,16 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
   });
 }
 
-export async function waitUntilServerIsUp(url: URL): Promise<boolean> {
+async function waitUntilServerIsUp(
+  url: URL,
+  deadline: ILaunchDeadline
+): Promise<boolean> {
   return new Promise<boolean>(resolve => {
     async function checkUrl() {
       const exists = await checkIfUrlExists(url);
+      if (deadline.ended) {
+        return;
+      }
       if (exists) {
         return resolve(true);
       } else {
@@ -960,15 +979,19 @@ export class JupyterServer {
         this._nbServer.stdout!.setEncoding('utf8');
         this._nbServer.stderr!.setEncoding('utf8');
 
-        const deadline = { value: Date.now() + SERVER_LAUNCH_TIMEOUT };
+        const deadline: ILaunchDeadline = {
+          value: Date.now() + SERVER_LAUNCH_TIMEOUT,
+          ended: false
+        };
         this._pullProgress = new PullProgress();
         this._isPulling = false;
 
         Promise.race([
-          waitUntilServerIsUp(this._info.url),
+          waitUntilServerIsUp(this._info.url, deadline),
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
+            deadline.ended = true;
             if (up) {
               started = true;
               fs.unlinkSync(launchScriptPath);
@@ -1003,7 +1026,7 @@ export class JupyterServer {
             reject(err);
           });
 
-        this._nbServer.stdout!.on('data', (data: string) => {
+        const onStdout = (data: string) => {
           // console.debug(`stdout: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1027,9 +1050,9 @@ export class JupyterServer {
               deadline.value = newDeadline;
             }
           }
-        });
+        };
 
-        this._nbServer.stderr!.on('data', (data: string) => {
+        const onStderr = (data: string) => {
           // console.debug(`stderr: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1060,7 +1083,12 @@ export class JupyterServer {
               deadline.value = Date.now();
             }
           }
-        });
+        };
+
+        const stdoutLines = new LineBuffer(onStdout);
+        const stderrLines = new LineBuffer(onStderr);
+        this._nbServer.stdout!.on('data', data => stdoutLines.push(data));
+        this._nbServer.stderr!.on('data', data => stderrLines.push(data));
 
         this._nbServer.on('error', (err: Error) => {
           if (started) {
@@ -1069,12 +1097,15 @@ export class JupyterServer {
               type: 'error'
             });
           } else {
+            deadline.ended = true;
             this._serverStartFailed();
             reject(err);
           }
         });
 
         this._nbServer.on('exit', (code, signal) => {
+          stdoutLines.flush();
+          stderrLines.flush();
           const _code: number | null = code;
           stdoutChunks.concat(
             'child process exited with ' +
@@ -1122,6 +1153,7 @@ export class JupyterServer {
               this._restartCount++;
             }
           } else {
+            deadline.ended = true;
             this._serverStartFailed();
             const output = [...stdoutChunks, ...stderrChunks].join('');
             reject(
@@ -1307,7 +1339,7 @@ export class JupyterServer {
    *
    * @return the output without the layer progress lines.
    */
-  private _followPull(data: string, deadline: { value: number }): string {
+  private _followPull(data: string, deadline: ILaunchDeadline): string {
     const isTinyRange = this._info.engine === EngineType.TinyRange;
     if (data.includes(PULL_STARTED_MARKER)) {
       this._isPulling = true;

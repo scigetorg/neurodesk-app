@@ -24,6 +24,9 @@ if (args[0] === 'pull') {
   }
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, mode === 'hang' ? 60000 : 2500);
   record('pull finished');
+} else if (args[0] === 'version' && mode === 'stopped') {
+  console.error('Cannot connect to the Docker daemon');
+  process.exit(1);
 } else if (args[0] === 'run' && args.includes('-d')) {
   record('container started');
   console.log('test-container');
@@ -119,6 +122,14 @@ describe('launch script when the image is not on the machine', () => {
     expect(code).not.toBe(0);
     expect(output).toContain('no such host');
     expect(calls()).not.toContain('container started');
+  }, 30000);
+
+  it('does not call it a failed download when the engine is stopped', async () => {
+    const { code, output } = await run('stopped').exited;
+    expect(code).not.toBe(0);
+    expect(output).toContain('Cannot connect to the Docker daemon');
+    expect(output).not.toContain('download started');
+    expect(calls()).toBe('');
   }, 30000);
 
   (isWin ? it.skip : it)(

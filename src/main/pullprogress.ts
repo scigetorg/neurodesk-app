@@ -39,6 +39,29 @@ function toBytes(value: string, unit: string): number {
   return Number(value) * base ** UNIT_EXPONENT[prefix];
 }
 
+/** Passes on whole lines, so that no message is split between two chunks. */
+export class LineBuffer {
+  constructor(private _onLines: (lines: string) => void) {}
+
+  push(chunk: string): void {
+    const text = this._rest + chunk;
+    const end = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1;
+    this._rest = text.slice(end);
+    if (end > 0) {
+      this._onLines(text.slice(0, end));
+    }
+  }
+
+  /** Passes on a last line that has no line ending. */
+  flush(): void {
+    if (this._rest) {
+      this.push('\n');
+    }
+  }
+
+  private _rest = '';
+}
+
 /**
  * Follows an image download from the output of `docker pull`, `podman pull`
  * or TinyRange. Without a terminal, Docker and Podman only report whole
@@ -46,14 +69,12 @@ function toBytes(value: string, unit: string): number {
  */
 export class PullProgress {
   /**
+   * @param output complete lines, as `LineBuffer` passes them on.
    * @return whether the download advanced, and the output that is not layer
    * progress and so belongs in the log.
    */
-  update(chunk: string): { advanced: boolean; log: string } {
-    const lines = (this._partialLine + chunk)
-      .replace(CURSOR_SEQUENCE, '\n')
-      .split(/[\r\n]+/);
-    this._partialLine = lines.pop() ?? '';
+  update(output: string): { advanced: boolean; log: string } {
+    const lines = output.replace(CURSOR_SEQUENCE, '\n').split(/[\r\n]+/);
 
     let advanced = false;
     const log: string[] = [];
@@ -141,5 +162,4 @@ export class PullProgress {
   }
 
   private _layers = new Map<string, ILayer>();
-  private _partialLine = '';
 }

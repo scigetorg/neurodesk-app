@@ -22,6 +22,7 @@ jest.mock('http', () => ({
   }))
 }));
 
+import { execFile } from 'child_process';
 import { EngineType, userSettings } from '../config/settings';
 import { ImageDownloadError, JupyterServer } from '../server';
 import * as fs from 'fs';
@@ -137,6 +138,30 @@ describe('time limits while an image downloads', () => {
     await wait(39);
     expect(failure).toBeUndefined();
     await wait(2);
+    expect(failure).toBeDefined();
+    expect(failure).not.toBeInstanceOf(ImageDownloadError);
+  });
+
+  it('leaves later sessions alone after a failed download', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await downloading(5);
+    mockChild.emit('exit', 1, null);
+    await wait(1);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    // The next session's container has the same name.
+    ((execFile as unknown) as jest.Mock).mockClear();
+    await wait(60);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('notices the end of the download when the message is split', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await print('c606c8e8b92d: Pulling fs layer');
+    mockChild.stdout.write('[neurodesk-app] Image down');
+    await print('load finished');
+    await wait(41);
     expect(failure).toBeDefined();
     expect(failure).not.toBeInstanceOf(ImageDownloadError);
   });
