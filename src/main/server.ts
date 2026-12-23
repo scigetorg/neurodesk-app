@@ -691,6 +691,89 @@ function getHostOsVersion(): string {
 }
 
 /**
+ * Create the default storage directory if needed and set host permissions on
+ * the directories bind-mounted into the container (Linux only).
+ *
+ * A new app-managed storage directory gets the engine's mode. An existing one
+ * is only widened (never narrowed) when the engine needs a world-writable
+ * mount. The user's additional directory is only touched in that case too:
+ * under rootful Docker NB_UID matches the host user, so it is left alone.
+ */
+export function prepareHostMountPermissions(options: {
+  platform: string;
+  engineType: EngineType;
+  rootlessDocker: boolean;
+  storageDirectory: string;
+  manageStorageDirectory: boolean;
+  additionalDirectory?: string;
+}): void {
+  const {
+    platform,
+    engineType,
+    rootlessDocker,
+    storageDirectory,
+    manageStorageDirectory,
+    additionalDirectory
+  } = options;
+  const mode = storageDirectoryModeForEngine(engineType, rootlessDocker);
+  const needsWorldWritableMount = mode === 0o777;
+
+  if (manageStorageDirectory) {
+    const existed = fs.existsSync(storageDirectory);
+    if (!existed) {
+      fs.mkdirSync(storageDirectory, { recursive: true });
+    }
+    if (platform === 'linux' && (!existed || needsWorldWritableMount)) {
+      try {
+        fs.chmodSync(storageDirectory, mode);
+      } catch (error) {
+        log.warn(
+          `Could not chmod storage directory ${storageDirectory}: ${error}`
+        );
+      }
+    }
+  }
+
+  if (additionalDirectory && platform === 'linux' && needsWorldWritableMount) {
+    try {
+      fs.chmodSync(additionalDirectory, 0o777);
+    } catch (error) {
+      log.warn(
+        `Could not chmod additional directory ${additionalDirectory}: ${error}`
+      );
+    }
+  }
+}
+
+/**
+ * Environment for the launch script process. The session token travels here
+ * (the script passes it on with `-e JUPYTER_TOKEN`) so it never appears in the
+ * script or in host `ps` output. It is set last so serverEnvVars cannot
+ * override it.
+ */
+export function buildLaunchEnv(
+  serverEnvVars: KeyValueMap | undefined,
+  token: string,
+  configDir: string,
+  workspacesDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const userEnv = { ...serverEnvVars };
+  // allow modifying PATH without replacing by using {PATH} variable
+  if (baseEnv.PATH && 'PATH' in userEnv) {
+    userEnv.PATH = userEnv.PATH.replace('{PATH}', baseEnv.PATH);
+  }
+  return {
+    ...baseEnv,
+    JUPYTER_CONFIG_DIR: baseEnv.JLAB_DESKTOP_CONFIG_DIR || configDir,
+    JUPYTERLAB_WORKSPACES_DIR:
+      baseEnv.JLAB_DESKTOP_WORKSPACES_DIR || workspacesDir,
+    ...userEnv,
+    JUPYTER_TOKEN: token
+  };
+}
+
+/**
  * Resolve the host-side inputs (settings, paths, OS probing), hand them to
  * generateLaunchScript and write the result to a temp file.
  */
@@ -731,47 +814,19 @@ function createLaunchScript(
       process.platform,
       parser.getDefaultStorageMount()
     );
-  const rootlessDocker =
-    engineType === EngineType.Docker && detectRootlessDocker();
-  const needsWorldWritableMount =
-    storageDirectoryModeForEngine(engineType, rootlessDocker) === 0o777;
-
-  if (!customStorageDirectory) {
-    const existed = fs.existsSync(storageDirectory);
-    if (!existed) {
-      fs.mkdirSync(storageDirectory, { recursive: true });
-    }
-    if (process.platform === 'linux' && (!existed || needsWorldWritableMount)) {
-      try {
-        fs.chmodSync(
-          storageDirectory,
-          storageDirectoryModeForEngine(engineType, rootlessDocker)
-        );
-      } catch (error) {
-        log.warn(
-          `Could not chmod storage directory ${storageDirectory}: ${error}`
-        );
-      }
-    }
-  }
-
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  // Rootful Docker matches NB_UID/NB_GID to the host user so we must not
-  // weaken permissions on arbitrary user-selected directories under it.
-  let additionalDirectory = '';
-  if (serverInfo.serverArgs) {
-    additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux' && needsWorldWritableMount) {
-      try {
-        fs.chmodSync(additionalDirectory, 0o777);
-      } catch (error) {
-        log.warn(
-          `Could not chmod additional directory ${additionalDirectory}: ${error}`
-        );
-      }
-    }
-  }
+  const additionalDirectory = serverInfo.serverArgs
+    ? resolveWorkingDirectory(serverInfo.serverArgs)
+    : '';
+  prepareHostMountPermissions({
+    platform: process.platform,
+    engineType,
+    rootlessDocker: engineType === EngineType.Docker && detectRootlessDocker(),
+    storageDirectory,
+    manageStorageDirectory: !customStorageDirectory,
+    additionalDirectory
+  });
 
   const additionalDirFsType = additionalDirectory
     ? getLinuxFileSystemType(additionalDirectory)
@@ -1077,31 +1132,15 @@ export class JupyterServer {
           'desktop-workspaces'
         );
 
-        const serverEnvVars = { ...this._info.serverEnvVars };
-
-        // allow modifying PATH without replacing by using {PATH} variable
-        if (process.env.PATH && 'PATH' in serverEnvVars) {
-          serverEnvVars.PATH = serverEnvVars.PATH.replace(
-            '{PATH}',
-            process.env.PATH
-          );
-        }
-
         const execOptions = {
           cwd: os.tmpdir(),
           shell: isWin ? 'cmd.exe' : '/bin/bash',
-          env: {
-            ...process.env,
-            JUPYTER_CONFIG_DIR:
-              process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
-            JUPYTERLAB_WORKSPACES_DIR:
-              process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars,
-            // Pass the session token via process env (`-e JUPYTER_TOKEN`) so
-            // Docker/Podman never expose it in the launch script or `ps` argv.
-            // Set after `...serverEnvVars` so user config cannot override it.
-            JUPYTER_TOKEN: this._info.token
-          },
+          env: buildLaunchEnv(
+            this._info.serverEnvVars,
+            this._info.token,
+            getUserDataDir(),
+            jlabWorkspacesDir
+          ),
           timeout: 500000000,
           maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB
         };
