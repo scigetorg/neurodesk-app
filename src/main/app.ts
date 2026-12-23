@@ -18,10 +18,15 @@ import * as fs from 'fs';
 import {
   clearSession,
   customRelaunch,
+  getUserDataDir,
   isAllowedHttpUrl,
   isDarkTheme,
   isSameServerOrigin
 } from './utils';
+import {
+  clearCrumbleCrackerImageCache,
+  CRUMBLECRACKER_CACHE_DIR
+} from './crumblecrackercache';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -81,12 +86,29 @@ export interface IApplication {
 interface IClearHistoryOptions {
   sessionData: boolean;
   recentRemoteURLs: boolean;
+  crumbleCrackerImages?: boolean;
+}
+
+interface IClearHistoryResult {
+  /** Shown under the Clear selected button; absent when there is nothing to say. */
+  message?: string;
+}
+
+function formatBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 const minimumWindowSpacing = 15;
 const windowSpacing = 30;
 
-class SessionWindowManager implements IDisposable {
+export class SessionWindowManager implements IDisposable {
   constructor(options: SessionWindowManager.IOptions) {
     this._options = options;
   }
@@ -192,22 +214,26 @@ class SessionWindowManager implements IDisposable {
     window.sessionConfigChanged.connect(this.syncSessionData, this);
 
     window.window.on('close', async () => {
-      const index = this._windows.indexOf(window);
-      if (index !== -1) {
-        window.sessionConfigChanged.disconnect(this.syncSessionData, this);
-        try {
-          await window.dispose();
-        } catch (error) {
-          log.error('Failed to dispose session window:', error);
-        } finally {
-          this._windows.splice(index, 1);
-          this.syncSessionData();
+      if (!this._windows.includes(window)) {
+        return;
+      }
+      window.sessionConfigChanged.disconnect(this.syncSessionData, this);
+      try {
+        await window.dispose();
+      } catch (error) {
+        log.error('Failed to dispose session window:', error);
+      }
 
-          if (this._windows.length === 0) {
-            this._options.app.closeSettingsDialog();
-            this._options.app.closeAboutDialog();
-          }
-        }
+      const index = this._windows.indexOf(window);
+      if (index === -1) {
+        return;
+      }
+      this._windows.splice(index, 1);
+      this.syncSessionData();
+
+      if (this._windows.length === 0) {
+        this._options.app.closeSettingsDialog();
+        this._options.app.closeAboutDialog();
       }
     });
 
@@ -248,7 +274,7 @@ class SessionWindowManager implements IDisposable {
   private _windows: SessionWindow[] = [];
 }
 
-namespace SessionWindowManager {
+export namespace SessionWindowManager {
   export interface IOptions {
     app: JupyterApplication;
     serverFactory: IServerFactory;
@@ -544,7 +570,10 @@ export class JupyterApplication implements IApplication, IDisposable {
       log.error(message);
     });
 
-    require('update-electron-app')();
+    require('update-electron-app')({
+      notifyUser: false,
+      logger: log
+    });
   }
 
   private _validateRemoteServerUrl(url: string): Promise<IJupyterServerInfo> {
@@ -659,9 +688,7 @@ export class JupyterApplication implements IApplication, IDisposable {
         if (!isTrustedDialogSender(event.sender)) {
           return;
         }
-        shell.openExternal(
-          'https://github.com/scigetorg/neurodesk-app/releases'
-        );
+        shell.openExternal('https://github.com/scigetorg/sciget-app/releases');
       }
     );
 
@@ -1051,9 +1078,13 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this._evm.registerSyncEventHandler(
       EventTypeMain.ClearHistory,
-      async (event, options: IClearHistoryOptions) => {
+      async (
+        event,
+        options: IClearHistoryOptions
+      ): Promise<IClearHistoryResult> => {
+        const result: IClearHistoryResult = {};
         if (!isTrustedDialogSender(event.sender) || !options) {
-          return false;
+          return result;
         }
         if (options.recentRemoteURLs) {
           appData.recentRemoteURLs = [];
@@ -1075,9 +1106,51 @@ export class JupyterApplication implements IApplication, IDisposable {
         }
 
         appData.save();
-        return true;
+
+        if (options.crumbleCrackerImages) {
+          result.message = await this._clearCrumbleCrackerImages();
+        }
+        return result;
       }
     );
+  }
+
+  /**
+   * Delete the downloaded CrumbleCracker images. The Settings page shows the
+   * warning in the page while the option is ticked: a native message box
+   * crashes Electron under Wayland. Persistent home folders are kept. Refuses while a
+   * CrumbleCracker session is open, because its backend holds the cache.
+   */
+  private async _clearCrumbleCrackerImages(): Promise<string> {
+    if (this._serverFactory.hasCrumbleCrackerServer()) {
+      return 'Close all CrumbleCracker sessions before clearing its image cache.';
+    }
+
+    const root = path.join(getUserDataDir(), CRUMBLECRACKER_CACHE_DIR);
+    try {
+      const cleared = await clearCrumbleCrackerImageCache(root);
+      if (cleared.errors.length > 0) {
+        log.error(
+          `Clearing CrumbleCracker images failed:\n${cleared.errors.join('\n')}`
+        );
+        return `Some CrumbleCracker images could not be deleted (${formatBytes(
+          cleared.freedBytes
+        )} freed). See the app log for details.`;
+      }
+      log.info(
+        `Cleared CrumbleCracker images from ${
+          cleared.workspaces
+        } workspace(s), ${formatBytes(cleared.freedBytes)}`
+      );
+      return cleared.workspaces === 0
+        ? 'There were no CrumbleCracker images to delete.'
+        : `Deleted CrumbleCracker images, ${formatBytes(
+            cleared.freedBytes
+          )} freed.`;
+    } catch (error) {
+      log.error('Clearing CrumbleCracker images failed:', error);
+      return 'Could not clear the CrumbleCracker image cache. See the app log for details.';
+    }
   }
 
   private _showUpdateDialog(
@@ -1097,7 +1170,7 @@ export class JupyterApplication implements IApplication, IDisposable {
     // cache: no-store prevents serving a stale latest.yml across sessions.
     net
       .fetch(
-        'https://github.com/scigetorg/neurodesk-app/releases/latest/download/latest.yml',
+        'https://github.com/scigetorg/sciget-app/releases/latest/download/latest.yml',
         { cache: 'no-store' }
       )
       .then(async response => {

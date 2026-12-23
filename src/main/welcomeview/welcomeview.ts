@@ -11,7 +11,10 @@ import {
 import * as path from 'path';
 import * as fs from 'fs';
 import { EventTypeRenderer } from '../eventtypes';
-import { getContainerCatalog } from '../config/catalogInstance';
+import {
+  DEFAULT_CONTAINER_ID,
+  getContainerCatalog
+} from '../config/catalogInstance';
 import { IMiniApp, toInlineScriptJson, toMiniApps } from './miniapps';
 
 function catalogMiniApps(): IMiniApp[] {
@@ -829,6 +832,12 @@ export class WelcomeView {
           }
 
           async function launchLatestVersion(app, button) {
+            if (${
+              options.useBundledWindowsImage
+            } && app.id === ${JSON.stringify(DEFAULT_CONTAINER_ID)}) {
+              handleNewSessionClick(app);
+              return;
+            }
             button.disabled = true;
             button.textContent = 'Checking latest version...';
 
@@ -1013,5 +1022,6 @@ export class WelcomeView {
 export namespace WelcomeView {
   export interface IOptions {
     isDarkTheme: boolean;
+    useBundledWindowsImage: boolean;
   }
 }

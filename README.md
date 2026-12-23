@@ -25,11 +25,11 @@ After installation, open a terminal (Linux/macOS) or command prompt (Windows) an
 
 Existing Neurodesk App installations can update in place. Keep the current installation and your settings; the app name changes to Sciget after the update. The installer filenames and `neurodeskapp` command retain their previous names for compatibility.
 
-- [Debian, Ubuntu Linux Installer](https://github.com/scigetorg/neurodesk-app/releases/latest/download/NeurodeskApp-Setup-Debian-x64.deb)
-- [Red Hat, Fedora, SUSE Linux Installer](https://github.com/scigetorg/neurodesk-app/releases/latest/download/NeurodeskApp-Setup-Fedora-x64.rpm)
+- [Debian, Ubuntu Linux Installer](https://github.com/scigetorg/sciget-app/releases/latest/download/ScigetApp-Setup-Debian-x64.deb)
+- [Red Hat, Fedora, SUSE Linux Installer](https://github.com/scigetorg/sciget-app/releases/latest/download/ScigetApp-Setup-Fedora-x64.rpm)
 - [Arch-based package via AUR](https://aur.archlinux.org/packages/neurodeskapp-bin)
-- [macOS Intel Installer](https://github.com/scigetorg/neurodesk-app/releases/latest/download/NeurodeskApp-Setup-macOS-x64.dmg), [macOS Apple silicon Installer](https://github.com/scigetorg/neurodesk-app/releases/latest/download/NeurodeskApp-Setup-macOS-arm64.dmg)
-- [Windows Installer](https://github.com/scigetorg/neurodesk-app/releases/latest/download/NeurodeskApp-Setup-Windows.exe)
+- [macOS Intel Installer](https://github.com/scigetorg/sciget-app/releases/latest/download/ScigetApp-Setup-macOS-x64.dmg), [macOS Apple silicon Installer](https://github.com/scigetorg/sciget-app/releases/latest/download/ScigetApp-Setup-macOS-arm64.dmg)
+- [Windows Installer](https://github.com/scigetorg/sciget-app/releases/latest/download/ScigetApp-Setup-Windows.exe)
 
 > :warning: **On Microsoft edge**, follow these steps to download the executable file:
 > ![Microsoft Edge](/media/Neurodeskapp_Edge_Download.png)

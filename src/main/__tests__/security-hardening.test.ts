@@ -285,13 +285,17 @@ describe('Launch script and server command validation', () => {
   });
 
   it('rejects invalid engineType and cvmfsMode before generating or running commands', () => {
-    expect(() =>
-      detectSharedHost(('docker; id' as unknown) as EngineType, 'app')
-    ).toThrow(/Invalid container engine type/);
-
-    expect(() =>
-      resolveContainerName(('podman && id' as unknown) as EngineType, 'app')
-    ).toThrow(/Invalid container engine type/);
+    const childProcess = require('child_process');
+    const spy = jest.spyOn(childProcess, 'execFileSync');
+    try {
+      expect(
+        detectSharedHost(('docker; id' as unknown) as EngineType, 'app')
+      ).toBe(false);
+      resolveContainerName(('podman && id' as unknown) as EngineType, 'app');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
 
     expect(() =>
       generateLaunchScript({
@@ -301,10 +305,9 @@ describe('Launch script and server command validation', () => {
         port: 8888,
         token: 'jlab:srvr:abc',
         cvmfsMode: 'false',
-        osVersion: '',
-        tinyrangePath: '/opt/tinyrange'
+        osVersion: ''
       })
-    ).toThrow(/Invalid container engine type/);
+    ).toThrow(/Native backends/);
 
     expect(() =>
       generateLaunchScript({
@@ -314,8 +317,7 @@ describe('Launch script and server command validation', () => {
         port: 8888,
         token: 'jlab:srvr:abc',
         cvmfsMode: 'false; id',
-        osVersion: '',
-        tinyrangePath: '/opt/tinyrange'
+        osVersion: ''
       })
     ).toThrow(/Invalid CVMFS mode/);
   });
@@ -476,13 +478,10 @@ describe('Session permissions policy', () => {
 });
 
 describe('Per-engine Linux permissions and OS release parsing', () => {
-  it('uses 0o700 only for rootful Docker and 0o777 for rootless Docker, Podman, and TinyRange', () => {
+  it('uses 0o700 only for rootful Docker and 0o777 for rootless Docker and Podman', () => {
     expect(storageDirectoryModeForEngine(EngineType.Docker, false)).toBe(0o700);
     expect(storageDirectoryModeForEngine(EngineType.Docker, true)).toBe(0o777);
     expect(storageDirectoryModeForEngine(EngineType.Podman, false)).toBe(0o777);
-    expect(storageDirectoryModeForEngine(EngineType.TinyRange, false)).toBe(
-      0o777
-    );
   });
 
   it('detects rootless Docker via docker info SecurityOptions on Linux', () => {
@@ -542,21 +541,6 @@ describe('Catalog trust: digest pinning, signature verification, and registry tr
     expect(pinned.getImageName(false)).toBe(
       'docker.io/vnmd/neurodesktop:2026-09-23'
     );
-    const tinyrangeScript = generateLaunchScript({
-      parser: pinned,
-      engineType: EngineType.TinyRange,
-      platform: 'linux',
-      port: 8888,
-      token: 'jlab:srvr:abc',
-      cvmfsMode: 'false',
-      osVersion: '',
-      tinyrangePath: '/opt/tinyrange'
-    });
-    expect(tinyrangeScript).toContain(
-      '--oci docker.io/vnmd/neurodesktop:2026-09-23'
-    );
-    expect(tinyrangeScript).not.toContain(`@${sampleDigest}`);
-
     // Overriding to another version drops the default digest
     const customTag = new ContainerConfigParser(
       BASE_CONFIG_PATH,
@@ -645,28 +629,6 @@ describe('Packaging and supply-chain invariants', () => {
       onlyLoadAppFromAsar: true,
       grantFileProtocolExtraPrivileges: false
     });
-  });
-
-  it('pins SHA-256 checksums for the configured tinyrange_version', () => {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')
-    );
-    const checksums = JSON.parse(
-      fs.readFileSync(
-        path.join(rootDir, 'scripts/tinyrange-checksums.json'),
-        'utf8'
-      )
-    );
-    const entry = checksums[pkg.tinyrange_version];
-    expect(entry).toBeDefined();
-    for (const target of [
-      'darwin-arm64',
-      'linux-amd64',
-      'linux-arm64',
-      'windows-amd64'
-    ]) {
-      expect(entry[target]).toMatch(/^[a-f0-9]{64}$/);
-    }
   });
 
   it('excludes dangerous macOS entitlements from entitlements.plist', () => {

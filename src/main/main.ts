@@ -8,6 +8,7 @@ import {
   fixDarwinPath,
   getAppDir,
   isDevMode,
+  setupCliSymlinks,
   waitForFunction
 } from './utils';
 import { JupyterApplication } from './app';
@@ -185,7 +186,7 @@ app.setAboutPanelOptions({
   applicationName: 'Sciget App',
   applicationVersion: release,
   version: release,
-  website: 'https://github.com/scigetorg/neurodesk-app',
+  website: 'https://github.com/scigetorg/sciget-app',
   copyright: `© MIT License ${thisYear}`
 });
 
@@ -217,34 +218,9 @@ app.on('open-file', (event: Electron.Event, filePath: string) => {
 });
 
 function setupJLabCommand() {
-  if (process.platform !== 'darwin') {
-    return;
-  }
-
-  const symlinkPath = '/usr/local/bin/scigetapp';
-  const legacyPath = '/usr/local/bin/neurodeskapp';
-  const targetPath = `${getAppDir()}/app/scigetapp`;
-
-  if (!fs.existsSync(targetPath)) {
-    return;
-  }
-
-  try {
-    if (!fs.existsSync(symlinkPath)) {
-      fs.symlinkSync(targetPath, symlinkPath);
-      fs.chmodSync(symlinkPath, 0o755);
-    }
-
-    // Backward-compatible alias so "neurodeskapp" still works
-    if (!fs.existsSync(legacyPath)) {
-      fs.symlinkSync(symlinkPath, legacyPath);
-    }
-
-    // after a DMG install, mode resets
-    fs.chmodSync(targetPath, 0o755);
-  } catch (error) {
-    log.error(error);
-  }
+  setupCliSymlinks({
+    targetPath: `${getAppDir()}/app/scigetapp`
+  });
 }
 
 function setApplicationMenu() {

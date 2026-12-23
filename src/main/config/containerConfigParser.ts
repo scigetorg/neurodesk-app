@@ -12,9 +12,7 @@ export interface VariableContext {
   serverPort: string;
   token: string;
   cvmfsDisable: string;
-  tinyrangePath: string;
   containerName?: string;
-  buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
   volumeMount?: string;
@@ -37,6 +35,7 @@ export interface ConditionalRunArg {
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export interface BaseContainerConfig {
+  windowsCrumbleCrackerImage?: string;
   commonLaunchArgs: string[];
   engines: {
     [key: string]: {
@@ -61,14 +60,7 @@ export interface BaseContainerConfig {
     };
   };
   conditionalRunArgs?: ConditionalRunArg[];
-  tinyrangePrelude?: {
-    [platform: string]: string;
-  };
-  tinyrangeAdditionalDirPrelude?: {
-    [platform: string]: string;
-  };
   defaultServerArgs?: string[];
-  tinyrangePostArgs?: string;
   containerPort?: string;
 }
 
@@ -191,12 +183,9 @@ export class ContainerConfigParser {
       '{token}': context.token,
       '{tag}': this.version,
       '{cvmfsDisable}': context.cvmfsDisable,
-      '{tinyrangePath}': context.tinyrangePath,
-      '{buildDir}': context.buildDir || '',
       '{storageDir}': context.storageDir || '',
       '{storageMount}': this.getDefaultStorageMount(),
       '{additionalDir}': context.additionalDir || '',
-      // TinyRange --oci expects registry:tag; digest pinning applies to trailing-image engines (Docker/Podman).
       '{imageRegistry}': this.getImageName(false),
       '{volume_mount}': context.volumeMount || '',
       '{macAddress}': context.macAddress || '',
@@ -349,7 +338,6 @@ export class ContainerConfigParser {
     options: BuildLaunchArgsOptions = {}
   ): string[] {
     const platformType = options.platform || this.getPlatform();
-    const isTinyRange = engine === EngineType.TinyRange;
     const includeServerArgs = options.includeServerArgs !== false;
 
     const args = this.parseArgs(engine, context, platformType);
@@ -370,33 +358,13 @@ export class ContainerConfigParser {
     }
 
     // Docker and Podman take the image as a positional argument after the run
-    // flags; TinyRange has already passed it inline as --oci.
+    // flags.
     if (this.usesTrailingImage(engine)) {
       args.push(this.getImageName());
     }
 
     if (includeServerArgs) {
-      // The TinyRange prelude opens the -E quote that tinyrangePostArgs
-      // closes, so it only makes sense alongside the server args.
-      if (isTinyRange) {
-        const prelude = this.getTinyrangePrelude(
-          context,
-          platformType,
-          options.additionalDir
-        );
-        if (prelude) {
-          args.push(prelude);
-        }
-      }
-
       args.push(...this.getDefaultServerArgs(context));
-
-      if (isTinyRange) {
-        const postArgs = this.getTinyrangePostArgs();
-        if (postArgs) {
-          args.push(postArgs);
-        }
-      }
     }
 
     return args;
@@ -516,6 +484,10 @@ export class ContainerConfigParser {
     return this.containerConfig.defaultVersion;
   }
 
+  public getWindowsCrumbleCrackerImage(): string | undefined {
+    return this.baseContainerConfig.windowsCrumbleCrackerImage;
+  }
+
   /**
    * Fully qualified image reference (registry:version, or
    * registry:version@sha256:... when the default version has a pinned
@@ -545,35 +517,6 @@ export class ContainerConfigParser {
    */
   public getContainerPort(): string {
     return this.baseContainerConfig.containerPort || DEFAULT_CONTAINER_PORT;
-  }
-
-  /**
-   * Get TinyRange -E prelude for a given platform. When an additional
-   * directory is mounted, the /data ownership fixup is appended to it.
-   */
-  public getTinyrangePrelude(
-    context: VariableContext,
-    platform?: PlatformType,
-    additionalDir?: string
-  ): string | null {
-    const platformType = platform || this.getPlatform();
-    if (!this.baseContainerConfig.tinyrangePrelude?.[platformType]) {
-      return null;
-    }
-    let prelude = this.baseContainerConfig.tinyrangePrelude[platformType];
-    const additionalDirPrelude = this.baseContainerConfig
-      .tinyrangeAdditionalDirPrelude?.[platformType];
-    if (additionalDir && additionalDirPrelude) {
-      prelude += additionalDirPrelude;
-    }
-    return this.substituteVariables(prelude, context);
-  }
-
-  /**
-   * Get TinyRange post-args (e.g. --FileContentsManager.delete_to_trash=False")
-   */
-  public getTinyrangePostArgs(): string | null {
-    return this.baseContainerConfig.tinyrangePostArgs || null;
   }
 
   /**

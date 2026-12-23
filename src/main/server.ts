@@ -1,3 +1,5 @@
+import { CrumbleCracker } from './crumblecracker';
+import { CRUMBLECRACKER_CACHE_DIR } from './crumblecrackercache';
 import { ChildProcess, execFile, execFileSync } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
@@ -23,13 +25,17 @@ import {
 } from './config/settings';
 import { createHash, randomBytes } from 'crypto';
 import { ProgressView } from './progressview/progressview';
+import { imageProgress } from './progressview/startup';
 import {
   ContainerConfigParser,
   PlatformType,
   VariableContext
 } from './config/containerConfigParser';
 import { getDefaultStorageDirectory } from './config/storageMount';
-import { requireContainerEntry } from './config/catalogInstance';
+import {
+  DEFAULT_CONTAINER_ID,
+  requireContainerEntry
+} from './config/catalogInstance';
 
 export { getDefaultStorageDirectory } from './config/storageMount';
 
@@ -108,7 +114,6 @@ export interface ILaunchScriptParams {
   cvmfsMode: string;
   /** Host OS version (Ubuntu YYMM); empty when unknown. */
   osVersion: string;
-  tinyrangePath: string;
   /** Name already scoped to the host user, when resolved by createLaunchScript. */
   containerName?: string;
   /**
@@ -227,14 +232,6 @@ export function redactLaunchScriptForLog(
   return script.split(token).join('<redacted>');
 }
 
-function assertValidEngineType(
-  engineType: unknown
-): asserts engineType is EngineType {
-  if (!isValidEngineType(engineType)) {
-    throw new Error(`Invalid container engine type: ${String(engineType)}`);
-  }
-}
-
 /**
  * Detect whether Docker on Linux is running in rootless mode, where NB_UID
  * maps to a host subuid just like rootless Podman.
@@ -259,7 +256,7 @@ export function detectRootlessDocker(
 /**
  * Mode applied to the Linux storage directory for the active container engine.
  * Rootful Docker maps NB_UID/NB_GID directly to the host UID so owner-only
- * 0o700 suffices; rootless Docker, rootless Podman, and TinyRange 9p mounts
+ * 0o700 suffices; rootless Docker and rootless Podman
  * require 0o777 so the mapped subuid/guest can write to the bind mount.
  */
 export function storageDirectoryModeForEngine(
@@ -307,10 +304,9 @@ export function detectSharedHost(
   engineType: EngineType,
   ownContainerName: string
 ): boolean {
-  if (engineType === EngineType.TinyRange) {
+  if (engineType !== EngineType.Docker && engineType !== EngineType.Podman) {
     return false;
   }
-  assertValidEngineType(engineType);
   try {
     const idsOutput = execFileSync(engineType, ['ps', '-q'], {
       encoding: 'utf-8',
@@ -344,10 +340,8 @@ export function resolveContainerName(
   name: string,
   userId?: string | number
 ): string {
-  assertValidEngineType(engineType);
   const containerName = getUserScopedContainerName(name, userId);
-  const isTinyRange = engineType === EngineType.TinyRange;
-  if (isTinyRange) {
+  if (engineType !== EngineType.Docker && engineType !== EngineType.Podman) {
     return containerName;
   }
 
@@ -366,10 +360,21 @@ export function resolveContainerName(
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.debug(
-      `Existing container ${containerName} not removed (it may not exist): ${engineType} rm -f ${containerName}`
+      `Skipped removing existing container ${containerName} (it may not exist): ${engineType} rm -f ${containerName}`
     );
   }
   return containerName;
+}
+
+export function formatContainerError(
+  prefix: string,
+  stderrChunks: string[],
+  stdoutChunks: string[] = []
+): string {
+  const details = [stderrChunks.join('').trim(), stdoutChunks.join('').trim()]
+    .filter(Boolean)
+    .join('\n');
+  return details ? `${prefix}:\n${details}` : prefix;
 }
 
 /**
@@ -383,6 +388,11 @@ export function resolveContainerName(
  * Exported for testing.
  */
 export function generateLaunchScript(params: ILaunchScriptParams): string {
+  if (![EngineType.Docker, EngineType.Podman].includes(params.engineType)) {
+    throw new Error(
+      'Native backends use the CrumbleCracker API, not launch scripts'
+    );
+  }
   const {
     parser,
     engineType,
@@ -391,7 +401,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     token,
     cvmfsMode,
     osVersion,
-    tinyrangePath,
     containerName: resolvedContainerName,
     sharedHost = false,
     macAddress: requestedMacAddress,
@@ -403,15 +412,12 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
-  assertValidEngineType(engineType);
   if (!isValidCvmfsMode(cvmfsMode)) {
     throw new Error(`Invalid CVMFS mode: ${String(cvmfsMode)}`);
   }
   validateHostPath(storageDirectory, platform, 'storage directory');
   validateHostPath(additionalDirectory, platform, 'additional directory');
-  validateHostPath(tinyrangePath, platform, 'tinyrange');
   const platformType: PlatformType = isWin ? 'windows' : 'unix';
-  const isTinyRange = engineType === EngineType.TinyRange;
   const isPodman = engineType === EngineType.Podman;
   const strPort = port.toString();
 
@@ -430,14 +436,12 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  const buildDir = `${storageDir}/build`;
   const additionalDir = isWin
     ? additionalDirectory.replace(/\\/g, '/')
     : additionalDirectory;
 
-  // Docker and Podman publish the host port onto the container's fixed
-  // Jupyter port; TinyRange forwards the host port and serves on it directly.
-  const serverPort = isTinyRange ? strPort : parser.getContainerPort();
+  // Docker and Podman publish onto the configured container port.
+  const serverPort = parser.getContainerPort();
 
   // Single-user hosts keep the legacy fixed MAC/IP so existing MATLAB
   // activations survive the upgrade. Shared hosts need a distinct MAC per user
@@ -455,9 +459,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     serverPort,
     token,
     cvmfsDisable: cvmfsMode,
-    tinyrangePath,
     containerName,
-    buildDir,
     storageDir,
     additionalDir,
     volumeMount,
@@ -482,14 +484,15 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   // Fix ownership of /home/jovyan on the persistent volume before launching.
   // The volume may have .cache or other dirs owned by root from a previous run
-  // (e.g. when --user=root processes create files before the entrypoint chowns).
+  // (e.g. when --user=root processes create files before the entrypoint chowns),
+  // or by uid 1000 when created from a non-root image such as scidesktop.
+  // Run explicitly as --user=root so chown succeeds even on non-root images.
   // This prevents "Permission denied" errors like: mkdir: cannot create directory '/home/jovyan/.cache/run-one'
+  // or Permission denied: '/home/jovyan/.local'.
   // This runs in a separate container (no FUSE/CVMFS active), so chown -R is safe.
-  const fixPermissionsCmd = isTinyRange
-    ? ''
-    : isWin
-    ? `${engineType} run --rm --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R 1000:100 /home/jovyan >NUL 2>NUL`
-    : `${engineType} run --rm --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R "$(id -u):100" /home/jovyan 2>/dev/null || true`;
+  const fixPermissionsCmd = isWin
+    ? `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R 1000:100 /home/jovyan >NUL 2>NUL`
+    : `${engineType} run --rm --user=root --entrypoint chown -v ${volumeMount}:/home/jovyan ${imageName} -R "$(id -u):100" /home/jovyan 2>/dev/null || true`;
 
   const removeCmd = isWin
     ? `${engineType} container exists ${containerName} >NUL 2>&1 && ${engineType} rm -f ${containerName} >NUL 2>&1`
@@ -498,8 +501,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
       }${engineType} rm -f ${containerName} &> /dev/null`;
   const stopCmd = isPodman
     ? removeCmd
-    : isTinyRange
-    ? ''
     : isWin
     ? `${engineType} rm -f ${containerName} >NUL 2>&1`
     : `${
@@ -512,9 +513,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   // Podman only added 'host-gateway' support in v4.1.0.
   // On macOS/Windows, Podman runs in a VM so host-gateway does not reliably resolve to the host.
   // We always resolve the actual gateway IP for Podman on macOS/Windows.
-  const hostGatewayResolveWin = isTinyRange
-    ? ''
-    : `
+  const hostGatewayResolveWin = `
         SET HOST_GATEWAY_IP=host-gateway
         ${
           isPodman
@@ -524,9 +523,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
             : ''
         }`;
 
-  const hostGatewayResolveUnix = isTinyRange
-    ? ''
-    : `
+  const hostGatewayResolveUnix = `
         HOST_GATEWAY_IP="host-gateway"
         ${
           isPodman
@@ -546,13 +543,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         }`;
 
   if (isWin) {
-    if (isTinyRange) {
-      script = `
-        setlocal enabledelayedexpansion
-        ${launchCmd}
-      `;
-    } else {
-      script = `
+    script = `
         setlocal enabledelayedexpansion
         SET ERRORCODE=0
         SET IMAGE_EXISTS=
@@ -563,31 +554,25 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
-        ${fixPermissionsCmd}
         if "%IMAGE_EXISTS%"=="exists" (
             echo "Image exists. Starting container..."
             FOR /F "usebackq delims=" %%i IN (\`${engineType} container inspect -f "{{.State.Status}}" ${containerName}\`) DO SET CONTAINER_STATUS=%%i
               ${stopCmd}
               ${volumeCreate}
+              ${fixPermissionsCmd}
               ${launchCmd}
         ) else (
             echo "Image does not exist. Start downloading..."
             ${stopCmd}
             ${volumeCreate}
             ${engineType} pull ${imageName}
+            ${fixPermissionsCmd}
             ${launchCmd}
         )
         ${engineType} logs -f ${containerName}
       `;
-    }
   } else {
-    if (isTinyRange) {
-      script = `
-        umask 000
-        ${launchCmd}
-        `;
-    } else {
-      script = `
+    script = `
         ${hostGatewayResolveUnix}
         echo $HOST_GATEWAY_IP
         echo "[neurodesk-app] Launch script started at $(date -Iseconds)"
@@ -657,7 +642,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
           ${engineType} logs -f ${containerName} 2>&1
         fi
         `;
-    }
   }
 
   return script;
@@ -706,15 +690,6 @@ function getHostOsVersion(): string {
   }
 }
 
-function resolveTinyrangePath(isWin: boolean): string {
-  const isDev = process.env.NODE_ENV === 'development';
-  const binary = isWin ? 'tinyrange.exe' : 'tinyrange';
-  return (isDev
-    ? path.join(__dirname, '../../..', 'tinyrange', binary)
-    : path.join(process.resourcesPath, 'app', 'tinyrange', binary)
-  ).replace(/\\/g, '/');
-}
-
 /**
  * Resolve the host-side inputs (settings, paths, OS probing), hand them to
  * generateLaunchScript and write the result to a temp file.
@@ -728,7 +703,6 @@ function createLaunchScript(
   imageVersion?: string
 ): { scriptPath: string; containerName: string } {
   const isWin = process.platform === 'win32';
-  const isTinyRange = engineType === EngineType.TinyRange;
 
   const baseContainerConfigPath = path.join(
     __dirname,
@@ -778,17 +752,6 @@ function createLaunchScript(
           `Could not chmod storage directory ${storageDirectory}: ${error}`
         );
       }
-    }
-  }
-
-  if (isTinyRange) {
-    const buildDir = path.join(storageDirectory, 'build');
-    if (fs.existsSync(buildDir)) {
-      fs.rmSync(path.join(buildDir, 'persist'), {
-        recursive: true,
-        force: true
-      });
-      log.info(`Removed TinyRange buildDir due to port change: ${buildDir}`);
     }
   }
 
@@ -847,7 +810,6 @@ function createLaunchScript(
     token,
     cvmfsMode: serverInfo.cvmfsMode.toString(),
     osVersion: getHostOsVersion(),
-    tinyrangePath: resolveTinyrangePath(isWin),
     containerName,
     sharedHost,
     storageDirectory,
@@ -859,7 +821,7 @@ function createLaunchScript(
   const ext = isWin ? 'bat' : 'sh';
   const scriptPath = createTempFile(`launch.${ext}`, script);
 
-  log.info(`Server launch script:\n${redactLaunchScriptForLog(script, token)}`);
+  log.info(`Server launch script created for ${engineType}`);
 
   if (!isWin) {
     fs.chmodSync(scriptPath, 0o700);
@@ -941,6 +903,102 @@ export class JupyterServer {
     this._info.serverEnvVars = wsSettings.getValue(SettingType.serverEnvVars);
   }
 
+  private _crumble?: CrumbleCracker;
+
+  public openDesktop(): Promise<void> {
+    if (!this._crumble) {
+      return Promise.reject(
+        new Error('Native desktop requires CrumbleCracker')
+      );
+    }
+    return this._crumble.openDesktop();
+  }
+
+  private async _startCrumbleCracker(
+    port?: number
+  ): Promise<JupyterServer.IInfo> {
+    if (this._info.overrideDefaultServerArgs) {
+      throw new Error(
+        'Custom shell launch arguments are not supported by CrumbleCracker'
+      );
+    }
+    this._info.engine = EngineType.CrumbleCracker;
+    // Automatic local sessions and file/folder launches omit a named config.
+    this._info.containerConfigName ||= DEFAULT_CONTAINER_ID;
+    const entry = requireContainerEntry(this._info.containerConfigName);
+    const appTitle = entry.title;
+    this._info.appTitle = appTitle;
+    const config = new ContainerConfigParser(
+      path.join(__dirname, 'config/baseContainerConfig.yml'),
+      entry,
+      this._info.imageVersion
+    );
+    if (!config.isValid) {
+      throw new Error(
+        `Invalid container config: ${this._info.containerConfigName}`
+      );
+    }
+    const binary =
+      process.env.NEURODESK_CC_BINARY ||
+      path.join(
+        process.resourcesPath,
+        'crumblecracker',
+        process.platform === 'win32' ? 'NeurodeskAppX.exe' : 'NeurodeskAppX'
+      );
+    if (!fs.existsSync(binary)) {
+      throw new Error(
+        'CrumbleCracker binary is missing. Install a bundled app or set NEURODESK_CC_BINARY for development.'
+      );
+    }
+    const name =
+      'workspace-' +
+      createHash('sha256')
+        .update(path.resolve(this._info.workingDirectory))
+        .digest('hex')
+        .slice(0, 24);
+    const cache = path.join(getUserDataDir(), CRUMBLECRACKER_CACHE_DIR, name);
+    fs.mkdirSync(cache, { recursive: true });
+    this._crumble = new CrumbleCracker({ binary, cache });
+    this._info.port = port || this._options.port || (await getFreePort());
+    this._progressView?.setStartupProgress(
+      imageProgress('resolving', undefined, appTitle)
+    );
+    const windowsDefaultImage =
+      process.platform === 'win32' &&
+      this._info.containerConfigName === DEFAULT_CONTAINER_ID &&
+      !this._info.imageVersion
+        ? config.getWindowsCrumbleCrackerImage()
+        : undefined;
+    const result = await this._crumble.start(
+      {
+        image:
+          process.env.NEURODESK_CC_IMAGE ||
+          windowsDefaultImage ||
+          config.getImageName(),
+        name,
+        port: this._info.port,
+        storageMount: config.getDefaultStorageMount(),
+        storage:
+          userSettings.getValue(SettingType.neurodesktopStorageDirectory) ||
+          getDefaultStorageDirectory(
+            process.platform,
+            config.getDefaultStorageMount()
+          ),
+        directory: this._info.serverArgs
+          ? resolveWorkingDirectory(this._info.serverArgs)
+          : '',
+        cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
+        env: this._info.serverEnvVars,
+        appTitle
+      },
+      status => this._progressView?.setStartupProgress(status)
+    );
+    this._info.token = result.token;
+    this._info.url = new URL(result.url);
+    this._info.url.searchParams.set('token', result.token);
+    return this._info;
+  }
+
   get info(): JupyterServer.IInfo {
     return this._info;
   }
@@ -953,6 +1011,15 @@ export class JupyterServer {
    */
   public start(port?: number, token?: string): Promise<JupyterServer.IInfo> {
     if (this._startServer) {
+      return this._startServer;
+    }
+    // A legacy 'tinyrange' value is migrated on settings read; route it to
+    // the native backend too in case one reaches here some other way.
+    if (
+      this._info.engine === EngineType.CrumbleCracker ||
+      this._info.engine === EngineType.TinyRange
+    ) {
+      this._startServer = this._startCrumbleCracker(port);
       return this._startServer;
     }
     let started = false;
@@ -1063,10 +1130,11 @@ export class JupyterServer {
               this._serverStartFailed();
               reject(
                 new Error(
-                  'Failed to launch container from Promise ' +
-                    this._info.port +
-                    stderrChunks +
+                  formatContainerError(
+                    `Failed to launch container on port ${this._info.port}`,
+                    stderrChunks,
                     stdoutChunks
+                  )
                 )
               );
             }
@@ -1103,7 +1171,7 @@ export class JupyterServer {
           if (data.includes('The input device is not a TTY.')) {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
-          } else if (!data.includes('ERROR failed to dial vm port')) {
+          } else {
             log.warn(`stderr: ${data}`);
             stderrChunks = stderrChunks.concat(data);
             if (this._progressView) {
@@ -1112,16 +1180,6 @@ export class JupyterServer {
               log.debug('no progress view');
             }
             this._updatePullProgress(data);
-            if (
-              this._info.engine === EngineType.TinyRange &&
-              !started &&
-              (data.includes('operation not permitted') ||
-                data.includes('FATAL') ||
-                data.includes('panic:'))
-            ) {
-              log.error(`TinyRange fatal error detected: ${data}`);
-              deadline.value = Date.now();
-            }
           }
         });
 
@@ -1139,10 +1197,6 @@ export class JupyterServer {
 
         this._nbServer.on('exit', (code, signal) => {
           const _code: number | null = code;
-          stdoutChunks.concat(
-            'child process exited with ' +
-              `code ${code} and signal ${signal} on this._restartCount ${this._restartCount}`
-          );
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
           );
@@ -1155,11 +1209,7 @@ export class JupyterServer {
                 `Last stdout: ${stdoutChunks.slice(-5).join('')}`
             );
           }
-          if (
-            _code === 0 &&
-            !started &&
-            this._info.engine !== EngineType.TinyRange
-          ) {
+          if (_code === 0 && !started) {
             return;
           }
           if (_code === 0 || started) {
@@ -1172,11 +1222,7 @@ export class JupyterServer {
               */
             this._cleanupListeners();
 
-            if (
-              !this._stopping &&
-              this._restartCount < SERVER_RESTART_LIMIT &&
-              this._info.engine !== EngineType.TinyRange
-            ) {
+            if (!this._stopping && this._restartCount < SERVER_RESTART_LIMIT) {
               started = false;
               this._startServer = null;
               this.start(this._info.port, this._info.token).catch(err => {
@@ -1186,7 +1232,14 @@ export class JupyterServer {
             }
           } else {
             this._serverStartFailed();
-            reject(new Error('Container process terminated' + stderrChunks));
+            reject(
+              new Error(
+                formatContainerError(
+                  'Container process terminated',
+                  stderrChunks
+                )
+              )
+            );
           }
         });
       }
@@ -1201,6 +1254,9 @@ export class JupyterServer {
    * @return a promise that is resolved when the server has stopped.
    */
   public stop(): Promise<void> {
+    if (this._crumble) {
+      return this._crumble.stop();
+    }
     // If stop has already been initiated, just return the promise
     if (this._stopServer) {
       return this._stopServer;
@@ -1209,80 +1265,48 @@ export class JupyterServer {
     this._cleanupLaunchScript();
 
     this._stopServer = new Promise<void>((resolve, reject) => {
-      if (this._nbServer !== undefined) {
-        const removeContainer = () => {
-          if (!isValidEngineType(this._info.engine)) {
-            resolve();
-            return;
-          }
-          // Removing the container also stops Jupyter. An HTTP shutdown request
-          // here races with rm -f and can fail with "socket hang up".
-          execFile(
-            this._info.engine,
-            ['rm', '-f', this._info.containerName],
-            { timeout: 10000 },
-            (error, _stdout, stderr) => {
-              if (
-                error &&
-                !/no such container|no container with name or ID/i.test(stderr)
-              ) {
-                reject(error);
-              } else {
-                resolve();
-              }
-            }
-          );
-        };
-        if (process.platform === 'win32') {
-          const ignoreTaskkillError = () => {
+      if (this._nbServer === undefined) {
+        resolve();
+        return;
+      }
+
+      const isWindows = process.platform === 'win32';
+      if (isWindows) {
+        execFile(
+          'taskkill',
+          ['/PID', String(this._nbServer.pid), '/T', '/F'],
+          () => {
             // Best-effort process cleanup
-          };
-          if (this._info.engine === EngineType.TinyRange) {
-            execFile(
-              'taskkill',
-              ['/IM', 'tinyrange.exe', '/T', '/F'],
-              ignoreTaskkillError
-            );
-            execFile(
-              'taskkill',
-              ['/IM', 'qemu-system-x86_64.exe', '/T', '/F'],
-              ignoreTaskkillError
-            );
           }
-          execFile(
-            'taskkill',
-            ['/PID', String(this._nbServer.pid), '/T', '/F'],
-            ignoreTaskkillError
-          );
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
+        );
+      } else {
+        this._nbServer.kill();
+      }
+
+      if (!isValidEngineType(this._info.engine)) {
+        resolve();
+        return;
+      }
+
+      // Container removal stops Jupyter and avoids racing the HTTP shutdown.
+      execFile(
+        this._info.engine,
+        ['rm', '-f', this._info.containerName],
+        { timeout: 10000 },
+        (error, _stdout, stderr) => {
+          if (
+            error &&
+            (error.killed ||
+              error.signal ||
+              (error as NodeJS.ErrnoException).code === 'ENOENT' ||
+              !/no such container|no container with name or ID/i.test(stderr))
+          ) {
+            reject(error);
           } else {
-            removeContainer();
-          }
-        } else {
-          if (this._info.engine === EngineType.TinyRange) {
-            // Kill tinyrange and any QEMU processes it spawned without invoking a shell
-            for (const procName of [
-              'tinyrange',
-              'tinyrange_qemu',
-              'qemu-system-x86_64',
-              'qemu-system-aarch64'
-            ]) {
-              execFile('killall', [procName], () => {
-                // ignore if process is not running
-              });
-            }
-          }
-          this._nbServer.kill();
-          if (this._info.engine === EngineType.TinyRange) {
             resolve();
-          } else {
-            removeContainer();
           }
         }
-      } else {
-        resolve();
-      }
+      );
     });
     return this._stopServer;
   }
@@ -1322,6 +1346,9 @@ export class JupyterServer {
   }
 
   private _serverStartFailed(): void {
+    if (this._stopping) {
+      return;
+    }
     this._cleanupListeners();
     this._cleanupLaunchScript();
     // Kill the child process (launch script running docker logs -f)
@@ -1331,8 +1358,8 @@ export class JupyterServer {
     // Remove the orphaned container asynchronously (don't block)
     if (
       this._info.containerName &&
-      isValidEngineType(this._info.engine) &&
-      this._info.engine !== EngineType.TinyRange
+      (this._info.engine === EngineType.Docker ||
+        this._info.engine === EngineType.Podman)
     ) {
       const engine = this._info.engine;
       const container = this._info.containerName;
@@ -1487,6 +1514,8 @@ export namespace JupyterServer {
     token: string;
     workingDirectory: string;
     containerConfigName?: string;
+    /** Display name from the catalog entry (e.g. "Microscopy"). */
+    appTitle?: string;
     imageVersion?: string;
     containerName?: string;
     serverArgs?: string;
@@ -1675,6 +1704,18 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     // Empty the server array.
     this._servers = [];
     return Promise.all(stopPromises);
+  }
+
+  /**
+   * Whether a CrumbleCracker session is starting, running or stopping. Its
+   * backend holds the workspace cache open while it runs.
+   */
+  hasCrumbleCrackerServer(): boolean {
+    return this._servers.some(
+      item =>
+        item.server.info.engine === EngineType.CrumbleCracker ||
+        item.server.info.engine === EngineType.TinyRange
+    );
   }
 
   dispose(): Promise<void> {

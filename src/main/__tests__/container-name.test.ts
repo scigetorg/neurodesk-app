@@ -4,9 +4,11 @@ jest.mock('child_process', () => ({
 }));
 
 import { execFileSync } from 'child_process';
+import log from 'electron-log';
 import { EngineType } from '../config/settings';
 import {
   detectSharedHost,
+  formatContainerError,
   getUserScopedContainerName,
   LEGACY_MAC_ADDRESS,
   resolveContainerName
@@ -36,6 +38,7 @@ describe('resolveContainerName', () => {
     for (const engineType of [
       EngineType.Docker,
       EngineType.Podman,
+      EngineType.CrumbleCracker,
       EngineType.TinyRange
     ]) {
       expect(resolveContainerName(engineType, 'neurodeskapp', 4444444)).toBe(
@@ -44,7 +47,8 @@ describe('resolveContainerName', () => {
     }
   });
 
-  it('does not shell out for TinyRange (no container to remove)', () => {
+  it('does not shell out for native engines', () => {
+    resolveContainerName(EngineType.CrumbleCracker, 'neurodeskapp', 4444444);
     resolveContainerName(EngineType.TinyRange, 'neurodeskapp', 4444444);
     expect(execFileSyncMock).not.toHaveBeenCalled();
   });
@@ -106,7 +110,8 @@ describe('resolveContainerName', () => {
     expect(execFileSyncMock.mock.calls[0][2]).toMatchObject({ timeout: 35000 });
   });
 
-  it('still returns the name when the removal throws (no such container)', () => {
+  it('still returns the name when the removal throws (no such container) without logging an error', () => {
+    (log.error as jest.Mock).mockClear();
     execFileSyncMock.mockImplementation(() => {
       throw new Error('No such container: neurodeskapp-4444444');
     });
@@ -115,6 +120,7 @@ describe('resolveContainerName', () => {
         resolveContainerName(EngineType.Docker, 'neurodeskapp', 4444444)
       ).toBe('neurodeskapp-4444444');
     });
+    expect(log.error).not.toHaveBeenCalled();
   });
 
   it('uses the current Unix UID by default', () => {
@@ -137,12 +143,13 @@ describe('detectSharedHost', () => {
     execFileSyncMock.mockReset();
   });
 
-  it('never probes for TinyRange', () => {
-    expect(detectSharedHost(EngineType.TinyRange, 'neurodeskapp-1000')).toBe(
-      false
-    );
-    expect(execFileSyncMock).not.toHaveBeenCalled();
-  });
+  it.each([EngineType.TinyRange, EngineType.CrumbleCracker])(
+    'never probes for %s',
+    engine => {
+      expect(detectSharedHost(engine, 'neurodeskapp-1000')).toBe(false);
+      expect(execFileSyncMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('falls back to single-user when the probe fails or times out', () => {
     execFileSyncMock.mockImplementation(() => {
@@ -188,5 +195,26 @@ describe('detectSharedHost', () => {
       ],
       expect.objectContaining({ timeout: 5000 })
     ]);
+  });
+});
+
+describe('formatContainerError', () => {
+  it('joins stderr chunks cleanly with a separator instead of array commas', () => {
+    const msg = formatContainerError('Container process terminated', [
+      'failed to connect to docker\n',
+      '[neurodesk-app] ERROR: docker run exited with code 1\n'
+    ]);
+    expect(msg).toBe(
+      'Container process terminated:\n' +
+        'failed to connect to docker\n' +
+        '[neurodesk-app] ERROR: docker run exited with code 1'
+    );
+    expect(msg).not.toContain(',[neurodesk-app]');
+  });
+
+  it('returns only the prefix when stderr and stdout are empty', () => {
+    expect(formatContainerError('Container process terminated', [])).toBe(
+      'Container process terminated'
+    );
   });
 });

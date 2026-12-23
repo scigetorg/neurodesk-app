@@ -455,6 +455,79 @@ export function getLogFilePath(processType: 'main' | 'renderer' = 'main') {
   }
 }
 
+export interface ISetupCliSymlinksOptions {
+  platform?: NodeJS.Platform;
+  targetPath: string;
+  symlinkPath?: string;
+  legacyPath?: string;
+}
+
+function ensureSymlink(target: string, linkPath: string): void {
+  if (fs.existsSync(linkPath)) {
+    return;
+  }
+
+  // Remove a dangling symlink (e.g. pointing to a renamed/removed app bundle)
+  try {
+    const stat = fs.lstatSync(linkPath);
+    if (stat.isSymbolicLink()) {
+      fs.unlinkSync(linkPath);
+    }
+  } catch {
+    // Link path does not exist at all
+  }
+
+  fs.symlinkSync(target, linkPath);
+}
+
+/**
+ * Create macOS CLI symlinks in /usr/local/bin when writable, without failing
+ * loudly on managed/Apple Silicon systems where /usr/local/bin is root-owned
+ * or absent.
+ */
+export function setupCliSymlinks(options: ISetupCliSymlinksOptions): void {
+  const {
+    platform = process.platform,
+    targetPath,
+    symlinkPath = '/usr/local/bin/scigetapp',
+    legacyPath = '/usr/local/bin/neurodeskapp'
+  } = options;
+
+  if (platform !== 'darwin' || !fs.existsSync(targetPath)) {
+    return;
+  }
+
+  // After a DMG install, mode may reset — ensure CLI script is executable
+  // independently of whether /usr/local/bin is writable.
+  try {
+    fs.chmodSync(targetPath, 0o755);
+  } catch (error) {
+    log.warn(`Could not set executable permissions on ${targetPath}: ${error}`);
+  }
+
+  if (fs.existsSync(symlinkPath) && fs.existsSync(legacyPath)) {
+    return;
+  }
+
+  const binDir = path.dirname(symlinkPath);
+  try {
+    fs.accessSync(binDir, fs.constants.W_OK);
+  } catch {
+    log.warn(
+      `Skipping CLI symlink setup: ${binDir} does not exist or is not writable`
+    );
+    return;
+  }
+
+  try {
+    ensureSymlink(targetPath, symlinkPath);
+    // Backward-compatible alias so "neurodeskapp" still works
+    ensureSymlink(symlinkPath, legacyPath);
+  } catch (error) {
+    log.warn(`Could not create CLI symlinks in ${binDir}: ${error}`);
+  }
+}
+
 export function customRelaunch(): void {
   // Pass PID and argv as positional parameters rather than interpolating
   // process.argv into a shell string (prevents command injection via filenames).

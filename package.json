@@ -1,8 +1,8 @@
 {
   "name": "neurodeskapp",
+  "packageManager": "yarn@1.22.22",
   "jlab_version": "4.0.0-1",
-  "version": "2.2.0",
-  "tinyrange_version": "0.4.0",
+  "version": "2.3.0",
   "description": "Sciget desktop app for scientific computing",
   "main": "./build/out/main/main.js",
   "scripts": {
@@ -57,6 +57,7 @@
       "grantFileProtocolExtraPrivileges": false,
       "resetAdHocDarwinSignature": true
     },
+    "beforePack": "scripts/check-crumblecracker.js",
     "directories": {
       "buildResources": "dist-resources"
     },
@@ -67,37 +68,43 @@
       "!**/*.d.ts",
       "!**/*.js.map",
       "!env_installer/ScigetApp*.*",
-      "!tinyrange/**",
-      "!media/**"
+      "!crumblecracker/**",
+      "!media/**",
+      "!.backend-source/**",
+      "!build/cc-*/**"
     ],
     "extraResources": [
       "env_installer/ScigetAppAppServer-*[.sh,.exe]",
-      "build/schemas"
+      "build/schemas",
+      {
+        "filter": [
+          "NeurodeskAppX",
+          "NeurodeskAppX.exe"
+        ],
+        "from": "crumblecracker/${arch}",
+        "to": "crumblecracker"
+      }
     ],
     "afterSign": "scripts/notarize.js",
     "linux": {
-      "executableName": "scigetapp",
       "target": [
         "deb",
         "rpm"
       ],
-      "category": "Science;Development;",
-      "mimeTypes": [
-        "application/x-ipynb+json"
-      ],
+      "executableName": "scigetapp",
       "desktop": {
         "entry": {
           "Name": "Sciget App"
         }
       },
+      "category": "Science;Development;",
+      "mimeTypes": [
+        "application/x-ipynb+json"
+      ],
       "extraResources": [
         {
           "from": "dist-resources/linux/scigetapp.sh",
           "to": "app/scigetapp"
-        },
-        {
-          "from": "tinyrange",
-          "to": "app/tinyrange"
         }
       ]
     },
@@ -115,10 +122,6 @@
         {
           "from": "dist-resources/win/scigetapp.cmd",
           "to": "scigetapp.cmd"
-        },
-        {
-          "from": "tinyrange",
-          "to": "resources/app/tinyrange"
         }
       ],
       "icon": "dist-resources/icon.ico"
@@ -135,36 +138,24 @@
     "nsis": {
       "oneClick": true,
       "artifactName": "${productName}-Setup.${ext}",
-      "shortcutName": "Sciget App",
-      "uninstallDisplayName": "Sciget App ${version}",
       "perMachine": false,
       "license": "LICENSE",
       "language": "1033",
       "installerSidebar": "installerSidebar.bmp",
       "include": "build/wininstall.nsh",
-      "warningsAsErrors": false
+      "warningsAsErrors": false,
+      "shortcutName": "Sciget App",
+      "uninstallDisplayName": "Sciget App ${version}"
     },
     "mac": {
       "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "extendInfo": {
         "CFBundleDisplayName": "Sciget App"
       },
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
       "entitlements": "build/entitlements.plist",
       "entitlementsInherit": "build/entitlements.plist",
       "darkModeSupport": true,
@@ -175,13 +166,6 @@
         {
           "from": "dist-resources/darwin/scigetapp.sh",
           "to": "app/scigetapp"
-        },
-        {
-          "from": "tinyrange",
-          "filter": [
-            "!**/tinyqemu/{qemu-system-aarch64,qemu-system-x86_64}"
-          ],
-          "to": "app/tinyrange"
         }
       ]
     },
@@ -195,10 +179,10 @@
     "url": "https://neurodesk.org/"
   },
   "bugs": {
-    "url": "https://github.com/scigetorg/neurodesk-app/issues"
+    "url": "https://github.com/scigetorg/sciget-app/issues"
   },
-  "homepage": "https://github.com/scigetorg/neurodesk-app#readme",
-  "repository": "https://github.com/scigetorg/neurodesk-app",
+  "homepage": "https://github.com/scigetorg/sciget-app#readme",
+  "repository": "https://github.com/scigetorg/sciget-app",
   "license": "BSD-3-Clause",
   "engines": {
     "node": ">=22.12.0"
@@ -216,7 +200,6 @@
     "@types/yargs": "^17.0.18",
     "@typescript-eslint/eslint-plugin": "~5.28.0",
     "@typescript-eslint/parser": "~5.28.0",
-    "ajv": "^8.18.0",
     "electron": "^43.8.1",
     "electron-builder": "^26.16.1",
     "eslint": "~8.17.0",
@@ -238,7 +221,8 @@
     "ts-jest": "^29.4.9",
     "typescript": "~4.2.2",
     "webpack": "^5.109.2",
-    "webpack-cli": "^4.5.0"
+    "webpack-cli": "^4.5.0",
+    "ajv": "^8.18.0"
   },
   "dependencies": {
     "@lumino/signaling": "^2.1.2",

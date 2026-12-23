@@ -1,3 +1,6 @@
+# App-pinned default for native Neurodesk sessions on Windows.
+windowsCrumbleCrackerImage: ghcr.io/tinyrange/neurodesktop-glass@sha256:ad6a66a2fabbecdd595a5b1caf4fc7100cdb22f6dd2886c5b14e0cc967adcaf1
+
 # Engine- and platform-independent run flags shared by every launch command.
 commonLaunchArgs:
   - '--shm-size=1gb'
@@ -14,26 +17,18 @@ commonLaunchArgs:
 # Engine-specific configurations.
 #
 # trailingImage marks the engines that take the image reference as a positional
-# argument after the run flags (Docker, Podman). TinyRange passes it inline as
-# --oci instead, so it must not get a trailing image name.
+# argument after the run flags (Docker, Podman).
 engines:
   podman: &podman_base
-    base_cmd: 'podman run --cgroups=disabled -d --rm'
+    base_cmd: 'podman run -d --rm'
     trailingImage: true
 
   docker: &docker_base
     base_cmd: 'docker run -d --rm'
     trailingImage: true
 
-  tinyrange: &tinyrange_base
-    base_cmd: '{tinyrangePath}'
-    trailingImage: false
-
 # Platform and engine-specific additional directory configurations
 additionalDirConfig:
-  tinyrange:
-    windows: '--mount-rw "{additionalDir}":/data'
-    unix: '--mount-rw "{additionalDir}":/data'
   podman:
     windows: '--volume "{additionalDir}":/data'
     unix: '--volume "{additionalDir}":/data'
@@ -90,32 +85,6 @@ launchArgs:
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
         - '--add-host=host.docker.internal:${HOST_GATEWAY_IP} -e OLLAMA_HOST="http://host.docker.internal:11434"'
 
-  tinyrange:
-    windows:
-      <<: *tinyrange_base
-      args:
-        - '{base_cmd}'
-        - 'login'
-        - '--buildDir {buildDir}'
-        - '--oci {imageRegistry}'
-        - '--forward {port}'
-        - '-m //lib/qemu:user'
-        - '--mount-rw {storageDir}:/{storageMount}'
-        - '--volume neurodeskHome,20480,/home,persist'
-        - '--auto-scale'
-    unix:
-      <<: *tinyrange_base
-      args:
-        - '{base_cmd}'
-        - 'login'
-        - '--buildDir {buildDir}'
-        - '--oci {imageRegistry}'
-        - '--forward {port}'
-        - '-m //lib/qemu:user'
-        - '--mount-rw {storageDir}:/{storageMount}'
-        - '--volume neurodeskHome,20480,/home,persist'
-        - '--auto-scale'
-
 # Run flags that only apply when a host condition holds. Evaluated by
 # ContainerConfigParser against the engine, the platform and the host OS
 # version, and emitted with the other run flags — before the image name.
@@ -124,27 +93,20 @@ launchArgs:
 #   minOsVersion:        numeric host OS version floor (Ubuntu YYMM, e.g. 2310);
 #                        never matches when the OS version is unknown
 conditionalRunArgs:
+  # Works around the pids error on Windows podman machine (crun). runc, the
+  # default on Ubuntu 24.04, rejects it: "runc is not compatible with NoCgroups".
+  - arg: '--cgroups=disabled'
+    engines:
+      - podman
+    platforms:
+      - windows
   - arg: '--security-opt apparmor=scigetapp'
     engines:
       - docker
     minOsVersion: 2310
 
-# TinyRange -E prelude (env vars + fuse/permission setup before server args).
-# It opens the -E quote that tinyrangePostArgs closes, so the two are only
-# emitted together with the default server args.
-tinyrangePrelude:
-  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e JUPYTER_TOKEN={token} -E "chmod 777 /dev/fuse; chown -R 1000:1000 /{storageMount}; chmod -R 777 /{storageMount};'
-  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e JUPYTER_TOKEN={token} -E "chmod 777 /dev/fuse; chown -R "$(id -u)":"$(id -g)" /{storageMount}; chmod -R 777 /{storageMount};'
-
-# Appended to the TinyRange prelude when an additional directory is mounted at
-# /data. TinyRange has no --user, so the mount is owned by root until fixed.
-tinyrangeAdditionalDirPrelude:
-  windows: ' find /data -maxdepth 1 -exec chown 1000:1000 {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
-  unix: ' find /data -maxdepth 1 -exec chown "$(id -u)":"$(id -g)" {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
-
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
-# For Docker/Podman, {serverPort} resolves to {containerPort} (8888).
-# For TinyRange, {serverPort} resolves to {port} (the forwarded port).
+# {serverPort} resolves to {containerPort} (8888).
 # Token is passed via the JUPYTER_TOKEN env var (not CLI args) to keep it out
 # of process listings and host launch scripts on Docker/Podman.
 defaultServerArgs:
@@ -155,9 +117,6 @@ defaultServerArgs:
   - '--LabApp.quit_button=False'
   - '--NotebookIntelligence.github_access_token=remember'
 
-# Extra args appended after defaultServerArgs for TinyRange only
-tinyrangePostArgs: '--FileContentsManager.delete_to_trash=False"'
-
 # Port JupyterLab listens on inside the container. Docker/Podman publish the
-# host port onto this one; TinyRange forwards the host port directly instead.
+# host port onto this one.
 containerPort: '8888'
