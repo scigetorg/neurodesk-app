@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "A unit test called the real podman." >&2
+exit 1

@@ -394,7 +394,9 @@ export function scrubString(
       const anySeparator = sensitive
         .split(/[\\/]+/)
         .map(escapeRegExp)
-        .join('[\\\\/]+');
+        .join('[\\\\/]+')
+        // Try a long run of separators once, not again from each of them.
+        .replace(/^\[/, '(?<![\\\\/])[');
       result = result.replace(new RegExp(anySeparator, 'gi'), '~');
     }
   }

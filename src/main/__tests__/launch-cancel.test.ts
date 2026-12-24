@@ -12,6 +12,7 @@ const mockChild = Object.assign(new EventEmitter(), {
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn(() => mockChild),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));

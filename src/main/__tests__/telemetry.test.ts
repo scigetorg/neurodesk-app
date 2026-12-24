@@ -181,6 +181,21 @@ describe('scrubString', () => {
     }
   });
 
+  it('scrubs a home folder inside a file URL', () => {
+    expect(scrubString('file:///C:/Users/Alice/x', ['C:\\Users\\Alice'])).toBe(
+      'file:///~/x'
+    );
+    expect(scrubString('file:///home/alice/x', ['/home/alice'])).toBe(
+      'file:~/x'
+    );
+  });
+
+  it('scrubs a very long run of slashes quickly', () => {
+    const start = Date.now();
+    scrubString('/'.repeat(100000), ['/home/alice']);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
   it('scrubs every token parameter that the app knows', () => {
     expect(
       scrubString(
