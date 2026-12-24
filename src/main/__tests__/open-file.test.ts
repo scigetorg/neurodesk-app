@@ -15,17 +15,15 @@ jest.mock('child_process', () => ({
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
-// Jupyter answers at once.
 jest.mock('http', () => ({
   ...jest.requireActual('http'),
-  request: jest.fn((_url, respond) => {
-    process.nextTick(respond, { statusCode: 200, resume: jest.fn() });
-    return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
-  })
+  request: jest.fn()
 }));
+jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 
 import { execFile, execFileSync, execSync, spawn } from 'child_process';
+import { SessionWindowManager } from '../app';
 import { ContainerCatalog } from '../config/containerCatalog';
 import {
   bundledContainerDir,
@@ -41,6 +39,7 @@ import { LabView } from '../labview/labview';
 import { JupyterServerFactory } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import * as vm from 'vm';
@@ -48,8 +47,37 @@ import * as vm from 'vm';
 // Set by Electron.
 (process as any).resourcesPath = os.tmpdir();
 
+// Jupyter is ready.
+const answerAtOnce = (_url: unknown, respond: (response: unknown) => void) => {
+  process.nextTick(respond, { statusCode: 200, resume: jest.fn() });
+  return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
+};
+
 describe('a session window', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'));
+
+  const createCatalog = (cache = 'catalog.json') =>
+    new ContainerCatalog({
+      url: 'https://catalog.example.org/domains.json',
+      bundledDir: bundledContainerDir(),
+      cacheFile: path.join(directory, cache),
+      appVersion: '2.3.0',
+      fetchText: async () =>
+        JSON.stringify({
+          schemaVersion: 1,
+          domains: {
+            neuroimaging: {
+              title: 'neurodesk',
+              description: 'Neuroimaging tools',
+              registry: 'docker.io/vnmd/neurodesktop',
+              defaultVersion: '2026-12-18',
+              containerName: 'neurodesktop',
+              volumeMount: 'neurodesk-home',
+              defaultStorageMount: 'neurodesktop-storage'
+            }
+          }
+        })
+    });
 
   function createSession(factory = new JupyterServerFactory()) {
     const session: any = Object.assign(Object.create(SessionWindow.prototype), {
@@ -71,6 +99,7 @@ describe('a session window', () => {
   }
 
   beforeEach(() => {
+    (http.request as jest.Mock).mockImplementation(answerAtOnce);
     mockChild.removeAllListeners();
     jest.spyOn(userSettings, 'getValue').mockReturnValue(directory);
     const getValue = WorkspaceSettings.prototype.getValue;
@@ -128,28 +157,6 @@ describe('a session window', () => {
   );
 
   it('opens a file with the hosted catalog and after a restart', async () => {
-    const createCatalog = () =>
-      new ContainerCatalog({
-        url: 'https://catalog.example.org/domains.json',
-        bundledDir: bundledContainerDir(),
-        cacheFile: path.join(directory, 'catalog.json'),
-        appVersion: '2.3.0',
-        fetchText: async () =>
-          JSON.stringify({
-            schemaVersion: 1,
-            domains: {
-              neuroimaging: {
-                title: 'neurodesk',
-                description: 'Neuroimaging tools',
-                registry: 'docker.io/vnmd/neurodesktop',
-                defaultVersion: '2026-12-18',
-                containerName: 'neurodesktop',
-                volumeMount: 'neurodesk-home',
-                defaultStorageMount: 'neurodesktop-storage'
-              }
-            }
-          })
-      });
     const refreshed = createCatalog();
     await refreshed.refresh();
     for (const catalog of [refreshed, createCatalog()]) {
@@ -189,6 +196,84 @@ describe('a session window', () => {
     void server.stop().catch(() => undefined);
     const next = await factory.createServer({ workingDirectory: directory });
     await expect(next.server.started).resolves.toBe(true);
+  });
+
+  it('keeps a launch running when another file is opened', async () => {
+    const factory = new JupyterServerFactory();
+    const starting = createSession(factory);
+    starting._setProgress = jest.fn();
+    starting._showSessionFailure = jest.fn();
+    const other = createSession(factory);
+    const manager = new SessionWindowManager({ serverFactory: factory } as any);
+    manager.windows.push(starting);
+    jest.spyOn(manager, 'createNewEmptyWindow').mockReturnValue(other);
+    const refused = new Promise<Error>(resolve => {
+      other._setProgress = (_title: string, detail: string) =>
+        resolve(new Error(detail));
+      other._showSessionFailure = resolve;
+    });
+    // Jupyter does not answer yet, as during an image download.
+    (http.request as jest.Mock).mockImplementation(() => ({
+      on: jest.fn(),
+      setTimeout: jest.fn(),
+      end: jest.fn()
+    }));
+    const file = path.join(directory, 'third.ipynb');
+    fs.writeFileSync(file, '{}');
+    mockChild.kill.mockClear();
+
+    // Both files arrive at once.
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
+
+    expect((await refused).message).toContain('already running');
+    expect(starting._server.server.stopped).toBe(false);
+    expect(mockChild.kill).not.toHaveBeenCalled();
+    void starting._server.server.stop().catch(() => undefined);
+  });
+
+  it('frees the window when a launch fails', async () => {
+    const session = createSession();
+    const failed = new Promise(resolve => {
+      session._setProgress = resolve;
+      session._showSessionFailure = resolve;
+    });
+    session._serverFactory = {
+      createServer: async () => {
+        throw new Error('no engine');
+      }
+    };
+    const file = path.join(directory, 'fourth.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    expect(session.isLaunching).toBe(true);
+    await failed;
+    expect(session.isLaunching).toBe(false);
+  });
+
+  it('starts one of two launches that arrive at once', async () => {
+    const factory = new JupyterServerFactory();
+    const launches = await Promise.allSettled([
+      factory.createServer({ workingDirectory: directory }),
+      factory.createServer({ workingDirectory: directory })
+    ]);
+    expect(launches.map(({ status }) => status)).toEqual([
+      'fulfilled',
+      'rejected'
+    ]);
+    await (launches[0] as any).value.server.started;
+  });
+
+  it('starts when the catalog is refreshed during the launch', async () => {
+    const catalog = createCatalog('refresh.json');
+    setContainerCatalog(catalog);
+    const { server } = await new JupyterServerFactory().createServer({
+      workingDirectory: directory
+    });
+    expect(server.info.containerConfigName).toBe('neurodesk');
+    await catalog.refresh();
+    expect(catalog.getIds()).toEqual(['neuroimaging']);
+    await expect(server.started).resolves.toBe(true);
   });
 
   it('stays closed when it is closed right after its session', async () => {
