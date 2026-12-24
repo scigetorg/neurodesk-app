@@ -188,11 +188,6 @@ describe('a session window', () => {
     await expect(
       factory.createServer({ workingDirectory: directory })
     ).rejects.toThrow('already running');
-
-    (server as any)._nbServer = { ...mockChild, exitCode: 1, signalCode: null };
-    expect(server.stopped).toBe(true);
-    const next = await factory.createServer({ workingDirectory: directory });
-    await expect(next.server.started).resolves.toBe(true);
   });
 
   it('leaves a session alone that runs in another window', async () => {

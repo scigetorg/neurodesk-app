@@ -1133,15 +1133,9 @@ export class JupyterServer {
     return this._stopServer;
   }
 
-  /** Whether stop() was called, the launch failed, or the VM has ended. */
+  /** Whether stop() was called or the launch failed. */
   get stopped(): boolean {
-    // A container can outlive its launch process, a TinyRange VM cannot.
-    const hasExited =
-      this._nbServer?.exitCode != null || this._nbServer?.signalCode != null;
-    return (
-      this._stopServer !== null ||
-      (hasExited && this._info.engine === EngineType.TinyRange)
-    );
+    return this._stopServer !== null;
   }
 
   get started(): Promise<boolean> {
