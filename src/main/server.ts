@@ -938,8 +938,15 @@ export class JupyterServer {
         env: this._info.serverEnvVars,
         appTitle
       },
-      status => this._progressView?.setStartupProgress(status)
+      status => {
+        if (!this._stopping) {
+          this._progressView?.setStartupProgress(status);
+        }
+      }
     );
+    if (this._stopping) {
+      throw new LaunchCancelledError('The launch was cancelled');
+    }
     this._info.token = result.token;
     this._info.url = new URL(result.url);
     this._info.url.searchParams.set('token', result.token);
@@ -960,6 +967,13 @@ export class JupyterServer {
     if (this._startServer) {
       return this._startServer;
     }
+    if (this._stopping) {
+      this._startServer = Promise.reject(
+        new LaunchCancelledError('The launch was cancelled')
+      );
+      return this._startServer;
+    }
+    this._launching = true;
     // A legacy 'tinyrange' value is migrated on settings read; route it to
     // the native backend too in case one reaches here some other way.
     if (
@@ -971,6 +985,7 @@ export class JupyterServer {
           ? new LaunchCancelledError('The launch was cancelled')
           : error;
       });
+      this._trackLaunch();
       return this._startServer;
     }
     let started = false;
@@ -1121,6 +1136,9 @@ export class JupyterServer {
           });
 
         const onStdout = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stdout: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1147,6 +1165,9 @@ export class JupyterServer {
         };
 
         const onStderr = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stderr: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1240,8 +1261,21 @@ export class JupyterServer {
         });
       }
     );
+    this._trackLaunch();
 
     return this._startServer;
+  }
+
+  /** Whether a launch is in progress, so that there is something to cancel. */
+  get launching(): boolean {
+    return this._launching;
+  }
+
+  private _trackLaunch() {
+    const settled = () => {
+      this._launching = false;
+    };
+    this._startServer.then(settled, settled);
   }
 
   /**
@@ -1386,6 +1420,7 @@ export class JupyterServer {
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
   private _cancelStart?: () => void;
+  private _launching = false;
 
   /**
    * Show the image download, and let it run for as long as data arrives.
@@ -1575,7 +1610,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item = this._createServer(opts);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
     return item;
   }
@@ -1602,7 +1637,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
 
     log.debug('~ createServer ~ ', item);
@@ -1628,13 +1663,13 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       server.server
         .stop()
         .then(() => {
-          ArrayExt.removeAt(this._servers, idx);
+          this._removeServer(factoryId);
           res();
         })
         .catch(e => {
           log.error(e);
-          ArrayExt.removeAt(this._servers, idx);
-          rej();
+          this._removeServer(factoryId);
+          rej(e);
         });
     });
     server.closing = promise;
@@ -1734,7 +1769,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     return count;
   }
 
-  private _removeFailedServer(factoryId: number): void {
+  private _removeServer(factoryId: number): void {
     let idx = this._getServerIdx(factoryId);
     if (idx < 0) {
       return;
