@@ -20,7 +20,8 @@ const ALLOWED_MAIN_MESSAGES = new Set<string>([
   EventTypeMain.ShowWelcomeView,
   EventTypeMain.ShowLogs,
   EventTypeMain.ShowServerSettings,
-  EventTypeMain.HideProgressView
+  EventTypeMain.HideProgressView,
+  EventTypeMain.CancelSessionLaunch
 ]);
 
 contextBridge.exposeInMainWorld('electronAPI', {

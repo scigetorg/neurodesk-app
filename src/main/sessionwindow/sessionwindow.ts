@@ -31,7 +31,13 @@ import {
   LightThemeBGColor
 } from '../utils';
 import { isTrustedDialogSender } from '../dialog/themedwindow';
-import { IServerFactory, JupyterServer, JupyterServerFactory } from '../server';
+import {
+  ImageDownloadError,
+  IServerFactory,
+  JupyterServer,
+  JupyterServerFactory,
+  LaunchCancelledError
+} from '../server';
 import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
 import { SettingsDialog } from '../settingsdialog/settingsdialog';
@@ -156,7 +162,9 @@ export class SessionWindow implements IDisposable {
       this._sessionConfig.token = serverInfo.token;
       this._sessionConfig.url = serverInfo.url;
     } catch (error) {
-      captureLocalSessionStartup(engineType, true);
+      if (!(error instanceof LaunchCancelledError)) {
+        captureLocalSessionStartup(engineType, true);
+      }
       throw error;
     }
 
@@ -192,7 +200,9 @@ export class SessionWindow implements IDisposable {
         );
       } else {
         // Local Lab session - start it
-        this._createSessionForLocal(this._sessionConfig);
+        this._createSessionForLocal(this._sessionConfig).catch(error =>
+          this._showSessionFailure(error)
+        );
       }
     } else {
       this._updateContentView();
@@ -227,15 +237,20 @@ export class SessionWindow implements IDisposable {
         return clearSession(this._labView.view.webContents.session);
       }
     } else {
-      if (!this._server?.server) {
+      const stopped = this._server;
+      if (!stopped?.server) {
         return;
       }
 
       try {
-        await this._server.server.stop();
+        await stopped.server.stop();
       } finally {
-        this._server = null;
-        if (this._labView) {
+        // Another session may have started while this one was stopping.
+        const isCurrent = this._server === stopped;
+        if (isCurrent) {
+          this._server = null;
+        }
+        if (isCurrent && this._labView) {
           if (!this._window.isDestroyed()) {
             this._window.contentView.removeChildView(this._labView.view);
           }
@@ -251,6 +266,7 @@ export class SessionWindow implements IDisposable {
       return this._disposePromise;
     }
 
+    this._disposed = true;
     this._disposePromise = Promise.resolve()
       .then(() => {
         this._evm.dispose();
@@ -583,6 +599,16 @@ export class SessionWindow implements IDisposable {
         try {
           await this._createServerForSession(this._progressView);
         } catch (error) {
+          if (this._disposed) {
+            return;
+          }
+          if (
+            error instanceof LaunchCancelledError ||
+            error instanceof ImageDownloadError
+          ) {
+            this._showSessionFailure(error);
+            return;
+          }
           this._showProgressView(
             `Failed to create session!\nCheck if ${
               this._engineType === 'crumblecracker'
@@ -803,6 +829,32 @@ export class SessionWindow implements IDisposable {
     );
 
     this._evm.registerEventHandler(
+      EventTypeMain.CancelSessionLaunch,
+      async event => {
+        if (event.sender !== this._progressView?.view?.view?.webContents) {
+          return;
+        }
+
+        // The launch may have ended while the click was on its way.
+        const cancelled = this._server;
+        if (!cancelled?.server.launching) {
+          return;
+        }
+
+        this._setProgress('Cancelling the download', '', true);
+        try {
+          await cancelled.server.stop();
+        } catch (error) {
+          log.error('Failed to clean up after cancelling the launch:', error);
+        } finally {
+          if (this._server === cancelled) {
+            this._server = null;
+          }
+        }
+      }
+    );
+
+    this._evm.registerEventHandler(
       EventTypeMain.ShowServerSettings,
       async event => {
         if (
@@ -861,7 +913,22 @@ export class SessionWindow implements IDisposable {
     return this._sessionConfigChanged;
   }
 
+  private _removeWelcomeView() {
+    if (!this._welcomeView) {
+      return;
+    }
+    this._window.contentView.removeChildView(this._welcomeView.view);
+    // removeChildView only detaches; the webContents is not destroyed for
+    // us (electron/electron#42884), and the welcome view is rebuilt on
+    // return, so close it to free its renderer.
+    if (!this._welcomeView.view.webContents.isDestroyed()) {
+      this._welcomeView.view.webContents.close();
+    }
+    this._welcomeView = null;
+  }
+
   private _updateContentView() {
+    this._removeWelcomeView();
     if (this._contentViewType === ContentViewType.Welcome) {
       this._titleBarView.showServerStatus(false);
       if (this._labView) {
@@ -874,16 +941,6 @@ export class SessionWindow implements IDisposable {
       this.titleBarView.setTitle('Welcome');
       this._window.setTitle('Welcome');
     } else {
-      if (this._welcomeView) {
-        this._window.contentView.removeChildView(this._welcomeView.view);
-        // removeChildView only detaches; the webContents is not destroyed for
-        // us (electron/electron#42884), and the welcome view is rebuilt on
-        // return, so close it to free its renderer.
-        if (!this._welcomeView.view.webContents.isDestroyed()) {
-          this._welcomeView.view.webContents.close();
-        }
-        this._welcomeView = null;
-      }
       this._loadLabView();
     }
 
@@ -984,27 +1041,9 @@ export class SessionWindow implements IDisposable {
 
     this._disposeSession()
       .then(() => {
-        this._createSessionForLocal(sessionConfig).catch(error => {
-          this._setProgress(
-            'Failed to create session',
-            `<div class="message-row error-message">${escapeHtml(
-              String(error)
-            )}</div>
-          <div class="message-row">
-            <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
-            &nbsp;|&nbsp;
-            <a href="javascript:void(0);" onclick="sendMessageToMain('${
-              EventTypeMain.ShowLogs
-            }')">Show logs</a>
-          </div>
-          <div class="message-row">
-            <a href="javascript:void(0);" onclick="sendMessageToMain('${
-              EventTypeMain.ShowWelcomeView
-            }')">Go to Welcome Page</a>
-          </div>`,
-            false
-          );
-        });
+        this._createSessionForLocal(sessionConfig).catch(error =>
+          this._showSessionFailure(error)
+        );
       })
       .catch(error => this._reportSessionStopFailure(error));
   }
@@ -1036,27 +1075,9 @@ export class SessionWindow implements IDisposable {
 
       this._disposeSession()
         .then(() => {
-          this._createSessionForLocal(sessionConfig).catch(error => {
-            this._setProgress(
-              'Failed to create session',
-              `<div class="message-row error-message">${escapeHtml(
-                String(error)
-              )}</div>
-            <div class="message-row">
-              <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
-              &nbsp;|&nbsp;
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${
-                EventTypeMain.ShowLogs
-              }')">Show logs</a>
-            </div>
-            <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${
-                EventTypeMain.ShowWelcomeView
-              }')">Go to Welcome Page</a>
-            </div>`,
-              false
-            );
-          });
+          this._createSessionForLocal(sessionConfig).catch(error =>
+            this._showSessionFailure(error)
+          );
         })
         .catch(error => this._reportSessionStopFailure(error));
     }
@@ -1197,6 +1218,38 @@ export class SessionWindow implements IDisposable {
     }
   }
 
+  private _showSessionFailure(error: Error) {
+    if (this._disposed) {
+      return;
+    }
+    if (error instanceof LaunchCancelledError) {
+      this._showWelcomeView();
+      return;
+    }
+
+    this._showProgressView(
+      error instanceof ImageDownloadError
+        ? 'The image download failed'
+        : 'Failed to create session',
+      `<div class="message-row error-message">${escapeHtml(
+        String(error.message || error)
+      )}</div>
+      <div class="message-row">
+        <a href="javascript:void(0);" onclick="copyErrorLog(this)">Copy error log</a>
+        &nbsp;|&nbsp;
+        <a href="javascript:void(0);" onclick="sendMessageToMain('${
+          EventTypeMain.ShowLogs
+        }')">Show logs</a>
+      </div>
+      <div class="message-row">
+        <a href="javascript:void(0);" onclick="sendMessageToMain('${
+          EventTypeMain.ShowWelcomeView
+        }')">Go to Welcome Page</a>
+      </div>`,
+      false
+    );
+  }
+
   private _showWelcomeView() {
     this._progressView.clearChildProcessLog();
     this._hideProgressView();
@@ -1258,6 +1311,7 @@ export class SessionWindow implements IDisposable {
   private _server: JupyterServerFactory.IFactoryItem;
   private _remoteServerSelectDialog: RemoteServerSelectDialog;
   private _disposePromise: Promise<void>;
+  private _disposed = false;
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _engineType: EngineType;

@@ -20,7 +20,8 @@ const ALLOWED = [
   EventTypeMain.ShowWelcomeView,
   EventTypeMain.ShowLogs,
   EventTypeMain.ShowServerSettings,
-  EventTypeMain.HideProgressView
+  EventTypeMain.HideProgressView,
+  EventTypeMain.CancelSessionLaunch
 ];
 
 beforeEach(() => send.mockClear());

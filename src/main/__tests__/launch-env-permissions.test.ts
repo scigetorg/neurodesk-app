@@ -1,6 +1,7 @@
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn(),
+  spawn: jest.fn(),
   execFileSync: jest.fn().mockReturnValue('')
 }));
 // The server poll answers 200 at once so start() resolves without a network.
@@ -17,8 +18,9 @@ jest.mock('http', () => ({
   })
 }));
 
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 import log from 'electron-log';
 import * as os from 'os';
 import * as path from 'path';
@@ -35,7 +37,7 @@ import {
 } from '../server';
 
 const fs = jest.requireActual('fs');
-const execFileMock = (execFile as unknown) as jest.Mock;
+const spawnMock = (spawn as unknown) as jest.Mock;
 const posix = process.platform !== 'win32';
 const TOKEN = 'jlab:srvr:0123456789abcdef';
 
@@ -244,17 +246,19 @@ describe('buildLaunchEnv', () => {
       jest
         .spyOn(userSettings, 'getValue')
         .mockImplementation(key => settings[key]);
-      execFileMock.mockReset();
-      execFileMock.mockImplementation((file: string, options: any) => {
-        // Read the script now: start() deletes it once the server is up.
-        launched.push({ script: fs.readFileSync(file, 'utf8'), options });
-        const child: any = new EventEmitter();
-        child.stdout = new EventEmitter();
-        child.stderr = new EventEmitter();
-        child.pid = 4242;
-        child.kill = jest.fn();
-        return child;
-      });
+      spawnMock.mockReset();
+      spawnMock.mockImplementation(
+        (file: string, _args: string[], options: any) => {
+          // Read the script now: start() deletes it once the server is up.
+          launched.push({ script: fs.readFileSync(file, 'utf8'), options });
+          const child: any = new EventEmitter();
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.pid = 4242;
+          child.kill = jest.fn();
+          return child;
+        }
+      );
     });
 
     afterEach(() => {
