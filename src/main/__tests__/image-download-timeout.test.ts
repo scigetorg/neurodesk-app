@@ -30,6 +30,7 @@ import {
   LaunchCancelledError
 } from '../server';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -237,6 +238,80 @@ describe('time limits while an image downloads', () => {
       expect(failure).toBeInstanceOf(LaunchCancelledError);
       expect(spawned).not.toHaveBeenCalled();
     });
+  });
+
+  it('stops at a round size, which Docker prints without decimals', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await print('c606c8e8b92d: Downloading [==>  ]  2GB/5.2GB');
+    await wait(11);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+  });
+
+  it('reports a reason that arrives after the script has ended', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    mockChild.emit('exit', 1, null);
+    mockChild.stderr.write('toomanyrequests: rate limit');
+    await jest.advanceTimersByTimeAsync(0);
+    mockChild.emit('close', 1, null);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    expect(failure!.message).toBe('toomanyrequests: rate limit');
+  });
+
+  it('does not wait for a process that holds the output open', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    mockChild.emit('exit', 1, null);
+    await wait(0.25);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+  });
+
+  it('handles a failure once when the time limit passes after the script ended', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await jest.advanceTimersByTimeAsync(10 * MINUTE - 1500);
+    ((execFile as unknown) as jest.Mock).mockClear();
+    mockChild.emit('exit', 1, null);
+    await wait(1);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows only what TinyRange said after the download began', async () => {
+    launch(EngineType.TinyRange);
+    // Windows prints the script first.
+    await print('C:\\Temp> tinyrange.exe login --oci docker.io/vnmd/a:1');
+    mockChild.stderr.write(
+      'https://reg.test/v2/a/blobs/sha256:e32f  9% |█ | (100/2800 MB, 1 kB/s)\r' +
+        'level=ERROR msg=fatal err="unexpected EOF"\n'
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    mockChild.emit('exit', 1, null);
+    await wait(1);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    expect(failure!.message).toBe('level=ERROR msg=fatal err="unexpected EOF"');
+  });
+
+  it('leaves the progress view alone once Jupyter answers', async () => {
+    const view = { setProgress: jest.fn(), setChildProcessLog: jest.fn() };
+    const request = (http.request as unknown) as jest.Mock;
+    const original = request.getMockImplementation();
+    request.mockImplementation((_url, onResponse) => {
+      onResponse({ statusCode: 200, resume: jest.fn() });
+      return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
+    });
+    const server = launch(EngineType.TinyRange);
+    (server as any)._progressView = view;
+    await wait(1);
+    request.mockImplementation(original!);
+    await expect(server.started).resolves.toBe(true);
+    await print(
+      'https://reg.test/v2/a/blobs/sha256:e32f  9% |█ | (100/2800 MB, 1 kB/s)'
+    );
+    expect(view.setProgress).not.toHaveBeenCalled();
+    expect(view.setChildProcessLog).toHaveBeenCalled();
   });
 
   it('ignores the script text that Windows prints', async () => {

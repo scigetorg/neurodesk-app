@@ -204,6 +204,7 @@ describe('ending a launch', () => {
     const { launch, send, titles } = await launchInWindow();
     await print('[neurodesk-app] Image download started');
     mockChild.emit('exit', 1, null);
+    mockChild.emit('close', 1, null);
     await launch;
     await send(EventTypeMain.CancelSessionLaunch);
     expect(titles[titles.length - 1]).toBe('The image download failed');
