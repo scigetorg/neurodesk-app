@@ -551,7 +551,6 @@ export class SessionWindow implements IDisposable {
         }
 
         captureMiniAppSelection(miniAppId, 'local');
-        this._beginLaunch();
 
         this._showProgressView(
           'Creating new session',
@@ -578,6 +577,7 @@ export class SessionWindow implements IDisposable {
         let engineName =
           this._engineType.charAt(0).toUpperCase() + this._engineType.slice(1);
 
+        this._beginLaunch();
         try {
           try {
             await this._createServerForSession(this._progressView);
@@ -671,6 +671,10 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        if (this._isLaunching) {
+          return;
+        }
+
         captureMiniAppSelection(miniAppId, 'remote');
 
         this._selectRemoteServerUrl(remoteUrls);
@@ -688,6 +692,10 @@ export class SessionWindow implements IDisposable {
 
         this._remoteServerSelectDialog.window.close();
         this._remoteServerSelectDialog = null;
+
+        if (this._isLaunching) {
+          return;
+        }
 
         this._createSessionForRemoteUrl(
           remoteUrl,
@@ -1048,6 +1056,10 @@ export class SessionWindow implements IDisposable {
   }
 
   handleOpenFilesOrFolders(fileOrFolders?: string[]) {
+    if (this._isLaunching) {
+      return;
+    }
+
     const sessionConfig = SessionConfig.createLocalForFilesOrFolders(
       fileOrFolders
     );

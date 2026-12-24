@@ -322,7 +322,7 @@ describe('ending a launch', () => {
     const { launch, launchAgain, send, session } = await launchInWindow();
     const { server } = session._server;
     (spawn as jest.Mock).mockClear();
-    await launchAgain();
+    void launchAgain();
     await settle();
     expect(spawn).not.toHaveBeenCalled();
     expect(session._server.server).toBe(server);
@@ -331,6 +331,53 @@ describe('ending a launch', () => {
     finishRemoval();
     await Promise.all([cancelling, launch]);
     expect(server.stopped).toBe(true);
+    void launchAgain();
+    await settle();
+    expect(spawn).toHaveBeenCalled();
+  });
+
+  it('keeps the launch when a remote server or a file is chosen', async () => {
+    const { launch, send, session } = await launchInWindow();
+    const { server } = session._server;
+    const connect = jest.fn();
+    session._createSessionForRemoteUrl = connect;
+    const close = jest.fn();
+    session._remoteServerSelectDialog = {
+      window: {
+        webContents: session._progressView.view.view.webContents,
+        close
+      }
+    };
+    await send(EventTypeMain.SetRemoteServerOptions, 'https://example.org/lab');
+    expect(close).toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+
+    const file = path.join(directory, 'chosen.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    await settle();
+    expect(server.stopped).toBe(false);
+    expect(session._server.server).toBe(server);
+
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+  });
+
+  it('can launch again after the settings could not be read', async () => {
+    const { launch, launchAgain, send, session } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+    const read = jest
+      .spyOn(WorkspaceSettings.prototype, 'read')
+      .mockImplementation(() => {
+        throw new Error('broken settings');
+      });
+    await expect(launchAgain()).rejects.toThrow('broken settings');
+    read.mockRestore();
+    expect(session.isLaunching).toBe(false);
+    (spawn as jest.Mock).mockClear();
     void launchAgain();
     await settle();
     expect(spawn).toHaveBeenCalled();
