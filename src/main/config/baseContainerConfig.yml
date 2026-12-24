@@ -12,6 +12,7 @@ commonLaunchArgs:
   - '-e GRANT_SUDO=yes'
   - '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager'
   - '-e NEURODESK_STORAGE_MOUNT={storageMount}'
+  - '-e JUPYTER_TOKEN'
 
 # Engine-specific configurations.
 #
@@ -49,7 +50,7 @@ launchArgs:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
         - '-p 127.0.0.1:{port}:{containerPort}'
-        - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
+        - '-e NB_UID=1000 -e NB_GID=1000 -v "{storageDir}":/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
         - '--network bridge:{podmanNetworkOpts}'
         - '--add-host=host.docker.internal:!HOST_GATEWAY_IP! -e OLLAMA_HOST="http://host.docker.internal:11434"'
@@ -59,7 +60,7 @@ launchArgs:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
         - '-p 127.0.0.1:{port}:{containerPort}'
-        - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
+        - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v "{storageDir}":/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
         - '--network bridge:{podmanNetworkOpts}'
         - '--add-host=host.docker.internal:${HOST_GATEWAY_IP} -e OLLAMA_HOST="http://host.docker.internal:11434"'
@@ -71,7 +72,7 @@ launchArgs:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
         - '-p 127.0.0.1:{port}:{containerPort}'
-        - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
+        - '-e NB_UID=1000 -e NB_GID=1000 -v "{storageDir}":/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
         - '--add-host=host.docker.internal:!HOST_GATEWAY_IP! -e OLLAMA_HOST="http://host.docker.internal:11434"'
     unix:
@@ -80,7 +81,7 @@ launchArgs:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
         - '-p 127.0.0.1:{port}:{containerPort}'
-        - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
+        - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v "{storageDir}":/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
         - '--add-host=host.docker.internal:${HOST_GATEWAY_IP} -e OLLAMA_HOST="http://host.docker.internal:11434"'
 
@@ -106,11 +107,12 @@ conditionalRunArgs:
 
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # {serverPort} resolves to {containerPort} (8888).
+# Token is passed via the JUPYTER_TOKEN env var (not CLI args) to keep it out
+# of process listings and host launch scripts on Docker/Podman.
 defaultServerArgs:
   - "start.sh jupyter lab --ServerApp.password=''"
   - '--no-browser'
   - '--expose-app-in-browser'
-  - "--ServerApp.token='{token}'"
   - '--ServerApp.port={serverPort}'
   - '--LabApp.quit_button=False'
   - '--NotebookIntelligence.github_access_token=remember'

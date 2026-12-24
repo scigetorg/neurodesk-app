@@ -8,6 +8,7 @@ import { appData } from '../config/appdata';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { EventManager } from '../eventmanager';
 import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
+import { toInlineScriptJson } from '../welcomeview/miniapps';
 
 export class RemoteServerSelectDialog {
   constructor(options: RemoteServerSelectDialog.IOptions) {
@@ -121,7 +122,7 @@ export class RemoteServerSelectDialog {
       </div>
 
       <script>
-        let recentServers = <%- JSON.stringify(recentServers) %>;
+        let recentServers = <%- recentServersJson %>;
         const serverUrlInput = document.getElementById('server-url');
         const persistSessionDataCheckbox = document.getElementById('persist-session-data');
         const serverList = document.getElementById('server-list');
@@ -163,9 +164,18 @@ export class RemoteServerSelectDialog {
             menuItem.addEventListener('click', () => {
               onRecentServerClicked(menuItem, index);
             });
-            menuItem.innerHTML = server.url + \`<svg class="delete-button" version="2.0" slot="end" onclick="onDeleteRecentRemoteURLClicked(event, \$\{index\})">
-                <use href="#circle-xmark" />
-              </svg>\`;
+            menuItem.append(document.createTextNode(String(server.url || '')));
+            const deleteSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            deleteSvg.setAttribute('class', 'delete-button');
+            deleteSvg.setAttribute('version', '2.0');
+            deleteSvg.setAttribute('slot', 'end');
+            const useEl = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+            useEl.setAttribute('href', '#circle-xmark');
+            deleteSvg.append(useEl);
+            deleteSvg.addEventListener('click', (event) => {
+              onDeleteRecentRemoteURLClicked(event, index);
+            });
+            menuItem.append(deleteSvg);
             fragment.append(menuItem);
           });
 
@@ -258,7 +268,7 @@ export class RemoteServerSelectDialog {
       </script>
         `;
     this._pageBody = ejs.render(template, {
-      recentServers,
+      recentServersJson: toInlineScriptJson(recentServers),
       persistSessionData
     });
 

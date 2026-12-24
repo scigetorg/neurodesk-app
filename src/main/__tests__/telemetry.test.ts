@@ -10,6 +10,7 @@ jest.mock('posthog-node', () => ({
 import {
   buildScrubList,
   collectContext,
+  sanitizeEventBeforeSend,
   sanitizeProperties,
   scrubString
 } from '../telemetry';
@@ -168,6 +169,81 @@ describe('scrubString', () => {
       '~/repos/file.ts'
     );
   });
+
+  it('scrubs a path written with other separators or in another case', () => {
+    const windowsHome = ['C:\\Users\\Alice'];
+    for (const written of [
+      'C:/Users/Alice',
+      'c:\\users\\alice',
+      'C:\\\\Users\\\\Alice'
+    ]) {
+      expect(scrubString(`${written}/study`, windowsHome)).toBe('~/study');
+    }
+  });
+
+  it('scrubs a home folder inside a file URL', () => {
+    expect(scrubString('file:///C:/Users/Alice/x', ['C:\\Users\\Alice'])).toBe(
+      'file:///~/x'
+    );
+    expect(scrubString('file:///home/alice/x', ['/home/alice'])).toBe(
+      'file:~/x'
+    );
+  });
+
+  it('scrubs a very long run of slashes quickly', () => {
+    const start = Date.now();
+    scrubString('/'.repeat(100000), ['/home/alice']);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
+  it('scrubs every token parameter that the app knows', () => {
+    expect(
+      scrubString(
+        'https://h.org/?access_token=a&api_key=b&auth_token=c&x=1',
+        []
+      )
+    ).toBe(
+      'https://h.org/?access_token=<token>&api_key=<token>&auth_token=<token>&x=1'
+    );
+  });
+
+  it('scrubs URL token query parameters and Basic Auth credentials', () => {
+    expect(
+      scrubString(
+        'Failed connecting to https://alice:s3cr3t@play.example.org/lab?token=topsecret123&foo=bar',
+        scrubList
+      )
+    ).toBe(
+      'Failed connecting to https://<redacted>@play.example.org/lab?token=<token>&foo=bar'
+    );
+  });
+});
+
+describe('sanitizeEventBeforeSend', () => {
+  it('recursively scrubs autocaptured exception payloads', () => {
+    const raw = {
+      event: '$exception',
+      properties: {
+        $exception_list: [
+          {
+            value:
+              'Failed at /Users/testuser/secret.ipynb with https://user:pw@host/lab?token=abc999 and jlab:srvr:deadbeef',
+            stacktrace: {
+              frames: [{ filename: '/Users/testuser/project/app.ts' }]
+            }
+          }
+        ]
+      }
+    };
+
+    const sanitized = sanitizeEventBeforeSend(raw, ['/Users/testuser']);
+    const serialized = JSON.stringify(sanitized);
+    expect(serialized).not.toContain('/Users/testuser');
+    expect(serialized).not.toContain('user:pw');
+    expect(serialized).not.toContain('abc999');
+    expect(serialized).not.toContain('deadbeef');
+    expect(serialized).toContain('~/project/app.ts');
+  });
 });
 
 describe('collectContext', () => {
@@ -224,7 +300,9 @@ describe('mini app selection telemetry', () => {
         expect(PostHog).toHaveBeenCalledWith('packaged-test-key', {
           host: 'https://posthog.example',
           enableExceptionAutocapture: true,
-          fetch: expect.any(Function)
+          fetch: expect.any(Function),
+          // eslint-disable-next-line camelcase
+          before_send: expect.any(Function)
         });
         expect(log.info).toHaveBeenCalledWith('Telemetry configuration', {
           apiKey: 'configured',

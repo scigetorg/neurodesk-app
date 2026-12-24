@@ -52,7 +52,14 @@ export const clipboard = {
 
 export const ipcMain = {
   on: jest.fn(),
-  handle: jest.fn()
+  handle: jest.fn(),
+  removeListener: jest.fn(),
+  removeHandler: jest.fn()
+};
+
+export const shell = {
+  openExternal: jest.fn(),
+  openPath: jest.fn()
 };
 
 export const nativeTheme = {
@@ -68,5 +75,6 @@ export default {
   Menu,
   clipboard,
   ipcMain,
+  shell,
   nativeTheme
 };

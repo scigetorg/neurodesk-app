@@ -16,6 +16,14 @@ let onClearChildProcessLogListener: ClearChildProcessLogListener;
 let onShowProgressListener: ShowProgressListener;
 let onStartupProgressListener: (status: IStartupProgress) => void;
 
+const ALLOWED_MAIN_MESSAGES = new Set<string>([
+  EventTypeMain.ShowWelcomeView,
+  EventTypeMain.ShowLogs,
+  EventTypeMain.ShowServerSettings,
+  EventTypeMain.HideProgressView,
+  EventTypeMain.CancelSessionLaunch
+]);
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppConfig: () => {
     return {
@@ -40,8 +48,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   copyToClipboard: (text: string) => {
     ipcRenderer.send(EventTypeMain.CopyToClipboard, text);
   },
-  sendMessageToMain: (message: string, ...args: any[]) => {
-    ipcRenderer.send(message, ...args);
+  sendMessageToMain: (message: string) => {
+    if (ALLOWED_MAIN_MESSAGES.has(message)) {
+      ipcRenderer.send(message);
+    }
   }
 });
 

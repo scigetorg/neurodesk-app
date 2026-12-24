@@ -1,4 +1,4 @@
-jest.mock('../telemetry', () => ({}));
+jest.mock('../telemetry', () => ({ captureMiniAppSelection: jest.fn() }));
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn()
@@ -6,12 +6,19 @@ jest.mock('child_process', () => ({
 import { execFile } from 'child_process';
 import { dialog } from 'electron';
 import log from 'electron-log';
+import { EventTypeMain } from '../eventtypes';
 import { JupyterServer } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 const containerRemovals = () =>
-  (execFile as jest.Mock).mock.calls.filter(([command]) =>
-    command.endsWith('docker rm -f test')
+  (execFile as jest.Mock).mock.calls.filter(
+    ([command, args]) =>
+      command === 'docker' &&
+      Array.isArray(args) &&
+      args.join(' ') === 'rm -f test'
   );
 
 describe('shutdown ownership', () => {
@@ -38,7 +45,7 @@ describe('shutdown ownership', () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     expect(containerRemovals()).toHaveLength(1);
-    const [, options, callback] = containerRemovals()[0];
+    const [, , options, callback] = containerRemovals()[0];
     expect(options).toMatchObject({
       timeout: 10000
     });
@@ -74,7 +81,7 @@ describe('shutdown ownership', () => {
     const assertion = rejects
       ? expect(pending).rejects.toBe(error)
       : expect(pending).resolves.toBeUndefined();
-    const [, , callback] = containerRemovals()[0];
+    const [, , , callback] = containerRemovals()[0];
     callback(error, '', stderr);
     await assertion;
   });
@@ -134,5 +141,67 @@ describe('window close event boundary', () => {
       'Failed to dispose session window:',
       failure
     );
+  });
+});
+
+describe('welcome page events', () => {
+  const welcomePage = {};
+  const labPage = {};
+
+  function createWindow(contentViewType: string) {
+    const handlers: Record<string, any> = {};
+    const started = jest.fn();
+    const instance = Object.assign(Object.create(SessionWindow.prototype), {
+      _contentViewType: contentViewType,
+      _evm: {
+        registerEventHandler: (type: string, handler: any) =>
+          (handlers[type] = handler)
+      },
+      _labView: { view: { webContents: labPage } },
+      _progressView: {
+        clearChildProcessLog: () => {
+          started();
+          throw new Error('stop here');
+        }
+      },
+      _welcomeView: { view: { webContents: welcomePage } },
+      _window: { on: jest.fn() },
+      _handleFileOrFolderOpenSession: started,
+      _selectRemoteServerUrl: started
+    });
+    instance._registerListeners();
+    return {
+      started,
+      send: (type: EventTypeMain, sender: any) =>
+        handlers[type]({ sender }, []).catch(() => undefined)
+    };
+  }
+
+  it.each([
+    EventTypeMain.CreateNewSession,
+    EventTypeMain.CreateNewRemoteSession,
+    EventTypeMain.OpenFile,
+    EventTypeMain.OpenFileOrFolder,
+    EventTypeMain.OpenFolder
+  ])('accepts %s from the welcome page only', async type => {
+    const lab = createWindow('lab');
+    await lab.send(type, labPage);
+    expect(lab.started).not.toHaveBeenCalled();
+
+    const welcome = createWindow('welcome');
+    await welcome.send(type, welcomePage);
+    expect(welcome.started).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('launch script clean-up', () => {
+  it('removes the script together with its folder', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sciget_app'));
+    const script = path.join(directory, 'launch.sh');
+    fs.writeFileSync(script, '');
+    const server = Object.create(JupyterServer.prototype);
+    server._launchScriptPath = script;
+    server._cleanupLaunchScript();
+    expect(fs.existsSync(directory)).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { getUserDataDir, getUserHomeDir } from '../utils';
+import { getUserDataDir, getUserHomeDir, writePrivateFileSync } from '../utils';
 
 export const DEFAULT_WIN_WIDTH = 1024;
 export const DEFAULT_WIN_HEIGHT = 768;
@@ -55,6 +55,98 @@ export enum CtrlWBehavior {
 }
 
 export type KeyValueMap = { [key: string]: string };
+
+const ENGINE_TYPES = new Set<string>(Object.values(EngineType));
+const CVMFS_MODES = new Set<string>(Object.values(CvmfsMode));
+const STARTUP_MODES = new Set<string>(Object.values(StartupMode));
+const THEME_TYPES = new Set<string>(Object.values(ThemeType));
+const LOG_LEVELS = new Set<string>(Object.values(LogLevel));
+const CTRL_W_BEHAVIORS = new Set<string>(Object.values(CtrlWBehavior));
+const TELEMETRY_CONSENTS = new Set<string>(Object.values(TelemetryConsent));
+const FORBIDDEN_ENV_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isValidEngineType(value: unknown): value is EngineType {
+  return typeof value === 'string' && ENGINE_TYPES.has(value);
+}
+
+export function isValidCvmfsMode(value: unknown): value is CvmfsMode {
+  return typeof value === 'string' && CVMFS_MODES.has(value);
+}
+
+export function isValidStartupMode(value: unknown): value is StartupMode {
+  return typeof value === 'string' && STARTUP_MODES.has(value);
+}
+
+export function isValidThemeType(value: unknown): value is ThemeType {
+  return typeof value === 'string' && THEME_TYPES.has(value);
+}
+
+export function isValidLogLevel(value: unknown): value is LogLevel {
+  return typeof value === 'string' && LOG_LEVELS.has(value);
+}
+
+export function isValidCtrlWBehavior(value: unknown): value is CtrlWBehavior {
+  return typeof value === 'string' && CTRL_W_BEHAVIORS.has(value);
+}
+
+export function isValidTelemetryConsent(
+  value: unknown
+): value is TelemetryConsent {
+  return typeof value === 'string' && TELEMETRY_CONSENTS.has(value);
+}
+
+export function sanitizeServerEnvVars(value: unknown): KeyValueMap {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const result: KeyValueMap = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      typeof k === 'string' &&
+      k.length > 0 &&
+      !FORBIDDEN_ENV_KEYS.has(k) &&
+      typeof v === 'string'
+    ) {
+      result[k] = v;
+    }
+  }
+  return result;
+}
+
+function isValidSettingValue(key: SettingType, value: unknown): boolean {
+  switch (key) {
+    case SettingType.engineType:
+      return isValidEngineType(value);
+    case SettingType.cvmfsMode:
+      return isValidCvmfsMode(value);
+    case SettingType.startupMode:
+      return isValidStartupMode(value);
+    case SettingType.theme:
+      return isValidThemeType(value);
+    case SettingType.logLevel:
+      return isValidLogLevel(value);
+    case SettingType.ctrlWBehavior:
+      return isValidCtrlWBehavior(value);
+    case SettingType.telemetryConsent:
+      return isValidTelemetryConsent(value);
+    case SettingType.serverEnvVars:
+      return (
+        typeof value === 'object' && value !== null && !Array.isArray(value)
+      );
+    case SettingType.serverArgs:
+    case SettingType.defaultWorkingDirectory:
+    case SettingType.neurodesktopStorageDirectory:
+      return typeof value === 'string';
+    case SettingType.checkForUpdatesAutomatically:
+    case SettingType.installUpdatesAutomatically:
+    case SettingType.syncJupyterLabTheme:
+    case SettingType.showNewsFeed:
+    case SettingType.overrideDefaultServerArgs:
+      return typeof value === 'boolean';
+    default:
+      return false;
+  }
+}
 
 export enum SettingType {
   checkForUpdatesAutomatically = 'checkForUpdatesAutomatically',
@@ -135,11 +227,12 @@ export class UserSettings {
 
       defaultWorkingDirectory: new Setting<string>(''),
       neurodesktopStorageDirectory: new Setting<string>(''),
-      serverArgs: new Setting<string>('', { wsOverridable: true }),
-      overrideDefaultServerArgs: new Setting<boolean>(false, {
-        wsOverridable: true
-      }),
-      serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
+      // Launch-affecting settings are never workspace-overridable so opening
+      // an untrusted folder with .jupyter/desktop-settings.json cannot alter
+      // host execution env vars or container mounts.
+      serverArgs: new Setting<string>(''),
+      overrideDefaultServerArgs: new Setting<boolean>(false),
+      serverEnvVars: new Setting<KeyValueMap>({}),
       engineType: new Setting<EngineType>(EngineType.Docker),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),
@@ -173,9 +266,15 @@ export class UserSettings {
 
     for (let key in SettingType) {
       if (key in jsonData) {
+        const settingKey = key as SettingType;
+        if (!isValidSettingValue(settingKey, jsonData[key])) {
+          continue;
+        }
         const setting = this._settings[key];
         setting.value =
-          key === SettingType.engineType && jsonData[key] === 'tinyrange'
+          settingKey === SettingType.serverEnvVars
+            ? sanitizeServerEnvVars(jsonData[key])
+            : key === SettingType.engineType && jsonData[key] === 'tinyrange'
             ? EngineType.CrumbleCracker
             : jsonData[key];
       }
@@ -193,7 +292,10 @@ export class UserSettings {
       }
     }
 
-    fs.writeFileSync(userSettingsPath, JSON.stringify(userSettings, null, 2));
+    writePrivateFileSync(
+      userSettingsPath,
+      JSON.stringify(userSettings, null, 2)
+    );
   }
 
   get resolvedWorkingDirectory(): string {
@@ -270,11 +372,9 @@ export class WorkspaceSettings extends UserSettings {
       }
     }
 
-    // Write when there is something to persist, or when a previous file needs
-    // to be cleared. mkdir is unconditional: recursive mode is a no-op when the
-    // directory already exists, and an existsSync guard first only opens a
-    // TOCTOU race (CodeQL js/file-system-race, CWE-367).
-    if (Object.keys(wsSettings).length > 0 || fs.existsSync(wsSettingsPath)) {
+    // Only persist when workspace-overridable settings differ from user
+    // settings; leave existing workspace files untouched otherwise.
+    if (Object.keys(wsSettings).length > 0) {
       fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
       fs.writeFileSync(wsSettingsPath, JSON.stringify(wsSettings, null, 2));
     }

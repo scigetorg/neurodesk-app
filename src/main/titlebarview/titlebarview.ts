@@ -5,7 +5,11 @@ import { WebContentsView } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as ejs from 'ejs';
-import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
+import {
+  attachInternalViewNavigationGuard,
+  DarkThemeBGColor,
+  LightThemeBGColor
+} from '../utils';
 import { EventTypeRenderer } from '../eventtypes';
 
 export class TitleBarView {
@@ -13,6 +17,10 @@ export class TitleBarView {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
         preload: path.join(__dirname, './preload.js'),
         devTools: process.env.NODE_ENV === 'development'
       }
@@ -21,6 +29,7 @@ export class TitleBarView {
     this._view.setBackgroundColor(
       this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor
     );
+    attachInternalViewNavigationGuard(this._view.webContents);
 
     // prevent Ctrl +/- zoom
     this._view.webContents.on('before-input-event', (event, input) => {

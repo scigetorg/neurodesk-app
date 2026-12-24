@@ -34,7 +34,11 @@ describe('ApplicationData', () => {
           ],
           persistentRemotePartitions: ['persist:legacy'],
           recentRemoteURLs: [
-            { url: 'https://remote.example.org', date: '2026-01-01T00:00:00Z' }
+            {
+              url: 'https://user:pass@remote.example.org/lab?token=secret',
+              date: '2026-01-01T00:00:00Z'
+            },
+            { url: 'file:///etc/passwd', date: '2026-01-01T00:00:00Z' }
           ]
         })
       );
@@ -52,11 +56,30 @@ describe('ApplicationData', () => {
         'persist:legacy',
         'persist:current'
       ]);
-      expect(saved.recentRemoteURLs).toHaveLength(1);
+      expect(saved.recentRemoteURLs).toEqual([
+        {
+          url: 'https://remote.example.org/lab',
+          date: '2026-01-01T00:00:00.000Z'
+        }
+      ]);
       expect(saved.sessions).toHaveLength(1);
     } finally {
       getPath.mockRestore();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it('strips tokens and credentials from recent remote URLs and rejects non-http schemes', () => {
+    appData.recentRemoteURLs = [];
+    appData.addRemoteURLToRecents(
+      'https://user:pass@hub.example.org/lab?token=secret123&workspace=foo'
+    );
+    appData.addRemoteURLToRecents('file:///etc/passwd');
+    appData.addRemoteURLToRecents('javascript:alert(1)');
+
+    expect(appData.recentRemoteURLs).toHaveLength(1);
+    expect(appData.recentRemoteURLs[0].url).toBe(
+      'https://hub.example.org/lab?workspace=foo'
+    );
   });
 });

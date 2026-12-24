@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import { getUserDataDir } from '../utils';
+import { getUserDataDir, writePrivateFileSync } from '../utils';
 
 let favorites: Set<string> | null = null;
 
@@ -25,7 +25,7 @@ function load(): Set<string> {
 }
 
 function save() {
-  fs.writeFileSync(filePath(), JSON.stringify([...load()]));
+  writePrivateFileSync(filePath(), JSON.stringify([...load()]));
 }
 
 export function getFavorites(): string[] {

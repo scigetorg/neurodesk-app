@@ -1,3 +1,12 @@
+const path = require('path');
+
+// A test that forgets to mock a container engine must not reach the real one,
+// because the app removes containers.
+process.env.PATH = [
+  path.join(__dirname, 'src/__mocks__/engines'),
+  process.env.PATH
+].join(path.delimiter);
+
 module.exports = {
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],

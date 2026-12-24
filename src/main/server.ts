@@ -1,6 +1,6 @@
 import { CrumbleCracker } from './crumblecracker';
 import { CRUMBLECRACKER_CACHE_DIR } from './crumblecrackercache';
-import { ChildProcess, execFile, execSync, spawn } from 'child_process';
+import { ChildProcess, execFile, execFileSync, spawn } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
 import log from 'electron-log';
@@ -11,11 +11,13 @@ import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { getFreePort, getUserDataDir, redactUrlForLog } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
+  isValidCvmfsMode,
+  isValidEngineType,
   KeyValueMap,
   resolveWorkingDirectory,
   SettingType,
@@ -226,24 +228,80 @@ export function getUserScopedMacAddress(
   return `${MAC_PREFIX}:${hex.slice(0, 2)}:${hex.slice(2, 4)}:${hex.slice(4)}`;
 }
 
+// The scripts quote every path, so "&" and ";" in a folder name are safe.
+const UNSAFE_UNIX_PATH_CHARS = /["'`$\\|<>\r\n\0]/;
+const UNSAFE_WIN_PATH_CHARS = /["%!|^<>`$\r\n\0]/;
+
 /**
- * One shell command that prints one line per running container:
- * `<name> <mac> [<mac>...]` (one MAC per attached network).
+ * Reject host directory paths containing shell/batch metacharacters before
+ * interpolating them into generated launch scripts.
  */
-export function buildSharedHostProbeCommand(
-  engineType: EngineType,
-  platform: string = process.platform
-): string {
-  const inspectFormat =
-    '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
-  if (platform === 'win32') {
-    return `for /f %i in ('${engineType} ps -q') do @${engineType} inspect -f "${inspectFormat}" %i`;
+export function validateHostPath(
+  dirPath: string | undefined,
+  platform: string,
+  label: string
+): void {
+  if (!dirPath) {
+    return;
   }
-  return (
-    `ids=$(${engineType} ps -q); ` +
-    `[ -z "$ids" ] || ${engineType} inspect -f '${inspectFormat}' $ids`
-  );
+  const pattern =
+    platform === 'win32' ? UNSAFE_WIN_PATH_CHARS : UNSAFE_UNIX_PATH_CHARS;
+  if (pattern.test(dirPath)) {
+    throw new Error(
+      `Invalid ${label} path: contains unsupported shell characters`
+    );
+  }
 }
+
+/**
+ * Redact the session token from a generated launch script before logging it.
+ */
+export function redactLaunchScriptForLog(
+  script: string,
+  token: string
+): string {
+  if (!token) {
+    return script;
+  }
+  return script.split(token).join('<redacted>');
+}
+
+/**
+ * Detect whether Docker on Linux is running in rootless mode, where NB_UID
+ * maps to a host subuid just like rootless Podman.
+ */
+export function detectRootlessDocker(
+  platform: string = process.platform
+): boolean {
+  if (platform !== 'linux') {
+    return false;
+  }
+  try {
+    const out = execFileSync('docker', ['info', '-f', '{{.SecurityOptions}}'], {
+      encoding: 'utf-8',
+      timeout: 5000
+    });
+    return out.toLowerCase().includes('rootless');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mode applied to the Linux storage directory for the active container engine.
+ * Rootful Docker maps NB_UID/NB_GID directly to the host UID so owner-only
+ * 0o700 suffices; rootless Docker and rootless Podman
+ * require 0o777 so the mapped subuid/guest can write to the bind mount.
+ */
+export function storageDirectoryModeForEngine(
+  engineType: EngineType,
+  isRootlessDocker = false
+): number {
+  return engineType === EngineType.Docker && !isRootlessDocker ? 0o700 : 0o777;
+}
+
+const SHARED_HOST_INSPECT_FORMAT =
+  '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}';
 
 /**
  * True when a running container other than this user's own already uses the
@@ -278,18 +336,32 @@ export function parseSharedHostProbe(
  */
 export function detectSharedHost(
   engineType: EngineType,
-  ownContainerName: string,
-  platform: string = process.platform
+  ownContainerName: string
 ): boolean {
   if (engineType !== EngineType.Docker && engineType !== EngineType.Podman) {
     return false;
   }
   try {
-    const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
+    const idsOutput = execFileSync(engineType, ['ps', '-q'], {
       encoding: 'utf-8',
       timeout: 5000
     });
-    return parseSharedHostProbe(output, ownContainerName);
+    const ids = idsOutput
+      .split(/\r?\n/)
+      .map(id => id.trim())
+      .filter(Boolean);
+    if (ids.length === 0) {
+      return false;
+    }
+    const inspectOutput = execFileSync(
+      engineType,
+      ['inspect', '-f', SHARED_HOST_INSPECT_FORMAT, ...ids],
+      {
+        encoding: 'utf-8',
+        timeout: 5000
+      }
+    );
+    return parseSharedHostProbe(inspectOutput, ownContainerName);
   } catch (error) {
     log.warn(`Shared-host detection failed, assuming single user: ${error}`);
     return false;
@@ -307,16 +379,18 @@ export function resolveContainerName(
     return containerName;
   }
 
-  // Always remove any existing container with the name
+  // Always remove any existing container with the name without invoking a shell
   const isLinux = process.platform === 'linux';
-  const rmCmd =
-    process.platform === 'win32'
-      ? `${engineType} rm -f ${containerName} >NUL 2>&1`
-      : `${
-          isLinux ? 'timeout 30 ' : ''
-        }${engineType} rm -f ${containerName} &>/dev/null`;
+  const cmd = isLinux ? 'timeout' : engineType;
+  const args = isLinux
+    ? ['30', engineType, 'rm', '-f', containerName]
+    : ['rm', '-f', containerName];
   try {
-    execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
+    execFileSync(cmd, args, {
+      encoding: 'utf-8',
+      timeout: 35000,
+      stdio: 'ignore'
+    });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.debug(
@@ -372,6 +446,11 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
   const isWin = platform === 'win32';
   const isLinux = platform === 'linux';
+  if (!isValidCvmfsMode(cvmfsMode)) {
+    throw new Error(`Invalid CVMFS mode: ${String(cvmfsMode)}`);
+  }
+  validateHostPath(storageDirectory, platform, 'storage directory');
+  validateHostPath(additionalDirectory, platform, 'additional directory');
   const platformType: PlatformType = isWin ? 'windows' : 'unix';
   const isPodman = engineType === EngineType.Podman;
   const strPort = port.toString();
@@ -534,7 +613,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         ${hostGatewayResolveWin}
         where ${engineType} >nul 2>nul
           if %ERRORLEVEL% neq 0 (
-              echo "${engineType} command not found, running ${launchCmd}"
+              echo "${engineType} command not found"
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
@@ -641,25 +720,128 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
 
 /**
  * Detect the host OS version used to gate conditional run flags.
- * Returns '' when it cannot be determined (non-Linux, or no lsb_release).
+ * Parses /etc/os-release directly without spawning a shell, falling back to
+ * `lsb_release -ds` via execFileSync.
+ * Returns '' when it cannot be determined (non-Linux, or unknown).
  */
+export function parseOsReleaseVersion(osReleaseContent: string): string {
+  const match = /^VERSION_ID="?(\d+)\.(\d+)/m.exec(osReleaseContent);
+  if (!match) {
+    return '';
+  }
+  return `${match[1]}${match[2]}`.slice(0, 4);
+}
+
 function getHostOsVersion(): string {
   if (os.platform() !== 'linux') {
     return '';
   }
   try {
-    return execSync('lsb_release -a | grep Description')
-      .toString()
-      .split('Description:')[1]
-      .trim()
-      .split(' ')[1]
-      .split('.')
-      .join('')
-      .slice(0, 4);
+    const parsed = parseOsReleaseVersion(
+      fs.readFileSync('/etc/os-release', 'utf8')
+    );
+    if (parsed) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to lsb_release
+  }
+  try {
+    const desc = execFileSync('lsb_release', ['-ds'], {
+      encoding: 'utf-8',
+      timeout: 5000
+    }).trim();
+    const versionMatch = /(\d+)\.(\d+)/.exec(desc);
+    return versionMatch
+      ? `${versionMatch[1]}${versionMatch[2]}`.slice(0, 4)
+      : '';
   } catch (error) {
     log.warn(`Could not determine host OS version: ${error}`);
     return '';
   }
+}
+
+/**
+ * Create the default storage directory if needed and set host permissions on
+ * the directories bind-mounted into the container (Linux only).
+ *
+ * A new app-managed storage directory gets the engine's mode. An existing one
+ * is only widened (never narrowed) when the engine needs a world-writable
+ * mount. The user's additional directory is only touched in that case too:
+ * under rootful Docker NB_UID matches the host user, so it is left alone.
+ */
+export function prepareHostMountPermissions(options: {
+  platform: string;
+  engineType: EngineType;
+  rootlessDocker: boolean;
+  storageDirectory: string;
+  manageStorageDirectory: boolean;
+  additionalDirectory?: string;
+}): void {
+  const {
+    platform,
+    engineType,
+    rootlessDocker,
+    storageDirectory,
+    manageStorageDirectory,
+    additionalDirectory
+  } = options;
+  const mode = storageDirectoryModeForEngine(engineType, rootlessDocker);
+  const needsWorldWritableMount = mode === 0o777;
+
+  if (manageStorageDirectory) {
+    const existed = fs.existsSync(storageDirectory);
+    if (!existed) {
+      fs.mkdirSync(storageDirectory, { recursive: true });
+    }
+    if (platform === 'linux' && (!existed || needsWorldWritableMount)) {
+      try {
+        fs.chmodSync(storageDirectory, mode);
+      } catch (error) {
+        log.warn(
+          `Could not chmod storage directory ${storageDirectory}: ${error}`
+        );
+      }
+    }
+  }
+
+  if (additionalDirectory && platform === 'linux' && needsWorldWritableMount) {
+    try {
+      fs.chmodSync(additionalDirectory, 0o777);
+    } catch (error) {
+      log.warn(
+        `Could not chmod additional directory ${additionalDirectory}: ${error}`
+      );
+    }
+  }
+}
+
+/**
+ * Environment for the launch script process. The session token travels here
+ * (the script passes it on with `-e JUPYTER_TOKEN`) so it never appears in the
+ * script or in host `ps` output. It is set last so serverEnvVars cannot
+ * override it.
+ */
+export function buildLaunchEnv(
+  serverEnvVars: KeyValueMap | undefined,
+  token: string,
+  configDir: string,
+  workspacesDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const userEnv = { ...serverEnvVars };
+  // allow modifying PATH without replacing by using {PATH} variable
+  if (baseEnv.PATH && 'PATH' in userEnv) {
+    userEnv.PATH = userEnv.PATH.replace('{PATH}', baseEnv.PATH);
+  }
+  return {
+    ...baseEnv,
+    JUPYTER_CONFIG_DIR: baseEnv.JLAB_DESKTOP_CONFIG_DIR || configDir,
+    JUPYTERLAB_WORKSPACES_DIR:
+      baseEnv.JLAB_DESKTOP_WORKSPACES_DIR || workspacesDir,
+    ...userEnv,
+    JUPYTER_TOKEN: token
+  };
 }
 
 /**
@@ -694,30 +876,29 @@ function createLaunchScript(
     throw new Error(`Invalid container config: ${containerConfigName}`);
   }
 
-  const customStorageDirectory = userSettings.getValue(
+  // The script quotes the path, so the shell does not expand "~".
+  const customStorageDirectory = (userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
-  );
+  ) as string).replace(/^~(?=$|[\\/])/, () => os.homedir());
   const storageDirectory =
     customStorageDirectory ||
     getDefaultStorageDirectory(
       process.platform,
       parser.getDefaultStorageMount()
     );
-  if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
-    fs.mkdirSync(storageDirectory, { recursive: true });
-    if (process.platform === 'linux') {
-      fs.chmodSync(storageDirectory, 0o777);
-    }
-  }
-
-  // Only the configured additional directory is mounted at /data.
-  let additionalDirectory = '';
-  if (serverInfo.serverArgs) {
-    additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
-    }
-  }
+  // The "additional working directory" setting is the only host directory
+  // mounted into the container (at /data).
+  const additionalDirectory = serverInfo.serverArgs
+    ? resolveWorkingDirectory(serverInfo.serverArgs)
+    : '';
+  prepareHostMountPermissions({
+    platform: process.platform,
+    engineType,
+    rootlessDocker: engineType === EngineType.Docker && detectRootlessDocker(),
+    storageDirectory,
+    manageStorageDirectory: !customStorageDirectory,
+    additionalDirectory
+  });
 
   const additionalDirFsType = additionalDirectory
     ? getLinuxFileSystemType(additionalDirectory)
@@ -770,7 +951,7 @@ function createLaunchScript(
   log.info(`Server launch script created for ${engineType}`);
 
   if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
+    fs.chmodSync(scriptPath, 0o700);
   }
 
   return { scriptPath, containerName };
@@ -791,7 +972,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
       // Consume response body to free the socket
       r.resume();
       done(r.statusCode! >= 200 && r.statusCode! < 400);
-      log.debug(`Checking if ${url} exists... ${r.statusCode}`);
+      log.debug(
+        `Checking if ${redactUrlForLog(url)} exists... ${r.statusCode}`
+      );
     });
     req.on('error', function (err) {
       done(false);
@@ -800,7 +983,9 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
     // but no HTTP response), abort it so polling can continue.
     // The outer waitForDeadline still controls the overall timeout.
     req.setTimeout(10000, () => {
-      log.debug(`checkIfUrlExists: request to ${url} timed out`);
+      log.debug(
+        `checkIfUrlExists: request to ${redactUrlForLog(url)} timed out`
+      );
       req.destroy();
       done(false);
     });
@@ -1042,6 +1227,7 @@ export class JupyterServer {
           return;
         }
         this._info.containerName = containerName;
+        this._launchScriptPath = launchScriptPath;
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,
@@ -1049,27 +1235,15 @@ export class JupyterServer {
           'desktop-workspaces'
         );
 
-        const serverEnvVars = { ...this._info.serverEnvVars };
-
-        // allow modifying PATH without replacing by using {PATH} variable
-        if (process.env.PATH && 'PATH' in serverEnvVars) {
-          serverEnvVars.PATH = serverEnvVars.PATH.replace(
-            '{PATH}',
-            process.env.PATH
-          );
-        }
-
         const execOptions = {
           cwd: os.tmpdir(),
           shell: isWin ? 'cmd.exe' : '/bin/bash',
-          env: {
-            ...process.env,
-            JUPYTER_CONFIG_DIR:
-              process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
-            JUPYTERLAB_WORKSPACES_DIR:
-              process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
-          },
+          env: buildLaunchEnv(
+            this._info.serverEnvVars,
+            this._info.token,
+            getUserDataDir(),
+            jlabWorkspacesDir
+          ),
           timeout: 500000000
         };
 
@@ -1112,8 +1286,7 @@ export class JupyterServer {
             deadline.ended = true;
             if (up) {
               started = true;
-              fs.unlinkSync(launchScriptPath);
-              log.debug('delete launchScriptPath', launchScriptPath);
+              this._cleanupLaunchScript();
               resolve(this._info);
             } else {
               log.error("Server didn't start in time");
@@ -1294,6 +1467,7 @@ export class JupyterServer {
     if (this._stopServer) {
       return this._stopServer;
     }
+    this._cleanupLaunchScript();
     if (this._deadline) {
       this._deadline.ended = true;
     }
@@ -1306,23 +1480,33 @@ export class JupyterServer {
 
       const isWindows = process.platform === 'win32';
       if (isWindows) {
-        execFile('taskkill', ['/PID', String(this._nbServer.pid), '/T', '/F'], {
-          shell: 'cmd.exe'
-        });
+        execFile(
+          'taskkill',
+          ['/PID', String(this._nbServer.pid), '/T', '/F'],
+          () => {
+            // Best-effort process cleanup
+          }
+        );
       } else {
         this._nbServer.kill();
       }
 
+      if (!isValidEngineType(this._info.engine)) {
+        resolve();
+        return;
+      }
+
       // Container removal stops Jupyter and avoids racing the HTTP shutdown.
       execFile(
-        `${this._info.engine} rm -f ${this._info.containerName}`,
-        { shell: isWindows ? 'cmd.exe' : '/bin/bash', timeout: 10000 },
+        this._info.engine,
+        ['rm', '-f', this._info.containerName],
+        { timeout: 10000 },
         (error, _stdout, stderr) => {
           if (
             error &&
             (error.killed ||
               error.signal ||
-              error.code === 'ENOENT' ||
+              (error as NodeJS.ErrnoException).code === 'ENOENT' ||
               !/no such container|no container with name or ID/i.test(stderr))
           ) {
             reject(error);
@@ -1362,28 +1546,48 @@ export class JupyterServer {
     });
   }
 
+  private _cleanupLaunchScript(): void {
+    if (!this._launchScriptPath) {
+      return;
+    }
+    const scriptPath = this._launchScriptPath;
+    this._launchScriptPath = null;
+    try {
+      fs.unlinkSync(scriptPath);
+      fs.rmdirSync(path.dirname(scriptPath));
+      log.debug('delete launchScriptPath', scriptPath);
+    } catch {
+      // Best-effort cleanup; file may already have been removed.
+    }
+  }
+
   private _serverStartFailed(): void {
     if (this._stopping) {
       return;
     }
     this._cleanupListeners();
+    this._cleanupLaunchScript();
     // Kill the child process (launch script running docker logs -f)
     if (this._nbServer && !this._nbServer.killed) {
       this._nbServer.kill();
     }
     // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
+    if (
+      this._info.containerName &&
+      (this._info.engine === EngineType.Docker ||
+        this._info.engine === EngineType.Podman)
+    ) {
       const engine = this._info.engine;
       const container = this._info.containerName;
-      const rmCmd =
-        process.platform === 'win32'
-          ? `${engine} rm -f ${container}`
-          : `${
-              process.platform === 'linux' ? 'timeout 30 ' : ''
-            }${engine} rm -f ${container}`;
-      execFile(rmCmd, {
-        shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
-      });
+      if (process.platform === 'linux') {
+        execFile('timeout', ['30', engine, 'rm', '-f', container], () => {
+          // Best-effort orphan cleanup
+        });
+      } else {
+        execFile(engine, ['rm', '-f', container], () => {
+          // Best-effort orphan cleanup
+        });
+      }
     }
     // Server didn't start, resolve stop promise
     this._stopServer = Promise.resolve();
@@ -1403,6 +1607,7 @@ export class JupyterServer {
    * The child process object for the Jupyter server
    */
   private _nbServer: ChildProcess;
+  private _launchScriptPath: string | null = null;
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;

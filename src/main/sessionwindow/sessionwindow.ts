@@ -26,9 +26,11 @@ import {
   clearSession,
   DarkThemeBGColor,
   getLogFilePath,
+  isAllowedHttpUrl,
   isDarkTheme,
   LightThemeBGColor
 } from '../utils';
+import { isTrustedDialogSender } from '../dialog/themedwindow';
 import {
   ImageDownloadError,
   IServerFactory,
@@ -118,7 +120,12 @@ export class SessionWindow implements IDisposable {
       titleBarStyle: 'hidden',
       frame: process.platform === 'darwin',
       backgroundColor: this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor,
-      webPreferences: {}
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false
+      }
     });
 
     this._window.setMenuBarVisibility(false);
@@ -435,6 +442,10 @@ export class SessionWindow implements IDisposable {
     return this._labView;
   }
 
+  get welcomeView(): WelcomeView {
+    return this._welcomeView;
+  }
+
   get contentViewType(): ContentViewType {
     return this._contentViewType;
   }
@@ -558,7 +569,7 @@ export class SessionWindow implements IDisposable {
         imageVersion?: string,
         miniAppId?: string
       ) => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 
@@ -665,7 +676,7 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.OpenFileOrFolder,
       async event => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 
@@ -674,7 +685,7 @@ export class SessionWindow implements IDisposable {
     );
 
     this._evm.registerEventHandler(EventTypeMain.OpenFile, async event => {
-      if (event.sender !== this.contentView?.webContents) {
+      if (event.sender !== this._welcomeView?.view?.webContents) {
         return;
       }
 
@@ -682,7 +693,7 @@ export class SessionWindow implements IDisposable {
     });
 
     this._evm.registerEventHandler(EventTypeMain.OpenFolder, async event => {
-      if (event.sender !== this.contentView?.webContents) {
+      if (event.sender !== this._welcomeView?.view?.webContents) {
         return;
       }
 
@@ -692,7 +703,7 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.CreateNewRemoteSession,
       async (event, remoteUrls: string[], miniAppId?: string) => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 
@@ -723,6 +734,12 @@ export class SessionWindow implements IDisposable {
     );
 
     this._evm.registerEventHandler(EventTypeMain.ShowLogs, event => {
+      if (
+        event.sender !== this._progressView?.view?.view?.webContents &&
+        !isTrustedDialogSender(event.sender)
+      ) {
+        return;
+      }
       shell.openPath(getLogFilePath());
     });
 
@@ -1173,11 +1190,15 @@ export class SessionWindow implements IDisposable {
     this._showProgressView('Connecting to Neurodesk Server');
 
     try {
+      if (!isAllowedHttpUrl(remoteURL)) {
+        throw new Error('Only http:// and https:// URLs are supported');
+      }
       const url = new URL(remoteURL);
+      const normalizedUrl = url.href;
       const token = url.searchParams.get('token');
 
       this._sessionConfig = SessionConfig.createRemote(
-        remoteURL,
+        normalizedUrl,
         persistSessionData,
         partition
       );
@@ -1185,7 +1206,7 @@ export class SessionWindow implements IDisposable {
       sessionConfig.url = url;
       sessionConfig.token = token;
 
-      appData.addRemoteURLToRecents(remoteURL);
+      appData.addRemoteURLToRecents(normalizedUrl);
       if (persistSessionData) {
         appData.addPersistentRemotePartition(sessionConfig.partition);
       }

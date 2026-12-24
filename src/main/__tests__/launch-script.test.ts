@@ -8,7 +8,6 @@ import {
   readDefaultStorageMount
 } from '../config/storageMount';
 import {
-  buildSharedHostProbeCommand,
   generateLaunchScript,
   getDefaultStorageDirectory,
   getUserScopedContainerName,
@@ -100,7 +99,7 @@ describe('YAML storage mount', () => {
     const script = generateLaunchScript(params);
     const hostPath = getStorageDirectory(platform, 'app-storage');
 
-    expect(script).toContain(`${hostPath}:/app-storage`);
+    expect(script).toContain(`-v "${hostPath}":/app-storage`);
     expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
     expect(script).not.toContain(':/neurodesktop-storage');
   });
@@ -109,7 +108,7 @@ describe('YAML storage mount', () => {
     const params = baseParams({ storageDirectory: '/mnt/shared-data' });
     params.parser = parserWithStorageMount('app-storage');
     expect(generateLaunchScript(params)).toContain(
-      '-v /mnt/shared-data:/app-storage'
+      '-v "/mnt/shared-data":/app-storage'
     );
   });
 
@@ -202,21 +201,23 @@ describe('generateLaunchScript', () => {
     it('uses -v syntax and literal uid/gid on windows', () => {
       const script = generateLaunchScript(baseParams({ platform: 'win32' }));
       expect(script).toContain(
-        '-v C://neurodesktop-storage:/neurodesktop-storage'
+        '-v "C://neurodesktop-storage":/neurodesktop-storage'
       );
       // `id -u` does not exist on Windows — the ids must be literals (ce4492e).
       expect(script).toContain('-e NB_UID=1000 -e NB_GID=1000');
       expect(script).not.toContain('id -u');
     });
 
-    it('includes server launch args with token and port', () => {
+    it('passes JUPYTER_TOKEN via env and includes server port without exposing raw token in Docker script', () => {
       const script = generateLaunchScript(
         baseParams({
           port: 8888,
           token: 'jlab:srvr:testtoken123'
         })
       );
-      expect(script).toContain("--ServerApp.token='jlab:srvr:testtoken123'");
+      expect(script).toContain('-e JUPYTER_TOKEN');
+      expect(script).not.toContain('--ServerApp.token=');
+      expect(script).not.toContain('jlab:srvr:testtoken123');
       expect(script).toContain('--ServerApp.port=8888');
     });
 
@@ -533,7 +534,7 @@ describe('generateLaunchScript', () => {
     it('uses the platform default when storageDirectory is empty', () => {
       const script = generateLaunchScript(baseParams({ storageDirectory: '' }));
       expect(script).toContain(
-        `-v ${getDefaultStorageDirectory('linux')}:/neurodesktop-storage`
+        `-v "${getDefaultStorageDirectory('linux')}":/neurodesktop-storage`
       );
     });
 
@@ -542,7 +543,7 @@ describe('generateLaunchScript', () => {
         baseParams({ platform: 'win32', storageDirectory: '' })
       );
       expect(script).toContain(
-        '-v C:/neurodesktop-storage:/neurodesktop-storage'
+        '-v "C:/neurodesktop-storage":/neurodesktop-storage'
       );
     });
 
@@ -550,7 +551,9 @@ describe('generateLaunchScript', () => {
       const script = generateLaunchScript(
         baseParams({ storageDirectory: '/mnt/data/nd-storage' })
       );
-      expect(script).toContain('-v /mnt/data/nd-storage:/neurodesktop-storage');
+      expect(script).toContain(
+        '-v "/mnt/data/nd-storage":/neurodesktop-storage'
+      );
       expect(script).not.toContain('~/neurodesktop-storage');
     });
 
@@ -561,7 +564,7 @@ describe('generateLaunchScript', () => {
           storageDirectory: '/opt/neuro-storage'
         })
       );
-      expect(script).toContain('-v /opt/neuro-storage:/neurodesktop-storage');
+      expect(script).toContain('-v "/opt/neuro-storage":/neurodesktop-storage');
     });
   });
 
@@ -824,38 +827,5 @@ describe('parseSharedHostProbe', () => {
 
   it('is single-user for empty output', () => {
     expect(parseSharedHostProbe('', own)).toBe(false);
-  });
-});
-
-describe('buildSharedHostProbeCommand', () => {
-  it('lists running container MACs on Unix', () => {
-    const cmd = buildSharedHostProbeCommand(EngineType.Docker, 'linux');
-    expect(cmd).toContain('ids=$(docker ps -q)');
-    expect(cmd).toContain('{{range .NetworkSettings.Networks}}');
-  });
-
-  it('uses the engine binary for Podman', () => {
-    const cmd = buildSharedHostProbeCommand(EngineType.Podman, 'linux');
-    expect(cmd).toContain('podman ps -q');
-    expect(cmd).not.toContain('docker');
-  });
-
-  it('is valid sh syntax on Unix', () => {
-    const { execFileSync } = require('child_process');
-    for (const engine of [EngineType.Docker, EngineType.Podman]) {
-      expect(() =>
-        execFileSync('sh', [
-          '-n',
-          '-c',
-          buildSharedHostProbeCommand(engine, 'linux')
-        ])
-      ).not.toThrow();
-    }
-  });
-
-  it('uses cmd syntax on Windows', () => {
-    const cmd = buildSharedHostProbeCommand(EngineType.Docker, 'win32');
-    expect(cmd).toContain("for /f %i in ('docker ps -q')");
-    expect(cmd).not.toContain('$(');
   });
 });

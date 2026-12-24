@@ -12,6 +12,7 @@ const mockChild = Object.assign(new EventEmitter(), {
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn(() => mockChild),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
@@ -89,10 +90,8 @@ describe('ending a launch', () => {
 
   // Finishes the container removal that stop() asked for.
   function finishRemoval(error: Error | null = null) {
-    const removal = engine.mock.calls.find(([command]) =>
-      command.includes(' rm -f ')
-    );
-    removal[2](error, '', '');
+    const removal = engine.mock.calls.find(([, args]) => args.includes('rm'));
+    removal[3](error, '', '');
   }
 
   // Holds back the last response of a virtual machine that is starting.

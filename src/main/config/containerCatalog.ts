@@ -1,12 +1,15 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import log from 'electron-log';
 import { fetchText } from '../net/fetchText';
+import { writePrivateFileSync } from '../utils';
 import {
   CATALOG_SCHEMA_VERSION,
   IContainerCatalogEntry,
   isEntryCompatible,
+  isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
 } from './containerCatalogSchema';
@@ -53,7 +56,28 @@ export interface IContainerCatalogOptions {
   ttlMs?: number;
   /** Replaceable for tests and for the local-file override. */
   fetchText?: (url: string) => Promise<string>;
+  /** Optional Ed25519 SPKI public key (PEM) for verifying `<url>.sig` (base64). */
+  publicKeyPem?: string;
   now?: () => number;
+}
+
+/**
+ * Verify a base64-encoded Ed25519 detached signature over a raw catalog payload.
+ */
+export function verifyCatalogSignature(
+  payload: string,
+  signatureBase64: string,
+  publicKeyPem: string
+): boolean {
+  try {
+    const sig = Buffer.from(signatureBase64.trim(), 'base64');
+    if (sig.length !== 64) {
+      return false;
+    }
+    return crypto.verify(null, Buffer.from(payload, 'utf8'), publicKeyPem, sig);
+  } catch {
+    return false;
+  }
 }
 
 interface ICacheFile {
@@ -142,7 +166,19 @@ export class ContainerCatalog {
 
     let raw: unknown;
     try {
-      const text = await (this._options.fetchText ?? defaultFetch)(url);
+      const fetcher = this._options.fetchText ?? defaultFetch;
+      const text = await fetcher(url);
+      if (this._options.publicKeyPem) {
+        const sigText = await fetcher(`${url}.sig`);
+        if (
+          !verifyCatalogSignature(text, sigText, this._options.publicKeyPem)
+        ) {
+          log.warn(
+            `Container catalog signature verification failed, keeping ${this._source}`
+          );
+          return;
+        }
+      }
       raw = JSON.parse(text);
     } catch (error) {
       log.warn(
@@ -189,6 +225,11 @@ export class ContainerCatalog {
     const result = validateCatalogEntry(id, rawEntry);
     if (result.ok === true) {
       if (isEntryCompatible(result.entry, this._options.appVersion)) {
+        if (!isTrustedRegistry(result.entry.registry)) {
+          log.warn(
+            `Remote container ${id} references non-standard registry: ${result.entry.registry}`
+          );
+        }
         return result.entry;
       }
       log.info(
@@ -293,10 +334,10 @@ export class ContainerCatalog {
       )
     };
     try {
-      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
       // Write then rename, so a crash mid-write never leaves a torn cache.
       const tmp = `${cacheFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+      writePrivateFileSync(tmp, JSON.stringify(data));
       fs.renameSync(tmp, cacheFile);
     } catch (error) {
       log.warn(`Cannot write container catalog cache: ${error}`);
@@ -360,6 +401,39 @@ export interface ICreateContainerCatalogOptions {
   bundledDir: string;
   cacheDir: string;
   env?: NodeJS.ProcessEnv;
+  publicKeyPem?: string;
+}
+
+/**
+ * Load an optional Ed25519 SPKI public key (PEM) for verifying remote catalog
+ * `.sig` files. Checks explicit option, `NEURODESK_CATALOG_PUBLIC_KEY` env var,
+ * and an optional bundled `catalog-public-key.pem` alongside this module.
+ */
+export function resolveCatalogPublicKeyPem(
+  options?: Pick<ICreateContainerCatalogOptions, 'env' | 'publicKeyPem'>,
+  bundledKeyPath: string = path.join(__dirname, 'catalog-public-key.pem')
+): string | undefined {
+  const direct = options?.publicKeyPem?.trim();
+  if (direct) {
+    return direct;
+  }
+  const fromEnv = (
+    options?.env ?? process.env
+  ).NEURODESK_CATALOG_PUBLIC_KEY?.trim();
+  if (fromEnv) {
+    return fromEnv.replace(/\\n/g, '\n');
+  }
+  try {
+    if (fs.existsSync(bundledKeyPath)) {
+      const fromFile = fs.readFileSync(bundledKeyPath, 'utf8').trim();
+      if (fromFile) {
+        return fromFile;
+      }
+    }
+  } catch (error) {
+    log.warn(`Cannot read bundled catalog public key: ${error}`);
+  }
+  return undefined;
 }
 
 /**
@@ -371,9 +445,11 @@ export function createContainerCatalog(
   options: ICreateContainerCatalogOptions
 ): ContainerCatalog {
   const override = (options.env ?? process.env).NEURODESK_CATALOG_URL;
+  const publicKeyPem = resolveCatalogPublicKeyPem(options);
   const base = {
     appVersion: options.appVersion,
-    bundledDir: options.bundledDir
+    bundledDir: options.bundledDir,
+    ...(publicKeyPem ? { publicKeyPem } : {})
   };
   if (!override) {
     return new ContainerCatalog({

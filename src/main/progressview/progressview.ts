@@ -14,14 +14,7 @@ import { ThemedView } from '../dialog/themedview';
 import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 import type { IStartupProgress } from './startup';
 
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+export { escapeHtml } from '../utils';
 
 export class ProgressView {
   constructor(options: ProgressView.IOptions) {
@@ -373,8 +366,8 @@ export class ProgressView {
       }
       setInterval(updateElapsed, 1000);
 
-      function sendMessageToMain(message, ...args) {
-        window.electronAPI.sendMessageToMain(message, ...args);
+      function sendMessageToMain(message) {
+        window.electronAPI.sendMessageToMain(message);
       }
 
       function buildCopyableErrorText() {
@@ -465,7 +458,7 @@ export class ProgressView {
         startup.hidden = true;
         legacy.hidden = false;
         legacy.style.display = '';
-        progressTitle.innerHTML = title || '';
+        progressTitle.textContent = title || '';
         showDetail(detail || '');
 
         // Show progress bar when title contains a percentage

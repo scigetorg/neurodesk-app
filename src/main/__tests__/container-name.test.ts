@@ -1,9 +1,9 @@
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
-  execSync: jest.fn()
+  execFileSync: jest.fn()
 }));
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import log from 'electron-log';
 import { EngineType } from '../config/settings';
 import {
@@ -14,7 +14,7 @@ import {
   resolveContainerName
 } from '../server';
 
-const execSyncMock = execSync as jest.Mock;
+const execFileSyncMock = execFileSync as jest.Mock;
 
 /** Override the read-only process.platform for a single test. */
 function withPlatform(platform: string, fn: () => void): void {
@@ -31,7 +31,7 @@ function withPlatform(platform: string, fn: () => void): void {
 
 describe('resolveContainerName', () => {
   beforeEach(() => {
-    execSyncMock.mockReset();
+    execFileSyncMock.mockReset();
   });
 
   it('uses the host user ID as a stable suffix for every engine', () => {
@@ -50,51 +50,69 @@ describe('resolveContainerName', () => {
   it('does not shell out for native engines', () => {
     resolveContainerName(EngineType.CrumbleCracker, 'neurodeskapp', 4444444);
     resolveContainerName(EngineType.TinyRange, 'neurodeskapp', 4444444);
-    expect(execSyncMock).not.toHaveBeenCalled();
+    expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 
-  it('removes a stale container before reusing the name (Docker)', () => {
+  it('removes a stale container without invoking a shell (Docker)', () => {
     withPlatform('linux', () => {
       resolveContainerName(EngineType.Docker, 'neurodeskapp', 4444444);
     });
-    expect(execSyncMock).toHaveBeenCalledTimes(1);
-    expect(execSyncMock.mock.calls[0][0]).toContain(
-      'docker rm -f neurodeskapp-4444444'
-    );
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock.mock.calls[0][0]).toBe('timeout');
+    expect(execFileSyncMock.mock.calls[0][1]).toEqual([
+      '30',
+      'docker',
+      'rm',
+      '-f',
+      'neurodeskapp-4444444'
+    ]);
   });
 
   it('wraps the removal in timeout 30 on Linux only', () => {
     withPlatform('linux', () =>
       resolveContainerName(EngineType.Podman, 'neurodeskapp')
     );
-    expect(execSyncMock.mock.calls[0][0]).toContain('timeout 30 podman rm -f');
+    expect(execFileSyncMock.mock.calls[0][0]).toBe('timeout');
+    expect(execFileSyncMock.mock.calls[0][1].slice(0, 4)).toEqual([
+      '30',
+      'podman',
+      'rm',
+      '-f'
+    ]);
 
-    execSyncMock.mockReset();
+    execFileSyncMock.mockReset();
     withPlatform('darwin', () =>
       resolveContainerName(EngineType.Docker, 'neurodeskapp')
     );
-    expect(execSyncMock.mock.calls[0][0]).not.toContain('timeout 30');
+    expect(execFileSyncMock.mock.calls[0][0]).toBe('docker');
+    expect(execFileSyncMock.mock.calls[0][1].slice(0, 2)).toEqual(['rm', '-f']);
   });
 
-  it('uses cmd.exe redirection on Windows', () => {
+  it('invokes engine directly with stdio ignored on Windows', () => {
     withPlatform('win32', () =>
-      resolveContainerName(EngineType.Docker, 'neurodeskapp')
+      resolveContainerName(EngineType.Docker, 'neurodeskapp', 'Alice')
     );
-    const cmd = execSyncMock.mock.calls[0][0];
-    expect(cmd).toContain('>NUL 2>&1');
-    expect(cmd).not.toContain('&>/dev/null');
+    expect(execFileSyncMock.mock.calls[0][0]).toBe('docker');
+    expect(execFileSyncMock.mock.calls[0][1]).toEqual([
+      'rm',
+      '-f',
+      'neurodeskapp-Alice'
+    ]);
+    expect(execFileSyncMock.mock.calls[0][2]).toMatchObject({
+      stdio: 'ignore'
+    });
   });
 
   it('passes a hard timeout so a wedged daemon cannot block startup', () => {
     withPlatform('linux', () =>
       resolveContainerName(EngineType.Docker, 'neurodeskapp')
     );
-    expect(execSyncMock.mock.calls[0][1]).toMatchObject({ timeout: 35000 });
+    expect(execFileSyncMock.mock.calls[0][2]).toMatchObject({ timeout: 35000 });
   });
 
   it('still returns the name when the removal throws (no such container) without logging an error', () => {
     (log.error as jest.Mock).mockClear();
-    execSyncMock.mockImplementation(() => {
+    execFileSyncMock.mockImplementation(() => {
       throw new Error('No such container: neurodeskapp-4444444');
     });
     withPlatform('linux', () => {
@@ -122,33 +140,61 @@ describe('resolveContainerName', () => {
 
 describe('detectSharedHost', () => {
   beforeEach(() => {
-    execSyncMock.mockReset();
+    execFileSyncMock.mockReset();
   });
 
   it.each([EngineType.TinyRange, EngineType.CrumbleCracker])(
     'never probes for %s',
     engine => {
       expect(detectSharedHost(engine, 'neurodeskapp-1000')).toBe(false);
-      expect(execSyncMock).not.toHaveBeenCalled();
+      expect(execFileSyncMock).not.toHaveBeenCalled();
     }
   );
 
   it('falls back to single-user when the probe fails or times out', () => {
-    execSyncMock.mockImplementation(() => {
+    execFileSyncMock.mockImplementation(() => {
       throw new Error('ETIMEDOUT');
     });
-    expect(
-      detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(false);
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(
+      false
+    );
   });
 
-  it('runs one probe with a 5s timeout and reports another user', () => {
-    execSyncMock.mockReturnValue(`/neurodeskapp-2000 ${LEGACY_MAC_ADDRESS}\n`);
-    expect(
-      detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(true);
-    expect(execSyncMock).toHaveBeenCalledTimes(1);
-    expect(execSyncMock.mock.calls[0][1]).toMatchObject({ timeout: 5000 });
+  it('returns false without calling inspect when no containers are running', () => {
+    execFileSyncMock.mockReturnValueOnce('');
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(
+      false
+    );
+    expect(execFileSyncMock).toHaveBeenCalledTimes(1);
+    expect(execFileSyncMock).toHaveBeenCalledWith(
+      'docker',
+      ['ps', '-q'],
+      expect.objectContaining({ timeout: 5000 })
+    );
+  });
+
+  it('probes via execFileSync with a 5s timeout and reports another user', () => {
+    execFileSyncMock
+      .mockReturnValueOnce('abc123\ndef456\n')
+      .mockReturnValueOnce(`/neurodeskapp-2000 ${LEGACY_MAC_ADDRESS}\n`);
+    expect(detectSharedHost(EngineType.Docker, 'neurodeskapp-1000')).toBe(true);
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2);
+    expect(execFileSyncMock.mock.calls[0]).toEqual([
+      'docker',
+      ['ps', '-q'],
+      expect.objectContaining({ timeout: 5000 })
+    ]);
+    expect(execFileSyncMock.mock.calls[1]).toEqual([
+      'docker',
+      [
+        'inspect',
+        '-f',
+        '{{.Name}}{{range .NetworkSettings.Networks}} {{.MacAddress}}{{end}}',
+        'abc123',
+        'def456'
+      ],
+      expect.objectContaining({ timeout: 5000 })
+    ]);
   });
 });
 

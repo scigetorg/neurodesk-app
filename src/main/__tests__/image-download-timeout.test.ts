@@ -10,6 +10,7 @@ const mockChild = Object.assign(new EventEmitter(), {
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn(() => mockChild),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
@@ -179,11 +180,11 @@ describe('time limits while an image downloads', () => {
   describe('when cancelled', () => {
     const engine = (execFile as unknown) as jest.Mock;
     const removals = () =>
-      engine.mock.calls.filter(([command]) => command.includes(' rm -f '));
+      engine.mock.calls.filter(([, args]) => args.includes('rm'));
 
     // Finishes the container removal that stop() asked for.
     async function finishRemoval(error: Error | null = null) {
-      removals()[0][2](error, '', '');
+      removals()[0][3](error, '', '');
       await wait(1);
     }
 

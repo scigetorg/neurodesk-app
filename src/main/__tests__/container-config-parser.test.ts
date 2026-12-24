@@ -22,7 +22,7 @@ function makeContext(
     serverPort: '8888',
     token: 'jlab:srvr:abc123',
     cvmfsDisable: 'false',
-    storageDir: '~/neurodesktop-storage',
+    storageDir: '/home/user/neurodesktop-storage',
     additionalDir: '',
     volumeMount: 'neurodesk-home',
     macAddress: '88:75:56:ef:3e:d6',
@@ -128,7 +128,7 @@ describe('ContainerConfigParser', () => {
 
     it('includes neurodesktop-storage mount', () => {
       expect(joined).toContain(
-        '-v ~/neurodesktop-storage:/neurodesktop-storage'
+        '-v "/home/user/neurodesktop-storage":/neurodesktop-storage'
       );
     });
 
@@ -189,7 +189,7 @@ describe('ContainerConfigParser', () => {
 
     it('uses C:// storage path on windows', () => {
       expect(joined).toContain(
-        '-v C://neurodesktop-storage:/neurodesktop-storage'
+        '-v "C://neurodesktop-storage":/neurodesktop-storage'
       );
     });
 
@@ -251,7 +251,7 @@ describe('ContainerConfigParser', () => {
       expect(joined).toContain('--ServerApp.password=');
       expect(joined).toContain('--no-browser');
       expect(joined).toContain('--expose-app-in-browser');
-      expect(joined).toContain("--ServerApp.token='jlab:srvr:abc123'");
+      expect(joined).not.toContain('--ServerApp.token=');
       expect(joined).toContain('--ServerApp.port=8888');
       expect(joined).toContain('--LabApp.quit_button=False');
       expect(joined).toContain(
@@ -285,9 +285,10 @@ describe('ContainerConfigParser', () => {
         '-e CVMFS_DISABLE=',
         '-e GRANT_SUDO=yes',
         '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager',
+        '-e JUPYTER_TOKEN',
         'NB_UID="$(id -u)"',
         'NB_GID="$(id -g)"',
-        '~/neurodesktop-storage:/neurodesktop-storage',
+        '"/home/user/neurodesktop-storage":/neurodesktop-storage',
         '--mount source=neurodesk-home,target=/home/jovyan',
         '--mac-address=88:75:56:ef:3e:d6',
         '--add-host=host.docker.internal:',
@@ -296,7 +297,6 @@ describe('ContainerConfigParser', () => {
         'start.sh jupyter lab',
         '--no-browser',
         '--expose-app-in-browser',
-        "--ServerApp.token='jlab:srvr:abc123'",
         '--ServerApp.port=8888',
         '--LabApp.quit_button=False',
         '--NotebookIntelligence.github_access_token=remember'
@@ -324,7 +324,7 @@ describe('ContainerConfigParser', () => {
         '-p 127.0.0.1:9999:8888',
         'NB_UID=1000',
         'NB_GID=1000',
-        'C://neurodesktop-storage:/neurodesktop-storage',
+        '"C://neurodesktop-storage":/neurodesktop-storage',
         '--mount source=neurodesk-home,target=/home/jovyan',
         '--mac-address=88:75:56:ef:3e:d6',
         '!HOST_GATEWAY_IP!',
