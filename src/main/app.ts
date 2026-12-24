@@ -116,7 +116,10 @@ export class SessionWindowManager implements IDisposable {
 
   getOrCreateEmptyWindow(): SessionWindow {
     const emptySessionWindow = this._windows.find(sessionWindow => {
-      return sessionWindow.contentViewType === ContentViewType.Welcome;
+      return (
+        sessionWindow.contentViewType === ContentViewType.Welcome &&
+        !sessionWindow.isLaunching
+      );
     });
 
     if (emptySessionWindow) {
