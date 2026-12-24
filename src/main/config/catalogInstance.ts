@@ -11,6 +11,13 @@ import { readDefaultStorageMount } from './storageMount';
 /** The domain whose container is the default (storage location, CLI). */
 export const DEFAULT_CONTAINER_ID = 'neurodesk';
 
+/** The hosted catalog lists the same container under its domain. */
+const DEFAULT_CONTAINER_IDS = [DEFAULT_CONTAINER_ID, 'neuroimaging'];
+
+export function isDefaultContainer(id: string): boolean {
+  return DEFAULT_CONTAINER_IDS.includes(id);
+}
+
 let catalog: ContainerCatalog | null = null;
 
 /**
@@ -38,6 +45,15 @@ export function getContainerCatalog(): ContainerCatalog {
 /** Replace the catalog; for tests. Pass null to rebuild on next use. */
 export function setContainerCatalog(value: ContainerCatalog | null): void {
   catalog = value;
+}
+
+/** The default container's ID in the current catalog. */
+export function defaultContainerId(): string {
+  const catalog = getContainerCatalog();
+  return (
+    DEFAULT_CONTAINER_IDS.find(id => catalog.getEntry(id)) ??
+    DEFAULT_CONTAINER_ID
+  );
 }
 
 /** The entry a session launches; throws for an ID the catalog lacks. */
