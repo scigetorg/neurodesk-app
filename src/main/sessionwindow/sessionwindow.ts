@@ -718,7 +718,13 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
-        this._showWelcomeView();
+        // The lab page can fail to load while its server runs.
+        if (this._server) {
+          this._setProgress('Closing the session', '', true);
+          this._closeSession();
+        } else {
+          this._showWelcomeView();
+        }
       }
     );
 
@@ -1100,14 +1106,15 @@ export class SessionWindow implements IDisposable {
       if (this._window.isDestroyed()) {
         return;
       }
-      this._contentViewType = ContentViewType.Welcome;
-      this._updateContentView();
+      this._showWelcomeView();
     };
 
-    this._disposeSession().then(() => {
-      showWelcome();
-      this._sessionConfigChanged.emit();
-    });
+    this._disposeSession()
+      .catch(error => log.error('Failed to stop the session:', error))
+      .then(() => {
+        showWelcome();
+        this._sessionConfigChanged.emit();
+      });
   }
 
   private async _handleFileOrFolderOpenSession(

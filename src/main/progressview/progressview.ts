@@ -87,6 +87,7 @@ export class ProgressView {
           font-size: 12px;
           overflow-y: scroll;
           max-height: 150px;
+          white-space: pre-wrap;
         }
         .message-row {
           padding-bottom: 10px;
@@ -120,11 +121,8 @@ export class ProgressView {
       }
 
       function showChildProcessLog(detail) {
-        if (!childProcessLog.innerHTML) {
-          childProcessLog.innerHTML = detail || '';
-        } else {
-          childProcessLog.innerHTML += '<br>' + detail || '';
-        }
+        // The output is text, not HTML.
+        childProcessLog.append(detail || '');
       }
 
       // A click is lost when its link is replaced while the button is down, so

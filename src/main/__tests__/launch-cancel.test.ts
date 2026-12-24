@@ -212,6 +212,30 @@ describe('ending a launch', () => {
     expect(titles[titles.length - 1]).toBe('The image download failed');
   });
 
+  it.each([null, new Error('no engine')])(
+    'closes the session on the way to the welcome page (error: %s)',
+    async error => {
+      const { launch, send, session, views } = await launchInWindow();
+      const { server } = session._server;
+      // The server runs, but its lab page did not load.
+      server._launching = false;
+      session._isLaunching = false;
+      session._contentViewType = 'lab';
+      session._progressViewVisible = true;
+      await send(EventTypeMain.ShowWelcomeView);
+      expect(engine.mock.calls[0][0]).toContain('rm -f');
+      expect(session._progressViewVisible).toBe(true);
+      finishRemoval(error);
+      await launch;
+      await settle();
+      expect(server.stopped).toBe(true);
+      expect(session._server).toBeNull();
+      expect(session._contentViewType).toBe('welcome');
+      expect(session._progressViewVisible).toBe(false);
+      expect(views).toHaveLength(1);
+    }
+  );
+
   it('opens files in another window while one is starting', async () => {
     const { launch, send, session } = await launchInWindow();
     const manager = new SessionWindowManager({} as any);
