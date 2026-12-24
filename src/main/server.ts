@@ -907,6 +907,9 @@ export class JupyterServer {
     fs.mkdirSync(cache, { recursive: true });
     this._crumble = new CrumbleCracker({ binary, cache });
     this._info.port = port || this._options.port || (await getFreePort());
+    if (this._stopping) {
+      throw new LaunchCancelledError('The launch was cancelled');
+    }
     this._progressView?.setStartupProgress(
       imageProgress('resolving', undefined, appTitle)
     );
@@ -980,10 +983,13 @@ export class JupyterServer {
       this._info.engine === EngineType.CrumbleCracker ||
       this._info.engine === EngineType.TinyRange
     ) {
-      this._startServer = this._startCrumbleCracker(port).catch(error => {
-        throw this._stopping
-          ? new LaunchCancelledError('The launch was cancelled')
-          : error;
+      this._startServer = this._startCrumbleCracker(port).catch(async error => {
+        if (!this._stopping) {
+          throw error;
+        }
+        // The next launch may only start once this virtual machine is gone.
+        await this._crumble?.stop().catch(() => undefined);
+        throw new LaunchCancelledError('The launch was cancelled');
       });
       this._trackLaunch();
       return this._startServer;

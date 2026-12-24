@@ -28,6 +28,18 @@ jest.mock('../telemetry', () => ({
   captureMiniAppSelection: jest.fn()
 }));
 
+jest.mock('../welcomeview/welcomeview', () => ({
+  WelcomeView: class {
+    view = {
+      setBounds: jest.fn(),
+      webContents: { isDestroyed: () => false, close: jest.fn() }
+    };
+    load() {
+      // Nothing to load.
+    }
+  }
+}));
+
 import { execFile, spawn } from 'child_process';
 import {
   EngineType,
@@ -60,6 +72,8 @@ describe('ending a launch', () => {
     containerConfigName: 'neurodesk'
   };
 
+  let engineSetting = EngineType.Docker;
+
   function createServer(engineType: EngineType, progressView: any = null) {
     const server = new JupyterServer(options, progressView);
     server.info.engine = engineType;
@@ -81,21 +95,74 @@ describe('ending a launch', () => {
     removal[2](error, '', '');
   }
 
+  // Holds back the last response of a virtual machine that is starting.
+  function mockVirtualMachine() {
+    process.env.NEURODESK_CC_BINARY = process.execPath;
+    let finish: (operation: any) => void = () => undefined;
+    const lastOperation = new Promise(resolve => (finish = resolve));
+    const responses: Record<string, any> = {
+      '/v1/info': { capabilities: { jupyter_first: true } },
+      '/v1/images/pull': { operation_id: 'pull' },
+      '/v1/operations/pull': {
+        state: 'succeeded',
+        result: { image_id: 'abc' }
+      },
+      '/v1/vms': { operation_id: 'vm' },
+      '/v1/operations/vm': lastOperation,
+      '/v1/shutdown': {}
+    };
+    jest
+      .spyOn(CrumbleCracker.prototype as any, 'api')
+      .mockImplementation(async route => responses[route as string]);
+    return {
+      sendReady: async () => {
+        await print(
+          JSON.stringify({
+            event: 'ready',
+            protocol: 'ndappx',
+            api_version: 1,
+            pid: mockChild.pid,
+            token: 'a'.repeat(43),
+            base_url: 'http://127.0.0.1:54000/'
+          })
+        );
+        await settle();
+      },
+      respond: () =>
+        finish({
+          state: 'succeeded',
+          result: {
+            vm_id: 'vm',
+            jupyter: {
+              token: 'a'.repeat(64),
+              url: 'http://127.0.0.1:57023/lab'
+            }
+          }
+        })
+    };
+  }
+
   // Launches from the welcome page of a window that can be destroyed.
-  async function launchInWindow() {
+  async function launchInWindow(engineType = EngineType.Docker) {
+    engineSetting = engineType;
     const handlers: Record<string, (...args: any[]) => Promise<void>> = {};
     const titles: string[] = [];
     const page = { isDestroyed: () => false, close: jest.fn() };
+    const views: any[] = [];
     let destroyed = false;
     const window = Object.assign(new EventEmitter(), {
-      isDestroyed: () => destroyed
+      isDestroyed: () => destroyed,
+      setTitle: jest.fn()
     });
     Object.defineProperty(window, 'contentView', {
       get: () => {
         if (destroyed) {
           throw new Error('Object has been destroyed');
         }
-        return { removeChildView: jest.fn() };
+        return {
+          addChildView: (view: any) => views.push(view),
+          removeChildView: (view: any) => views.splice(views.indexOf(view), 1)
+        };
       }
     });
     const factory = new JupyterServerFactory();
@@ -108,28 +175,42 @@ describe('ending a launch', () => {
       _window: window,
       _progressView: {
         clearChildProcessLog: jest.fn(),
+        setChildProcessLog: jest.fn(),
         setProgress: (title: string) => titles.push(title),
+        setStartupProgress: jest.fn(),
         view: { view: { webContents: page } }
       },
-      _progressViewVisible: true,
+      _progressViewVisible: false,
+      _titleBarView: { showServerStatus: jest.fn(), setTitle: jest.fn() },
+      _resizeViews: jest.fn(),
+      _sessionConfigChanged: { emit: jest.fn() },
       _contentViewType: 'welcome',
-      _welcomeView: { view: { webContents: page } },
-      _engineType: EngineType.Docker,
+      _engineType: engineType,
       _serverFactory: { createServer: () => factory.createServer(options) },
       _showProgressView: (title: string) => titles.push(title)
     });
     session._registerListeners();
+    session._updateContentView();
     const send = (type: EventTypeMain, ...args: string[]) =>
       handlers[type]({ sender: page }, ...args);
-    const launch = send(EventTypeMain.CreateNewSession, 'blank', 'neurodesk');
+    const launchAgain = () =>
+      handlers[EventTypeMain.CreateNewSession](
+        { sender: session._welcomeView.view.webContents },
+        'blank',
+        'neurodesk'
+      );
+    const launch = launchAgain();
     await settle();
+    session._wsSettings.save = jest.fn();
     expect(spawn).toHaveBeenCalled();
     return {
       launch,
+      launchAgain,
       send,
+      session,
       titles,
+      views,
       close: () => {
-        session._wsSettings.save = jest.fn();
         window.emit('close');
         destroyed = true;
       }
@@ -138,6 +219,7 @@ describe('ending a launch', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    engineSetting = EngineType.Docker;
     mockChild.removeAllListeners();
     mockChild.stdin = new PassThrough();
     mockChild.stdout = new PassThrough();
@@ -148,13 +230,14 @@ describe('ending a launch', () => {
       .spyOn(WorkspaceSettings.prototype, 'getValue')
       .mockImplementation(function (this: WorkspaceSettings, key) {
         return key === SettingType.engineType
-          ? EngineType.Docker
+          ? engineSetting
           : getValue.call(this, key);
       });
     jest.useFakeTimers();
   });
 
   afterEach(() => {
+    delete process.env.NEURODESK_CC_BINARY;
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
@@ -177,6 +260,36 @@ describe('ending a launch', () => {
     await launch;
     await send(EventTypeMain.CancelSessionLaunch);
     expect(titles[titles.length - 1]).toBe('The image download failed');
+  });
+
+  it('returns to one welcome page after each Cancel', async () => {
+    const { launch, launchAgain, send, views } = await launchInWindow();
+    const cancel = async (cancelled: Promise<void>) => {
+      const cancelling = send(EventTypeMain.CancelSessionLaunch);
+      finishRemoval();
+      await Promise.all([cancelling, cancelled]);
+      expect(views).toHaveLength(1);
+      engine.mockClear();
+    };
+    await cancel(launch);
+    const second = launchAgain();
+    await settle();
+    await cancel(second);
+  });
+
+  it('opens a file after a Cancel that could not clean up', async () => {
+    const { launch, send, session } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval(new Error('no engine'));
+    await Promise.all([cancelling, launch]);
+    const create = jest
+      .spyOn(session, '_createSessionForLocal')
+      .mockResolvedValue(undefined);
+    const file = path.join(directory, 'notebook.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    await settle();
+    expect(create).toHaveBeenCalled();
   });
 
   it('shows no more progress after Cancel', async () => {
@@ -224,50 +337,34 @@ describe('ending a launch', () => {
   });
 
   it('does not report a stopped virtual machine as started', async () => {
-    process.env.NEURODESK_CC_BINARY = process.execPath;
-    let respond: (operation: any) => void = () => undefined;
-    const lastOperation = new Promise(resolve => (respond = resolve));
-    const responses: Record<string, any> = {
-      '/v1/info': { capabilities: { jupyter_first: true } },
-      '/v1/images/pull': { operation_id: 'pull' },
-      '/v1/operations/pull': {
-        state: 'succeeded',
-        result: { image_id: 'abc' }
-      },
-      '/v1/vms': { operation_id: 'vm' },
-      '/v1/operations/vm': lastOperation,
-      '/v1/shutdown': {}
-    };
-    jest
-      .spyOn(CrumbleCracker.prototype as any, 'api')
-      .mockImplementation(async route => responses[route as string]);
+    const { respond, sendReady } = mockVirtualMachine();
     const server = createServer(EngineType.CrumbleCracker);
     const started = expect(server.start()).rejects.toThrow(
       LaunchCancelledError
     );
-    await print(
-      JSON.stringify({
-        event: 'ready',
-        protocol: 'ndappx',
-        api_version: 1,
-        pid: mockChild.pid,
-        token: 'a'.repeat(43),
-        base_url: 'http://127.0.0.1:54000/'
-      })
-    );
-    await settle();
+    await sendReady();
     const stopped = server.stop();
-    respond({
-      state: 'succeeded',
-      result: {
-        vm_id: 'vm',
-        jupyter: { token: 'a'.repeat(64), url: 'http://127.0.0.1:57023/lab' }
-      }
-    });
+    respond();
     await settle();
     mockChild.emit('exit', 0, null);
     await stopped;
-    delete process.env.NEURODESK_CC_BINARY;
     await started;
+  });
+
+  it('shows the welcome page once the virtual machine is gone', async () => {
+    const { respond, sendReady } = mockVirtualMachine();
+    const { launch, session, titles } = await launchInWindow(
+      EngineType.CrumbleCracker
+    );
+    await sendReady();
+    const showWelcome = jest.spyOn(session, '_showWelcomeView');
+    const closing = session._closeSession();
+    respond();
+    await settle();
+    expect(showWelcome).not.toHaveBeenCalled();
+    mockChild.emit('exit', 0, null);
+    await Promise.all([launch, closing]);
+    expect(showWelcome).toHaveBeenCalled();
+    expect(titles).toEqual(['Creating new session']);
   });
 });
