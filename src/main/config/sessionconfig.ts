@@ -21,6 +21,7 @@ export class SessionConfig {
   persistSessionData: boolean = false;
   partition: string = '';
   workingDirectory: string = '';
+  /** Absolute paths, so that they do not depend on the working directory. */
   filesToOpen: string[] = [];
   containerConfigName: string = '';
   imageVersion: string = '';
@@ -56,7 +57,7 @@ export class SessionConfig {
 
     fileOrFolders.forEach(filePath => {
       try {
-        const stat = fs.lstatSync(filePath);
+        const stat = fs.statSync(filePath);
 
         if (stat.isFile()) {
           files.push(filePath);
@@ -69,15 +70,7 @@ export class SessionConfig {
     });
 
     if (files.length > 0) {
-      const workingDir = path.dirname(files[0]);
-      const sameWorkingDirFiles = files
-        .filter(file => {
-          return file.startsWith(workingDir);
-        })
-        .map(file => {
-          return path.relative(workingDir, file);
-        });
-      return SessionConfig.createLocal(workingDir, sameWorkingDirFiles);
+      return SessionConfig.createLocal(path.dirname(files[0]), files);
     } else if (folders.length > 0) {
       return SessionConfig.createLocal(folders[0]);
     }
@@ -160,19 +153,26 @@ export class SessionConfig {
   setFilesToOpen(filePaths: string[]) {
     this.filesToOpen = [];
 
-    const workingDir = this.resolvedWorkingDirectory;
-
     for (const filePath of filePaths) {
-      const fullPath = path.join(workingDir, filePath);
+      const fullPath = this._absolutePath(filePath);
       try {
-        const stats = fs.lstatSync(fullPath);
+        const stats = fs.statSync(fullPath);
         if (stats.isFile()) {
-          this.filesToOpen.push(filePath);
+          this.filesToOpen.push(fullPath);
         }
       } catch (error) {
         console.log('Failed to get file info', error);
       }
     }
+  }
+
+  // Not the resolved directory: that is the home folder when this one is a link
+  // or missing, and another file with the same name may be there.
+  private _absolutePath(filePath: string): string {
+    return path.resolve(
+      this.workingDirectory || this.resolvedWorkingDirectory,
+      filePath
+    );
   }
 
   deserialize(jsonData: any) {
@@ -204,7 +204,10 @@ export class SessionConfig {
       this.workingDirectory = jsonData.workingDirectory;
     }
     if ('filesToOpen' in jsonData) {
-      this.filesToOpen = [...jsonData.filesToOpen];
+      // Older versions saved paths relative to the working directory.
+      this.filesToOpen = jsonData.filesToOpen
+        .filter(Boolean)
+        .map((file: string) => this._absolutePath(file));
     }
     if ('imageVersion' in jsonData) {
       this.imageVersion = jsonData.imageVersion;

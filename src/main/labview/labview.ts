@@ -168,11 +168,9 @@ export class LabView implements IDisposable {
 
   /** @return the files that could not be opened. */
   async openFiles(mounts: IContainerMount[]): Promise<string[]> {
-    const labDir = this._sessionConfig.resolvedWorkingDirectory;
     const failed: string[] = [];
 
-    for (const file of this._sessionConfig.filesToOpen.filter(Boolean)) {
-      const filePath = path.resolve(labDir, file);
+    for (const filePath of this._sessionConfig.filesToOpen) {
       const jupyterPath = toJupyterPath(filePath, mounts);
       const opened =
         jupyterPath !== undefined && (await this._openFile(jupyterPath));

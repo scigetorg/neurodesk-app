@@ -45,6 +45,7 @@ import {
   WorkspaceSettings
 } from '../config/settings';
 import { LabView } from '../labview/labview';
+import * as utils from '../utils';
 import { JupyterServerFactory, LaunchCancelledError } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 import { SessionConfig } from '../config/sessionconfig';
@@ -221,6 +222,9 @@ describe('a session window', () => {
         ] = file;
       }
       delete lab['other/a.ipynb'];
+      fs.symlinkSync(at('extra/deep'), at('shortcut'));
+      fs.symlinkSync(at('extra/deep/a.ipynb'), at('link.ipynb'));
+      fs.symlinkSync(at('other'), at('hidden'));
       // The desktop's own home folder.
       lab['a.ipynb'] = 'a file of the desktop';
     });
@@ -278,12 +282,63 @@ describe('a session window', () => {
       }
     );
 
-    it('names a folder that the desktop cannot see', () => {
+    it.each([
+      ['a linked folder', 'shortcut/a.ipynb', 'extra/deep/a.ipynb'],
+      ['a link to the file', 'link.ipynb', 'extra/deep/a.ipynb'],
+      ['a linked folder that is not visible', 'hidden/a.ipynb', undefined]
+    ])('follows %s', async (_how, file, expected) => {
+      // The home folder is also the storage folder, with a file of that name.
+      useFolders(at('storage'), at('extra'));
+      jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('storage'));
+      const { attach, opened } = createLab(lab);
       const session = createSession();
-      session.handleOpenFilesOrFolders([at('other')]);
-      expect(showMessage.mock.calls[0][1].detail).toContain(at('other'));
-      expect(spawn).not.toHaveBeenCalled();
+      attach(session);
+      session.handleOpenFilesOrFolders([at(file)]);
+      await waitFor(
+        () => opened.length > 0 || showMessage.mock.calls.length > 0
+      );
+      expect(opened).toEqual(expected ? [expected] : []);
+      expect(showMessage).toHaveBeenCalledTimes(expected ? 0 : 1);
     });
+
+    it('opens files from two folders', async () => {
+      const { attach, opened } = createLab(lab);
+      const session = createSession();
+      attach(session);
+      session.handleOpenFilesOrFolders([
+        at('storage/a.ipynb'),
+        at('extra/deep/a.ipynb')
+      ]);
+      await waitFor(() => opened.length > 1);
+      expect(opened).toEqual(['storage/a.ipynb', 'extra/deep/a.ipynb']);
+    });
+
+    it('does not look elsewhere for a saved file whose folder is gone', () => {
+      jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('storage'));
+      const saved = new SessionConfig();
+      saved.deserialize({
+        workingDirectory: at('gone'),
+        filesToOpen: ['a.ipynb']
+      });
+      expect(saved.filesToOpen).toEqual([at('gone/a.ipynb')]);
+      const { filesToOpen } = SessionConfig.createLocal(
+        saved.resolvedWorkingDirectory,
+        saved.filesToOpen
+      );
+      expect(filesToOpen).toEqual([]);
+    });
+
+    it.each(['other', 'home'])(
+      'names the chosen folder %s that the desktop cannot see',
+      folder => {
+        fs.mkdirSync(at('home'), { recursive: true });
+        jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
+        const session = createSession();
+        session.handleOpenFilesOrFolders([at(folder)]);
+        expect(showMessage.mock.calls[0][1].detail).toContain(at(folder));
+        expect(spawn).not.toHaveBeenCalled();
+      }
+    );
 
     it('says so when the lab does not find the file', async () => {
       const { attach, opened } = createLab({ 'a.ipynb': 'another file' });
@@ -384,6 +439,16 @@ describe('a session window', () => {
       await expect(factory.createServer(card)).rejects.toThrow(
         'already running'
       );
+    });
+
+    it('starts the same desktop in another engine', async () => {
+      const factory = new JupyterServerFactory();
+      const { server } = await factory.createServer(card);
+      await server.started;
+      server.info.engine = EngineType.Podman;
+      const other = await factory.createServer(card);
+      await expect(other.server.started).resolves.toBe(true);
+      expect(server.stopped).toBe(false);
     });
 
     it('starts a desktop that has a container of its own', async () => {

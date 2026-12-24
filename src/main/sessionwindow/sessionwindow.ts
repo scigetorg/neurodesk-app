@@ -12,7 +12,6 @@ import {
 import { escapeXML } from 'ejs';
 import log from 'electron-log';
 import * as fs from 'fs';
-import * as path from 'path';
 import { WelcomeView } from '../welcomeview/welcomeview';
 import { LabView } from '../labview/labview';
 import {
@@ -203,7 +202,7 @@ export class SessionWindow implements IDisposable {
           this._sessionConfig.partition
         );
       } else {
-        const problem = this._describeUnreachable(this._sessionConfig);
+        const problem = this._describeUnreachable(this._sessionConfig, false);
         if (problem) {
           this._showWelcomeView();
           this._showUnreachable(problem);
@@ -941,16 +940,18 @@ export class SessionWindow implements IDisposable {
   }
 
   /** Say why the default desktop cannot open the chosen files or folder. */
-  private _describeUnreachable(config: SessionConfig): string | undefined {
-    const folder = config.resolvedWorkingDirectory;
-    const chosen =
-      config.filesToOpen.length > 0
-        ? config.filesToOpen
-            .map(file => path.resolve(folder, file))
-            .filter(file => fs.existsSync(file))
-        : folder === userSettings.resolvedWorkingDirectory
-        ? []
-        : [folder];
+  private _describeUnreachable(
+    config: SessionConfig,
+    isChosen: boolean
+  ): string | undefined {
+    const defaultFolder = userSettings.resolvedWorkingDirectory;
+    const folder = config.workingDirectory || defaultFolder;
+    const chosen = (config.filesToOpen.length > 0
+      ? config.filesToOpen
+      : isChosen || folder !== defaultFolder
+      ? [folder]
+      : []
+    ).filter(file => fs.existsSync(file));
     const desktop = defaultContainerId();
     if (chosen.length === 0 || !getContainerCatalog().getEntry(desktop)) {
       // Nothing to check, or the launch itself will fail and say why.
@@ -981,7 +982,7 @@ export class SessionWindow implements IDisposable {
   }
 
   async openSession(sessionConfig: SessionConfig) {
-    const problem = this._describeUnreachable(sessionConfig);
+    const problem = this._describeUnreachable(sessionConfig, true);
     if (problem) {
       this._showUnreachable(problem);
       return;
@@ -1020,7 +1021,7 @@ export class SessionWindow implements IDisposable {
       fileOrFolders
     );
     if (sessionConfig) {
-      const problem = this._describeUnreachable(sessionConfig);
+      const problem = this._describeUnreachable(sessionConfig, true);
       if (problem) {
         this._showUnreachable(problem);
         return;
