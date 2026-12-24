@@ -173,13 +173,15 @@ describe('a session window', () => {
         serverEnvVars: { PATH: folder, FROM_FOLDER: 'yes' }
       })
     );
-    ((execFile as unknown) as jest.Mock).mockClear();
+    jest.clearAllMocks();
     const { server } = await new JupyterServerFactory().createServer({
       workingDirectory: folder
     });
     await expect(server.started).resolves.toBe(true);
-    const [, options] = ((execFile as unknown) as jest.Mock).mock.calls[0];
-    const { env } = options;
+    const [launch] = [execFile, spawn].flatMap(
+      start => ((start as unknown) as jest.Mock).mock.calls
+    );
+    const { env } = launch[launch.length - 1];
     expect(env.PATH).toBe(process.env.PATH);
     expect(env).not.toHaveProperty('FROM_FOLDER');
     expect(server.info).toMatchObject({
