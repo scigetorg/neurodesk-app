@@ -71,7 +71,7 @@ interface IClearHistoryOptions {
 const minimumWindowSpacing = 15;
 const windowSpacing = 30;
 
-class SessionWindowManager implements IDisposable {
+export class SessionWindowManager implements IDisposable {
   constructor(options: SessionWindowManager.IOptions) {
     this._options = options;
   }
@@ -90,7 +90,10 @@ class SessionWindowManager implements IDisposable {
 
   getOrCreateEmptyWindow(): SessionWindow {
     const emptySessionWindow = this._windows.find(sessionWindow => {
-      return sessionWindow.contentViewType === ContentViewType.Welcome;
+      return (
+        sessionWindow.contentViewType === ContentViewType.Welcome &&
+        !sessionWindow.isLaunching
+      );
     });
 
     if (emptySessionWindow) {

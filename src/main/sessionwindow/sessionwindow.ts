@@ -414,6 +414,11 @@ export class SessionWindow implements IDisposable {
     }
   }
 
+  /** Whether a local session is starting here. The window is then not free. */
+  get isLaunching(): boolean {
+    return this._isLaunching;
+  }
+
   get sessionConfig(): SessionConfig {
     return this._sessionConfig;
   }
@@ -489,6 +494,7 @@ export class SessionWindow implements IDisposable {
         }
 
         captureMiniAppSelection(miniAppId, 'local');
+        this._isLaunching = true;
 
         this._showProgressView(
           'Creating new session',
@@ -516,7 +522,11 @@ export class SessionWindow implements IDisposable {
           this._engineType.charAt(0).toUpperCase() + this._engineType.slice(1);
 
         try {
-          await this._createServerForSession(this._progressView);
+          try {
+            await this._createServerForSession(this._progressView);
+          } finally {
+            this._isLaunching = false;
+          }
         } catch (error) {
           if (this._disposed) {
             return;
@@ -921,6 +931,7 @@ export class SessionWindow implements IDisposable {
       }
     }
 
+    this._isLaunching = true;
     this._disposeSession()
       .then(() => {
         this._createSessionForLocal(
@@ -956,6 +967,7 @@ export class SessionWindow implements IDisposable {
         }
       }
 
+      this._isLaunching = true;
       this._disposeSession()
         .then(() => {
           this._createSessionForLocal(
@@ -982,7 +994,11 @@ export class SessionWindow implements IDisposable {
     this._wsSettings = new WorkspaceSettings(sessionConfig.workingDirectory);
 
     this._sessionConfig = sessionConfig;
-    await this._createServerForSession(this._progressView);
+    try {
+      await this._createServerForSession(this._progressView);
+    } finally {
+      this._isLaunching = false;
+    }
 
     this._contentViewType = ContentViewType.Lab;
     this._updateContentView();
@@ -1132,6 +1148,7 @@ export class SessionWindow implements IDisposable {
   private _disposed = false;
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
+  private _isLaunching = false;
   private _engineType: EngineType;
 }
 

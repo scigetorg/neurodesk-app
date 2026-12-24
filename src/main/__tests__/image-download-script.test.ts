@@ -63,7 +63,7 @@ describe('stopping a failed launch', () => {
     const server = Object.create(JupyterServer.prototype);
     server._info = { engine: EngineType.TinyRange };
     server._nbServer = script;
-    server._killLauncher();
+    server._serverStartFailed();
     for (let i = 0; i < 50 && isRunning(); i++) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }

@@ -61,6 +61,24 @@ describe('PullProgress', () => {
     expect(lines[1]).toBe('no line ending\n');
   });
 
+  it.each([
+    'c606c8e8b92d: Downloading [>    ]  0B/500MB',
+    'Copying blob 7e67d267d56e [------] 0.0b / 500.0MiB'
+  ])('can detect a stall before the first byte: %s', line => {
+    const progress = new PullProgress();
+    follow(progress, line + '\n');
+    expect(progress.canDetectStall).toBe(true);
+  });
+
+  it('counts the blobs that Podman lists without a terminal', () => {
+    // Captured from podman 3.4, long before any blob was complete.
+    const progress = new PullProgress();
+    const line =
+      'Copying blob sha256:7e491ac8ab84d7386bdafa69ec97ad3503f4e0f958386f3b4174afb4d3ed9158\n';
+    expect(follow(progress, line)).toBe(true);
+    expect(progress.canDetectStall).toBe(false);
+  });
+
   it('cannot call silence a stall when the engine reports no bytes', () => {
     const progress = new PullProgress();
     follow(
