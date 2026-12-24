@@ -1447,15 +1447,16 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
 
+    const unused = await this._findUnusedServer(opts);
+    // Nothing may be awaited between this check and "used" below, or two
+    // launches at the same time could both pass.
     if (!opts?.containerConfigName && this._isDefaultContainerInUse()) {
       throw new Error(
         'Neurodesk is already running in another window. Close that session first, then open the file or folder again.'
       );
     }
 
-    item =
-      (await this._findUnusedServer(opts)) ||
-      this._createServer(opts, progressView);
+    item = unused || this._createServer(opts, progressView);
     item.used = true;
 
     item.server.start().catch(error => {

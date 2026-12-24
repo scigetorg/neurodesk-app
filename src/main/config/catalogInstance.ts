@@ -58,7 +58,13 @@ export function defaultContainerId(): string {
 
 /** The entry a session launches; throws for an ID the catalog lacks. */
 export function requireContainerEntry(id: string): IContainerCatalogEntry {
-  const entry = getContainerCatalog().getEntry(id);
+  const catalog = getContainerCatalog();
+  // A refresh may have renamed the default container since it was chosen.
+  const entry =
+    catalog.getEntry(id) ??
+    (isDefaultContainer(id)
+      ? catalog.getEntry(defaultContainerId())
+      : undefined);
   if (!entry) {
     throw new Error(`Unknown container configuration: ${id}`);
   }
