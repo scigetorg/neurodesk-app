@@ -392,8 +392,14 @@ describe('ending a launch', () => {
     }
   );
 
-  it('can launch again after the settings could not be read', async () => {
-    const { launch, launchAgain, send, session } = await launchInWindow();
+  it('shows that the settings could not be read, and can launch again', async () => {
+    const {
+      launch,
+      launchAgain,
+      send,
+      session,
+      titles
+    } = await launchInWindow();
     const cancelling = send(EventTypeMain.CancelSessionLaunch);
     finishRemoval();
     await Promise.all([cancelling, launch]);
@@ -402,7 +408,19 @@ describe('ending a launch', () => {
       .mockImplementation(() => {
         throw new Error('broken settings');
       });
-    await expect(launchAgain()).rejects.toThrow('broken settings');
+    const showProgress = session._showProgressView;
+    const details: string[] = [];
+    session._showProgressView = (title: string, detail: string) => {
+      titles.push(title);
+      details.push(detail);
+    };
+    await launchAgain();
+    session._showProgressView = showProgress;
+    expect(titles[titles.length - 1]).toContain('Failed to create session');
+    expect(details[details.length - 1]).toContain('broken settings');
+    expect(details[details.length - 1]).toContain(
+      EventTypeMain.ShowWelcomeView
+    );
     read.mockRestore();
     expect(session.isLaunching).toBe(false);
     (spawn as jest.Mock).mockClear();

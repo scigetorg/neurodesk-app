@@ -558,16 +558,6 @@ export class SessionWindow implements IDisposable {
           `
         );
 
-        const sessionConfig = SessionConfig.createLocal(
-          undefined,
-          undefined,
-          containerConfigName,
-          imageVersion
-        );
-        this._sessionConfig = sessionConfig;
-        this._wsSettings = new WorkspaceSettings(
-          sessionConfig.workingDirectory
-        );
         let installEngineURL =
           this._engineType === 'docker'
             ? '<div class="message-row"><a href="https://docs.docker.com/engine/install/">Install Docker</a></div>'
@@ -580,6 +570,15 @@ export class SessionWindow implements IDisposable {
         this._beginLaunch();
         try {
           try {
+            this._sessionConfig = SessionConfig.createLocal(
+              undefined,
+              undefined,
+              containerConfigName,
+              imageVersion
+            );
+            this._wsSettings = new WorkspaceSettings(
+              this._sessionConfig.workingDirectory
+            );
             await this._createServerForSession(this._progressView);
           } finally {
             this._isLaunching = false;
