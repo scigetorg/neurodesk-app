@@ -48,7 +48,6 @@ import {
 } from '../server';
 import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
-import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
 import { ProgressView } from '../progressview/progressview';
 import { appData } from '../config/appdata';
@@ -419,9 +418,11 @@ export class SessionWindow implements IDisposable {
       this._showProgressView(
         'Failed to load JupyterLab',
         `
-      <div class="message-row">Error: ${errorDescription}</div>
+      <div class="message-row">Error: ${escapeXML(errorDescription)}</div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>
       `,
         false
@@ -594,14 +595,18 @@ export class SessionWindow implements IDisposable {
               this._engineType === 'tinyrange' ? 'QEMU' : engineName
             } is running and try again.`,
             `
-            <div class="message-row">${error}</div>
+            <div class="message-row">${escapeXML(String(error))}</div>
             ${installEngineURL}
             <div class="message-row">
               <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
-            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowLogs}')">Show logs</a></div>
+            <div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${
+              EventTypeMain.ShowLogs
+            }')">Show logs</a></div>
             <div class="message-row">
-              <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+              <a href="javascript:void(0);" onclick="sendMessageToMain('${
+                EventTypeMain.ShowWelcomeView
+              }')">Go to Welcome Page</a>
             </div>
           `,
             false
@@ -752,17 +757,6 @@ export class SessionWindow implements IDisposable {
     });
 
     this._evm.registerEventHandler(
-      EventTypeMain.HideProgressView,
-      async event => {
-        if (event.sender !== this._progressView?.view?.view?.webContents) {
-          return;
-        }
-
-        this._hideProgressView();
-      }
-    );
-
-    this._evm.registerEventHandler(
       EventTypeMain.ShowWelcomeView,
       async event => {
         if (event.sender !== this._progressView?.view?.view?.webContents) {
@@ -802,22 +796,6 @@ export class SessionWindow implements IDisposable {
             this._server = null;
           }
         }
-      }
-    );
-
-    this._evm.registerEventHandler(
-      EventTypeMain.ShowServerSettings,
-      async event => {
-        if (
-          !(
-            event.sender === this._progressView?.view?.view?.webContents ||
-            event.sender === this._welcomeView?.view?.webContents
-          )
-        ) {
-          return;
-        }
-
-        this._app.showSettingsDialog(SettingsDialog.Tab.Server);
       }
     );
 
@@ -1183,9 +1161,11 @@ export class SessionWindow implements IDisposable {
     } catch (error) {
       this._setProgress(
         'Connection Error',
-        `<div class="message-row">${error.message}</div>
+        `<div class="message-row">${escapeXML(error.message)}</div>
         <div class="message-row">
-          <a href="javascript:void(0);" onclick="sendMessageToMain('${EventTypeMain.ShowWelcomeView}')">Go to Welcome Page</a>
+          <a href="javascript:void(0);" onclick="sendMessageToMain('${
+            EventTypeMain.ShowWelcomeView
+          }')">Go to Welcome Page</a>
         </div>`,
         false
       );

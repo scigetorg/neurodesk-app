@@ -116,8 +116,8 @@ export class ProgressView {
       const progressDetail = document.getElementById('progress-detail');
       const childProcessLog = document.getElementById('child-process-log');
 
-      function sendMessageToMain(message, ...args) {
-        window.electronAPI.sendMessageToMain(message, ...args);
+      function sendMessageToMain(message) {
+        window.electronAPI.sendMessageToMain(message);
       }
 
       function showChildProcessLog(detail) {
@@ -144,7 +144,7 @@ export class ProgressView {
       }
 
       function showProgress(title, detail, showAnimation) {
-        progressTitle.innerHTML = title || '';
+        progressTitle.textContent = title || '';
         showDetail(detail || '');
 
         // Show progress bar when title contains a percentage
