@@ -23,6 +23,7 @@ jest.mock('http', () => ({
     end: jest.fn()
   }))
 }));
+jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../telemetry', () => ({
   captureLocalSessionStartup: jest.fn(),
   captureMiniAppSelection: jest.fn()
@@ -41,6 +42,7 @@ jest.mock('../welcomeview/welcomeview', () => ({
 }));
 
 import { execFile, spawn } from 'child_process';
+import { SessionWindowManager } from '../app';
 import {
   EngineType,
   SettingType,
@@ -204,9 +206,24 @@ describe('ending a launch', () => {
     const { launch, send, titles } = await launchInWindow();
     await print('[neurodesk-app] Image download started');
     mockChild.emit('exit', 1, null);
+    mockChild.emit('close', 1, null);
     await launch;
     await send(EventTypeMain.CancelSessionLaunch);
     expect(titles[titles.length - 1]).toBe('The image download failed');
+  });
+
+  it('opens files in another window while one is starting', async () => {
+    const { launch, send, session } = await launchInWindow();
+    const manager = new SessionWindowManager({} as any);
+    (manager as any)._windows = [session];
+    const other = {} as SessionWindow;
+    jest.spyOn(manager, 'createNewEmptyWindow').mockReturnValue(other);
+    expect(manager.getOrCreateEmptyWindow()).toBe(other);
+
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+    expect(manager.getOrCreateEmptyWindow()).toBe(session);
   });
 
   it('returns to one welcome page after each Cancel', async () => {

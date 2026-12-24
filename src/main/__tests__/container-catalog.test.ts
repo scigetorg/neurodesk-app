@@ -1,3 +1,4 @@
+import log from 'electron-log';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -542,4 +543,107 @@ describe('createContainerCatalog', () => {
     const catalog = create({});
     expect(catalog.getSource()).toBe('cache');
   });
+});
+
+describe('registry check', () => {
+  const foreign = 'ghcr.io/someone-else/neurodesktop';
+  const trusted = 'docker.io/vnmd/neurodesktop';
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    warn = jest.spyOn(log, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    const warnings = warn.mock.calls.map(([message]) => message);
+    warn.mockRestore();
+    expect(warnings).toContainEqual(
+      expect.stringContaining(`registry: ${foreign} is not trusted`)
+    );
+  });
+
+  it('keeps the bundled entry when the hosted one is refused', async () => {
+    remote = doc({ neurodesk: entry({ registry: foreign }) });
+    const catalog = makeCatalog();
+    await catalog.refresh();
+    expect(catalog.getEntry('neurodesk')).toMatchObject({
+      registry: trusted,
+      defaultVersion: '2026-01-01'
+    });
+    expect(fs.readFileSync(cacheFile, 'utf8')).not.toContain(foreign);
+  });
+
+  it('keeps the cached entry when the hosted one is refused', async () => {
+    writeCache({ neurodesk: entry({ defaultVersion: 'cached' }) }, 0);
+    remote = doc({ neurodesk: entry({ registry: foreign }) });
+    const catalog = makeCatalog();
+    await catalog.refresh();
+    expect(catalog.getEntry('neurodesk')).toMatchObject({
+      registry: trusted,
+      defaultVersion: 'cached'
+    });
+  });
+
+  it('drops only the refused entry', async () => {
+    remote = doc({
+      neurodesk: entry(),
+      other: entry({ registry: foreign, containerName: 'other' })
+    });
+    const catalog = makeCatalog();
+    await catalog.refresh();
+    expect(catalog.getIds()).toEqual(['neurodesk']);
+  });
+
+  it('is on for the catalog that the app uses', () => {
+    writeCache({ neurodesk: entry({ registry: foreign }) }, clock);
+    const catalog = createContainerCatalog({
+      appVersion: '2.1.0',
+      bundledDir,
+      cacheDir: path.dirname(cacheFile),
+      env: {}
+    });
+    expect(catalog.getEntry('neurodesk').registry).toBe(trusted);
+  });
+
+  it('drops only the refused cached entry', () => {
+    writeCache(
+      {
+        neurodesk: entry(),
+        other: entry({ registry: foreign, containerName: 'other' })
+      },
+      clock
+    );
+    const catalog = makeCatalog();
+    expect(catalog.getSource()).toBe('cache');
+    expect(catalog.getIds()).toEqual(['neurodesk']);
+  });
+
+  it('refuses a cache that has only refused entries', () => {
+    writeCache(
+      { other: entry({ registry: foreign, containerName: 'other' }) },
+      clock
+    );
+    const catalog = makeCatalog();
+    expect(catalog.getSource()).toBe('bundled');
+    expect(catalog.getIds()).toEqual(['neurodesk']);
+  });
+
+  it('refuses a bundled entry', () => {
+    writeBundled({ 'neurodesk.yml': BUNDLED_YML.replace(trusted, foreign) });
+    expect(makeCatalog().getIds()).toEqual([]);
+  });
+});
+
+it('lets a developer catalog use any registry', async () => {
+  const file = path.join(dir, 'dev.json');
+  const registry = '127.0.0.1:5000/test/desktop';
+  fs.writeFileSync(file, doc({ dev: entry({ registry }) }));
+  const catalog = createContainerCatalog({
+    appVersion: '2.1.0',
+    bundledDir,
+    cacheDir: path.dirname(cacheFile),
+    env: { NEURODESK_CATALOG_URL: file }
+  });
+  await catalog.refresh();
+  expect(catalog.getEntry('dev').registry).toBe(registry);
 });

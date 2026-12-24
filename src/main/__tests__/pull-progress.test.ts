@@ -34,6 +34,22 @@ describe('PullProgress', () => {
     expect(progress.canDetectStall).toBe(false);
   });
 
+  // Docker leaves out trailing zeros: 1.229GB, 1.23GB, 1.231GB.
+  it.each(['1.23GB', '1.2GB', '2GB', '100MB', '12MB'])(
+    'can detect a stall at %s, which Docker prints without trailing zeros',
+    size => {
+      const progress = new PullProgress();
+      follow(progress, `c606c8e8b92d: Downloading [=>  ]  ${size}/5.2GB\n`);
+      expect(progress.canDetectStall).toBe(true);
+    }
+  );
+
+  it('cannot call it a stall when Docker shows only 10 MB steps', () => {
+    const progress = new PullProgress();
+    follow(progress, 'c606c8e8b92d: Downloading [=>  ]  12.34GB/20GB\n');
+    expect(progress.canDetectStall).toBe(false);
+  });
+
   it('reads a line that arrives in two chunks', () => {
     const lines: string[] = [];
     const buffer = new LineBuffer(line => lines.push(line));
@@ -43,6 +59,24 @@ describe('PullProgress', () => {
     expect(lines).toEqual(['c606: Downloading 1MB\r']);
     buffer.flush();
     expect(lines[1]).toBe('no line ending\n');
+  });
+
+  it.each([
+    'c606c8e8b92d: Downloading [>    ]  0B/500MB',
+    'Copying blob 7e67d267d56e [------] 0.0b / 500.0MiB'
+  ])('can detect a stall before the first byte: %s', line => {
+    const progress = new PullProgress();
+    follow(progress, line + '\n');
+    expect(progress.canDetectStall).toBe(true);
+  });
+
+  it('counts the blobs that Podman lists without a terminal', () => {
+    // Captured from podman 3.4, long before any blob was complete.
+    const progress = new PullProgress();
+    const line =
+      'Copying blob sha256:7e491ac8ab84d7386bdafa69ec97ad3503f4e0f958386f3b4174afb4d3ed9158\n';
+    expect(follow(progress, line)).toBe(true);
+    expect(progress.canDetectStall).toBe(false);
   });
 
   it('cannot call silence a stall when the engine reports no bytes', () => {

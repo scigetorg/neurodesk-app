@@ -39,6 +39,7 @@ export { getDefaultStorageDirectory } from './config/storageMount';
 
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds, excludes the image download
 const PULL_STALL_TIMEOUT = 10 * 60000; // milliseconds without any new data
+const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
 
@@ -1002,7 +1003,7 @@ export class JupyterServer {
         this._isPulling = false;
         const fail = (error: Error) => {
           // stop() removes the container and settles a cancelled launch.
-          if (this._stopping) {
+          if (this._stopping || deadline.ended) {
             return;
           }
           deadline.ended = true;
@@ -1015,13 +1016,13 @@ export class JupyterServer {
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
-            if (this._stopping) {
+            if (this._stopping || deadline.ended) {
               return;
             }
-            deadline.ended = true;
             if (up) {
-              started = true;
               fs.unlinkSync(launchScriptPath);
+              deadline.ended = true;
+              started = true;
               log.debug('delete launchScriptPath', launchScriptPath);
               resolve(this._info);
             } else {
@@ -1132,7 +1133,11 @@ export class JupyterServer {
           }
         });
 
-        this._nbServer.on('exit', (code, signal) => {
+        const onExit = (
+          code: number | null,
+          signal: NodeJS.Signals | null,
+          started: boolean
+        ) => {
           stdoutLines.flush();
           stderrLines.flush();
           const _code: number | null = code;
@@ -1174,7 +1179,6 @@ export class JupyterServer {
               this._restartCount < SERVER_RESTART_LIMIT &&
               this._info.engine !== EngineType.TinyRange
             ) {
-              started = false;
               this._startServer = null;
               this.start(this._info.port, this._info.token).catch(err => {
                 log.error('Server restart failed:', err);
@@ -1189,9 +1193,25 @@ export class JupyterServer {
                     output.split(PULL_STARTED_MARKER).pop()!.trim() ||
                       'The container engine gave no reason.'
                   )
-                : new Error('Container process terminated' + stderrChunks)
+                : new Error(
+                    'Container process terminated: ' +
+                      stderrChunks.join('').split(PULL_STARTED_MARKER).pop()
+                  )
             );
           }
+        };
+
+        this._nbServer.on('exit', (code, signal) => {
+          // The engine's last message can still be on its way. A process that
+          // the script left behind can hold the output open, so wait briefly.
+          const wasStarted = started;
+          const finish = () => {
+            clearTimeout(timer);
+            this._nbServer.removeListener('close', finish);
+            onExit(code, signal, wasStarted);
+          };
+          const timer = setTimeout(finish, LAST_OUTPUT_TIMEOUT);
+          this._nbServer.once('close', finish);
         });
       }
     );
@@ -1248,13 +1268,7 @@ export class JupyterServer {
           );
         };
         if (process.platform === 'win32') {
-          execFile(
-            'taskkill',
-            ['/PID', String(this._nbServer.pid), '/T', '/F'],
-            {
-              shell: 'cmd.exe'
-            }
-          );
+          this._killLauncher();
           if (this._info.engine === EngineType.TinyRange) {
             resolve();
           } else {
@@ -1326,12 +1340,20 @@ export class JupyterServer {
     this._stopServer = Promise.resolve();
   }
 
+  /** Stop the launch script and everything that it started. */
   private _killLauncher(): void {
-    if (
-      this._info.engine === EngineType.TinyRange &&
-      process.platform !== 'win32' &&
-      this._nbServer.pid
-    ) {
+    if (process.platform === 'win32') {
+      // kill() would only end cmd.exe. A script that has ended is left alone,
+      // as another program may have its process ID by now.
+      const { pid, exitCode, signalCode } = this._nbServer;
+      if (pid && (exitCode ?? signalCode ?? null) === null) {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          shell: 'cmd.exe'
+        });
+      }
+      return;
+    }
+    if (this._info.engine === EngineType.TinyRange && this._nbServer.pid) {
       try {
         process.kill(-this._nbServer.pid);
       } catch (error) {
@@ -1388,6 +1410,9 @@ export class JupyterServer {
    * @return the output without the layer progress lines.
    */
   private _followPull(data: string, deadline: ILaunchDeadline): string {
+    if (deadline.ended) {
+      return data;
+    }
     const isTinyRange = this._info.engine === EngineType.TinyRange;
     // Windows also prints the script itself, so only a whole line counts.
     const lines = data.split(/[\r\n]+/).map(line => line.trim());
@@ -1400,6 +1425,7 @@ export class JupyterServer {
       return data;
     }
 
+    const isFirstLayer = this._pullProgress.totalLayers === 0;
     const { advanced, log: output } = this._pullProgress.update(data);
     if (advanced) {
       // TinyRange downloads and boots in one command, without markers.
@@ -1423,7 +1449,10 @@ export class JupyterServer {
         true
       );
     }
-    return output;
+    // Marks where the download begins, for the message when it fails.
+    return isTinyRange && advanced && isFirstLayer
+      ? `${PULL_STARTED_MARKER}\n${output}`
+      : output;
   }
 
   private _showPullProgress() {
