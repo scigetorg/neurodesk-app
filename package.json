@@ -2,7 +2,7 @@
   "name": "neurodeskapp",
   "packageManager": "yarn@1.22.22",
   "jlab_version": "4.0.0-1",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Sciget desktop app for scientific computing",
   "main": "./build/out/main/main.js",
   "scripts": {
