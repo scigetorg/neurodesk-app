@@ -888,6 +888,13 @@ export class JupyterServer {
     if (this._startServer) {
       return this._startServer;
     }
+    if (this._stopping) {
+      this._startServer = Promise.reject(
+        new LaunchCancelledError('The launch was cancelled')
+      );
+      return this._startServer;
+    }
+    this._launching = true;
     let started = false;
     let stderrChunks: string[] = [];
     let stdoutChunks: string[] = [];
@@ -969,7 +976,9 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
             ...serverEnvVars
           },
-          timeout: 500000000
+          timeout: 500000000,
+          // Its own process group, so that stopping it also stops the VM.
+          detached: !isWin && this._info.engine === EngineType.TinyRange
         };
 
         // console.debug(
@@ -1042,6 +1051,9 @@ export class JupyterServer {
           });
 
         const onStdout = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stdout: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1068,6 +1080,9 @@ export class JupyterServer {
         };
 
         const onStderr = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stderr: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1179,8 +1194,21 @@ export class JupyterServer {
         });
       }
     );
+    this._trackLaunch();
 
     return this._startServer;
+  }
+
+  /** Whether a launch is in progress, so that there is something to cancel. */
+  get launching(): boolean {
+    return this._launching;
+  }
+
+  private _trackLaunch() {
+    const settled = () => {
+      this._launching = false;
+    };
+    this._startServer.then(settled, settled);
   }
 
   /**
@@ -1219,18 +1247,6 @@ export class JupyterServer {
           );
         };
         if (process.platform === 'win32') {
-          if (this._info.engine === EngineType.TinyRange) {
-            execFile('taskkill', ['/IM', 'tinyrange.exe', '/T', '/F'], {
-              shell: 'cmd.exe'
-            });
-            execFile(
-              'taskkill',
-              ['/IM', 'qemu-system-x86_64.exe', '/T', '/F'],
-              {
-                shell: 'cmd.exe'
-              }
-            );
-          }
           execFile(
             'taskkill',
             ['/PID', String(this._nbServer.pid), '/T', '/F'],
@@ -1244,14 +1260,7 @@ export class JupyterServer {
             removeContainer('cmd.exe');
           }
         } else {
-          if (this._info.engine === EngineType.TinyRange) {
-            // Kill tinyrange and any QEMU processes it spawned
-            execFile(
-              `killall tinyrange 2>/dev/null; killall tinyrange_qemu 2>/dev/null; killall qemu-system-x86_64 2>/dev/null; killall qemu-system-aarch64 2>/dev/null`,
-              { shell: '/bin/bash' }
-            );
-          }
-          this._nbServer.kill();
+          this._killLauncher();
           if (this._info.engine === EngineType.TinyRange) {
             resolve();
           } else {
@@ -1291,7 +1300,7 @@ export class JupyterServer {
     this._cleanupListeners();
     // Kill the child process (launch script running docker logs -f)
     if (this._nbServer && !this._nbServer.killed) {
-      this._nbServer.kill();
+      this._killLauncher();
     }
     // Remove the orphaned container asynchronously (don't block)
     if (this._info.containerName && this._info.engine) {
@@ -1309,6 +1318,22 @@ export class JupyterServer {
     }
     // Server didn't start, resolve stop promise
     this._stopServer = Promise.resolve();
+  }
+
+  private _killLauncher(): void {
+    if (
+      this._info.engine === EngineType.TinyRange &&
+      process.platform !== 'win32' &&
+      this._nbServer.pid
+    ) {
+      try {
+        process.kill(-this._nbServer.pid);
+      } catch (error) {
+        log.debug('The launch script had already ended:', error);
+      }
+      return;
+    }
+    this._nbServer.kill();
   }
 
   private _cleanupListeners(): void {
@@ -1349,6 +1374,7 @@ export class JupyterServer {
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
   private _cancelStart?: () => void;
+  private _launching = false;
 
   /**
    * Show the image download, and let it run for as long as data arrives.
@@ -1551,7 +1577,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item = this._createServer(opts);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
     return item;
   }
@@ -1578,7 +1604,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
 
     log.debug('~ createServer ~ ', item);
@@ -1604,13 +1630,13 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       server.server
         .stop()
         .then(() => {
-          ArrayExt.removeAt(this._servers, idx);
+          this._removeServer(factoryId);
           res();
         })
         .catch(e => {
           log.error(e);
-          ArrayExt.removeAt(this._servers, idx);
-          rej();
+          this._removeServer(factoryId);
+          rej(e);
         });
     });
     server.closing = promise;
@@ -1698,7 +1724,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     return count;
   }
 
-  private _removeFailedServer(factoryId: number): void {
+  private _removeServer(factoryId: number): void {
     let idx = this._getServerIdx(factoryId);
     if (idx < 0) {
       return;

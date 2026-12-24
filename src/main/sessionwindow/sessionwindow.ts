@@ -252,6 +252,7 @@ export class SessionWindow implements IDisposable {
       return this._disposePromise;
     }
 
+    this._disposed = true;
     this._evm.dispose();
     this._disposePromise = this._disposeSession().finally(() => {
       // _disposeSession only closes the labView. The persistent titlebar and
@@ -512,6 +513,9 @@ export class SessionWindow implements IDisposable {
         try {
           await this._createServerForSession(this._progressView);
         } catch (error) {
+          if (this._disposed) {
+            return;
+          }
           if (
             error instanceof LaunchCancelledError ||
             error instanceof ImageDownloadError
@@ -710,9 +714,15 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        // The launch may have ended while the click was on its way.
+        const server = this._server?.server;
+        if (!server?.launching) {
+          return;
+        }
+
         this._setProgress('Cancelling the download', '', true);
         try {
-          await this._server?.server.stop();
+          await server.stop();
         } catch (error) {
           log.error('Failed to clean up after cancelling the launch:', error);
         }
@@ -1016,6 +1026,9 @@ export class SessionWindow implements IDisposable {
   }
 
   private _showSessionFailure(error: Error) {
+    if (this._disposed) {
+      return;
+    }
     if (error instanceof LaunchCancelledError) {
       this._showWelcomeView();
       return;
@@ -1098,6 +1111,7 @@ export class SessionWindow implements IDisposable {
   private _server: JupyterServerFactory.IFactoryItem;
   private _remoteServerSelectDialog: RemoteServerSelectDialog;
   private _disposePromise: Promise<void>;
+  private _disposed = false;
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _engineType: EngineType;
