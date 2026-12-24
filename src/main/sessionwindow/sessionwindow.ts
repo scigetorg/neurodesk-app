@@ -544,6 +544,12 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        // The welcome page looks up a version before it sends this, so another
+        // desktop can already be starting here.
+        if (this._isLaunching) {
+          return;
+        }
+
         captureMiniAppSelection(miniAppId, 'local');
         this._beginLaunch();
 

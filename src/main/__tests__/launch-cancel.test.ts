@@ -318,6 +318,24 @@ describe('ending a launch', () => {
     expect(manager.getOrCreateEmptyWindow()).toBe(session);
   });
 
+  it('starts one desktop when two are chosen quickly', async () => {
+    const { launch, launchAgain, send, session } = await launchInWindow();
+    const { server } = session._server;
+    (spawn as jest.Mock).mockClear();
+    await launchAgain();
+    await settle();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(session._server.server).toBe(server);
+
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+    expect(server.stopped).toBe(true);
+    void launchAgain();
+    await settle();
+    expect(spawn).toHaveBeenCalled();
+  });
+
   it('returns to one welcome page after each Cancel', async () => {
     const { launch, launchAgain, send, views } = await launchInWindow();
     const cancel = async (cancelled: Promise<void>) => {
