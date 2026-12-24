@@ -196,7 +196,7 @@ export class LabView implements IDisposable {
             (async () => {
               const lab = window.jupyterapp || window.jupyterlab;
               if (lab) {
-                const relPath = '${relPath}';
+                const relPath = ${JSON.stringify(relPath)};
                 
                 // Try different path variations to find the correct one
                 const pathsToTry = [

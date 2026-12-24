@@ -837,7 +837,9 @@ export class JupyterServer {
     const workingDir =
       this._options.workingDirectory || userSettings.resolvedWorkingDirectory;
     this._info.workingDirectory = workingDir;
-    this._info.containerConfigName = this._options.containerConfigName;
+    // Automatic sessions and file or folder launches name no config.
+    this._info.containerConfigName =
+      this._options.containerConfigName || DEFAULT_CONTAINER_ID;
     this._info.imageVersion = this._options.imageVersion;
 
     const wsSettings = new WorkspaceSettings(workingDir);
@@ -870,8 +872,6 @@ export class JupyterServer {
       );
     }
     this._info.engine = EngineType.CrumbleCracker;
-    // Automatic local sessions and file/folder launches omit a named config.
-    this._info.containerConfigName ||= DEFAULT_CONTAINER_ID;
     const entry = requireContainerEntry(this._info.containerConfigName);
     const appTitle = entry.title;
     this._info.appTitle = appTitle;
@@ -1024,11 +1024,6 @@ export class JupyterServer {
         );
 
         log.info(`ServerApp.port=${this._info.port}`);
-
-        if (!this._info.containerConfigName) {
-          reject('containerConfigName is required to launch a session');
-          return;
-        }
 
         let launchScriptPath: string;
         let containerName: string;

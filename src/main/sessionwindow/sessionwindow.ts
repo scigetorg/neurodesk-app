@@ -1239,6 +1239,9 @@ export class SessionWindow implements IDisposable {
 
   private _closeSession() {
     const showWelcome = () => {
+      if (this._window.isDestroyed()) {
+        return;
+      }
       this._contentViewType = ContentViewType.Welcome;
       this._updateContentView();
     };
