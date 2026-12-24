@@ -22,7 +22,7 @@ jest.mock('http', () => ({
   }))
 }));
 
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { EngineType, userSettings } from '../config/settings';
 import {
   ImageDownloadError,
@@ -42,10 +42,10 @@ describe('time limits while an image downloads', () => {
   const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-'));
   let failure: Error | undefined;
 
-  function launch(engine: EngineType) {
+  function launch(engine: EngineType, port = 57023) {
     const server = new JupyterServer(
       {
-        port: 57023,
+        port,
         token: 'test',
         workingDirectory: os.tmpdir(),
         containerConfigName: 'neurodesk'
@@ -174,6 +174,76 @@ describe('time limits while an image downloads', () => {
     ((execFile as unknown) as jest.Mock).mockClear();
     await wait(60);
     expect(execFile).not.toHaveBeenCalled();
+  });
+
+  describe('when cancelled', () => {
+    const engine = (execFile as unknown) as jest.Mock;
+    const removals = () =>
+      engine.mock.calls.filter(([command]) => command.includes(' rm -f '));
+
+    // Finishes the container removal that stop() asked for.
+    async function finishRemoval(error: Error | null = null) {
+      removals()[0][2](error, '', '');
+      await wait(1);
+    }
+
+    beforeEach(() => engine.mockClear());
+
+    it.each([
+      ['with success', 0, null],
+      ['with an error', 1, null],
+      ['on the signal', null, 'SIGTERM']
+    ])('ends the launch when the script exits %s', async (_, code, signal) => {
+      const server = launch(EngineType.Docker);
+      await print('[neurodesk-app] Image download started');
+      const stopped = server.stop();
+      mockChild.emit('exit', code, signal);
+      await finishRemoval();
+      await stopped;
+      expect(failure).toBeInstanceOf(LaunchCancelledError);
+      await wait(60);
+      expect(removals()).toHaveLength(1);
+    });
+
+    it('ends the launch when the script had already exited', async () => {
+      const server = launch(EngineType.Docker);
+      await print('[neurodesk-app] Container started: neurodeskapp');
+      mockChild.emit('exit', 0, null);
+      server.stop();
+      await finishRemoval();
+      expect(failure).toBeInstanceOf(LaunchCancelledError);
+    });
+
+    it('waits for the container removal, as the next launch reuses its name', async () => {
+      const server = launch(EngineType.Docker);
+      await print('[neurodesk-app] Image download started');
+      server.stop();
+      mockChild.emit('exit', null, 'SIGTERM');
+      await wait(0.25);
+      expect(failure).toBeUndefined();
+      await finishRemoval();
+      expect(failure).toBeInstanceOf(LaunchCancelledError);
+    });
+
+    it('ends the launch and reports a removal that failed', async () => {
+      const server = launch(EngineType.Docker);
+      await print('[neurodesk-app] Image download started');
+      const stopped = expect(server.stop()).rejects.toThrow('no engine');
+      await finishRemoval(new Error('no engine'));
+      await stopped;
+      expect(failure).toBeInstanceOf(LaunchCancelledError);
+    });
+
+    it('does not start the script when cancelled before it runs', async () => {
+      const spawned = (spawn as unknown) as jest.Mock;
+      spawned.mockClear();
+      const server = launch(EngineType.Docker, 0);
+      await server.stop();
+      jest.useRealTimers();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(failure).toBeInstanceOf(LaunchCancelledError);
+      expect(spawned).not.toHaveBeenCalled();
+    });
   });
 
   it('ignores the script text that Windows prints', async () => {

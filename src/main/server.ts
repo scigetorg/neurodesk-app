@@ -981,6 +981,8 @@ export class JupyterServer {
     this._startServer = new Promise<JupyterServer.IInfo>(
       // eslint-disable-next-line no-async-promise-executor
       async (resolve, reject) => {
+        this._cancelStart = () =>
+          reject(new LaunchCancelledError('The launch was cancelled'));
         const isWin = process.platform === 'win32';
         log.debug('isWin: ' + isWin);
         // const pythonPath = this._info.environment.path;
@@ -992,6 +994,9 @@ export class JupyterServer {
         this._info.port = port || this._options.port || (await getFreePort());
         this._info.token =
           token || this._options.token || this._generateToken();
+        if (this._stopping) {
+          return;
+        }
 
         this._info.url = new URL(
           `http://127.0.0.1:${this._info.port}/lab?token=${this._info.token}`
@@ -1069,12 +1074,24 @@ export class JupyterServer {
         });
         this._pullProgress = new PullProgress();
         this._isPulling = false;
+        const fail = (error: Error) => {
+          // stop() removes the container and settles a cancelled launch.
+          if (this._stopping) {
+            return;
+          }
+          deadline.ended = true;
+          this._serverStartFailed();
+          reject(error);
+        };
 
         Promise.race([
           waitUntilServerIsUp(this._info.url, deadline),
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
+            if (this._stopping) {
+              return;
+            }
             deadline.ended = true;
             if (up) {
               started = true;
@@ -1083,12 +1100,11 @@ export class JupyterServer {
               resolve(this._info);
             } else {
               log.error("Server didn't start in time");
-              this._serverStartFailed();
               if (this._isPulling) {
-                reject(stalledDownload());
+                fail(stalledDownload());
                 return;
               }
-              reject(
+              fail(
                 new Error(
                   formatContainerError(
                     `Failed to launch container on port ${this._info.port}`,
@@ -1101,8 +1117,7 @@ export class JupyterServer {
           })
           .catch(err => {
             log.error('Server start race failed:', err);
-            this._serverStartFailed();
-            reject(err);
+            fail(err);
           });
 
         const onStdout = (data: string) => {
@@ -1165,9 +1180,7 @@ export class JupyterServer {
               type: 'error'
             });
           } else {
-            deadline.ended = true;
-            this._serverStartFailed();
-            reject(err);
+            fail(err);
           }
         });
 
@@ -1209,13 +1222,9 @@ export class JupyterServer {
               this._restartCount++;
             }
           } else {
-            deadline.ended = true;
-            this._serverStartFailed();
             const output = [...stdoutChunks, ...stderrChunks].join('');
-            reject(
-              this._stopping
-                ? new LaunchCancelledError('The launch was cancelled')
-                : this._isPulling
+            fail(
+              this._isPulling
                 ? new ImageDownloadError(
                     output.split(PULL_STARTED_MARKER).pop()!.trim() ||
                       'The container engine gave no reason.'
@@ -1287,6 +1296,8 @@ export class JupyterServer {
         }
       );
     });
+    const cancelStart = () => this._cancelStart?.();
+    this._stopServer.then(cancelStart, cancelStart);
     return this._stopServer;
   }
 
@@ -1374,6 +1385,7 @@ export class JupyterServer {
   private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
+  private _cancelStart?: () => void;
 
   /**
    * Show the image download, and let it run for as long as data arrives.
