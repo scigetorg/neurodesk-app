@@ -26,6 +26,10 @@ const TRANSFER = new RegExp(`${SIZE}\\s*/\\s*${SIZE}`, 'i');
 const DOCKER_LINE = /^([a-f0-9]{12}): (.+)$/;
 const PODMAN_LINE = /^Copying (?:blob|config) (?:sha256:)?([a-f0-9]{10,12})\S*\s*(.*)$/;
 
+// Docker prints four significant digits without trailing zeros, so "2GB" is as
+// precise as "1.999GB".
+const DOCKER_DIGITS = 4;
+
 const RECEIVED_STATUS = /^(Download complete|Pull complete|Already exists|Verifying Checksum|Extracting|done|skipped)/i;
 
 // Terminal progress redraws in place, so cursor movement separates updates.
@@ -156,7 +160,10 @@ export class PullProgress {
     }
     const [value, unit, totalValue, totalUnit] = transfer;
     const receivedBytes = toBytes(value, unit);
-    const decimals = value.split('.')[1]?.length ?? 0;
+    const [whole, fraction = ''] = value.split('.');
+    const decimals = DOCKER_LINE.test(line)
+      ? DOCKER_DIGITS - whole.length
+      : fraction.length;
     return {
       id,
       status: transfer.join(' '),

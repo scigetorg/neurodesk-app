@@ -2,7 +2,7 @@ import { spawn } from 'child_process';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import * as fs from 'fs';
-import { generateLaunchScript } from '../server';
+import { generateLaunchScript, JupyterServer } from '../server';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -35,6 +35,38 @@ if (args[0] === 'pull') {
 }
 process.exit(0);
 `;
+
+describe('stopping a failed launch', () => {
+  // Elsewhere the script itself ends the download when it is stopped.
+  (isWin ? it : it.skip)('also ends what the script started', async () => {
+    const pause = 'setInterval(() => {}, 1000)';
+    const script = spawn(process.execPath, [
+      '-e',
+      `const child = require('child_process').spawn(process.execPath, ['-e', '${pause}'], { stdio: 'ignore' });
+         console.log(child.pid); ${pause}`
+    ]);
+    const pid = await new Promise<number>(resolve =>
+      script.stdout.once('data', data => resolve(Number(data)))
+    );
+    const isRunning = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    expect(isRunning()).toBe(true);
+
+    const server = Object.create(JupyterServer.prototype);
+    server._info = { engine: EngineType.Docker };
+    server._nbServer = script;
+    server._killLauncher();
+    for (let i = 0; i < 50 && isRunning(); i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    expect(isRunning()).toBe(false);
+  });
+});
 
 describe('launch script when the image is not on the machine', () => {
   let directory: string;

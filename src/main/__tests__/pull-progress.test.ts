@@ -32,6 +32,22 @@ describe('PullProgress', () => {
     expect(progress.canDetectStall).toBe(false);
   });
 
+  // Docker leaves out trailing zeros: 1.229GB, 1.23GB, 1.231GB.
+  it.each(['1.23GB', '1.2GB', '2GB', '100MB', '12MB'])(
+    'can detect a stall at %s, which Docker prints without trailing zeros',
+    size => {
+      const progress = new PullProgress();
+      follow(progress, `c606c8e8b92d: Downloading [=>  ]  ${size}/5.2GB\n`);
+      expect(progress.canDetectStall).toBe(true);
+    }
+  );
+
+  it('cannot call it a stall when Docker shows only 10 MB steps', () => {
+    const progress = new PullProgress();
+    follow(progress, 'c606c8e8b92d: Downloading [=>  ]  12.34GB/20GB\n');
+    expect(progress.canDetectStall).toBe(false);
+  });
+
   it('reads a line that arrives in two chunks', () => {
     const lines: string[] = [];
     const buffer = new LineBuffer(line => lines.push(line));
