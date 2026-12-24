@@ -122,9 +122,11 @@ export class PullProgress {
    * receive. Only then does unchanged progress mean a stalled download.
    */
   get canDetectStall(): boolean {
-    const pending = [...this._layers.values()].filter(l => !l.received);
+    const layers = [...this._layers.values()];
+    const pending = layers.filter(l => !l.received);
     return (
-      this.receivedBytes > 0 &&
+      // "0B/500MB" counts as well: then the engine does report bytes.
+      layers.some(l => l.stepBytes > 0 || l.receivedBytes > 0) &&
       pending.length > 0 &&
       pending.every(l => l.stepBytes <= COARSEST_USEFUL_STEP)
     );

@@ -1608,7 +1608,7 @@ export class JupyterServer {
     // kill() would only end cmd.exe. A script that has ended is left alone, as
     // another program may have its process ID by now.
     const { pid, exitCode, signalCode } = this._nbServer;
-    if ((exitCode ?? signalCode ?? null) === null) {
+    if (pid && (exitCode ?? signalCode ?? null) === null) {
       execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {
         // Best-effort process cleanup
       });
