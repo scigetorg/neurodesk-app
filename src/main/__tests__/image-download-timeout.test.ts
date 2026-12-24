@@ -247,6 +247,45 @@ describe('time limits while an image downloads', () => {
     });
   });
 
+  it('stops at a round size, which Docker prints without decimals', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await print('c606c8e8b92d: Downloading [==>  ]  2GB/5.2GB');
+    await wait(11);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+  });
+
+  it('reports a reason that arrives after the script has ended', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    mockChild.emit('exit', 1, null);
+    mockChild.stderr.write('toomanyrequests: rate limit');
+    await jest.advanceTimersByTimeAsync(0);
+    mockChild.emit('close', 1, null);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    expect(failure!.message).toBe('toomanyrequests: rate limit');
+  });
+
+  it('does not wait for a process that holds the output open', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    mockChild.emit('exit', 1, null);
+    await wait(0.25);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+  });
+
+  it('handles a failure once when the time limit passes after the script ended', async () => {
+    launch(EngineType.Docker);
+    await print('[neurodesk-app] Image download started');
+    await jest.advanceTimersByTimeAsync(10 * MINUTE - 1500);
+    ((execFile as unknown) as jest.Mock).mockClear();
+    mockChild.emit('exit', 1, null);
+    await wait(1);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores the script text that Windows prints', async () => {
     launch(EngineType.Docker);
     await print('    echo [neurodesk-app] Image download started');

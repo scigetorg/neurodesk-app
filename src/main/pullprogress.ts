@@ -26,6 +26,10 @@ const TRANSFER = new RegExp(`${SIZE}\\s*/\\s*${SIZE}`, 'i');
 const DOCKER_LINE = /^([a-f0-9]{12}): (.+)$/;
 const PODMAN_LINE = /^Copying (?:blob|config) (?:sha256:)?([a-f0-9]{10,12})\S*\s*(.*)$/;
 
+// Docker prints four significant digits without trailing zeros, so "2GB" is as
+// precise as "1.999GB".
+const DOCKER_DIGITS = 4;
+
 const RECEIVED_STATUS = /^(Download complete|Pull complete|Already exists|Verifying Checksum|Extracting|done|skipped)/i;
 
 // Terminal progress redraws in place, so cursor movement separates updates.
@@ -118,9 +122,11 @@ export class PullProgress {
    * receive. Only then does unchanged progress mean a stalled download.
    */
   get canDetectStall(): boolean {
-    const pending = [...this._layers.values()].filter(l => !l.received);
+    const layers = [...this._layers.values()];
+    const pending = layers.filter(l => !l.received);
     return (
-      this.receivedBytes > 0 &&
+      // "0B/500MB" counts as well: then the engine does report bytes.
+      layers.some(l => l.stepBytes > 0 || l.receivedBytes > 0) &&
       pending.length > 0 &&
       pending.every(l => l.stepBytes <= COARSEST_USEFUL_STEP)
     );
@@ -156,7 +162,10 @@ export class PullProgress {
     }
     const [value, unit, totalValue, totalUnit] = transfer;
     const receivedBytes = toBytes(value, unit);
-    const decimals = value.split('.')[1]?.length ?? 0;
+    const [whole, fraction = ''] = value.split('.');
+    const decimals = DOCKER_LINE.test(line)
+      ? DOCKER_DIGITS - whole.length
+      : fraction.length;
     return {
       id,
       status: transfer.join(' '),

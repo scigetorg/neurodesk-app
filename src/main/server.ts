@@ -49,6 +49,7 @@ import {
 export { getDefaultStorageDirectory } from './config/storageMount';
 
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000;
+const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
 
@@ -1267,7 +1268,7 @@ export class JupyterServer {
         this._isPulling = false;
         const fail = (error: Error) => {
           // stop() removes the container and settles a cancelled launch.
-          if (this._stopping) {
+          if (this._stopping || deadline.ended) {
             return;
           }
           deadline.ended = true;
@@ -1280,11 +1281,11 @@ export class JupyterServer {
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
-            if (this._stopping) {
+            if (this._stopping || deadline.ended) {
               return;
             }
-            deadline.ended = true;
             if (up) {
+              deadline.ended = true;
               started = true;
               this._cleanupLaunchScript();
               resolve(this._info);
@@ -1380,7 +1381,11 @@ export class JupyterServer {
           }
         });
 
-        this._nbServer.on('exit', (code, signal) => {
+        const onExit = (
+          code: number | null,
+          signal: NodeJS.Signals | null,
+          started: boolean
+        ) => {
           stdoutLines.flush();
           stderrLines.flush();
           const _code: number | null = code;
@@ -1410,7 +1415,6 @@ export class JupyterServer {
             this._cleanupListeners();
 
             if (!this._stopping && this._restartCount < SERVER_RESTART_LIMIT) {
-              started = false;
               this._startServer = null;
               this.start(this._info.port, this._info.token).catch(err => {
                 log.error('Server restart failed:', err);
@@ -1433,6 +1437,19 @@ export class JupyterServer {
                   )
             );
           }
+        };
+
+        this._nbServer.on('exit', (code, signal) => {
+          // The engine's last message can still be on its way. A process that
+          // the script left behind can hold the output open, so wait briefly.
+          const wasStarted = started;
+          const finish = () => {
+            clearTimeout(timer);
+            this._nbServer.removeListener('close', finish);
+            onExit(code, signal, wasStarted);
+          };
+          const timer = setTimeout(finish, LAST_OUTPUT_TIMEOUT);
+          this._nbServer.once('close', finish);
         });
       }
     );
@@ -1478,18 +1495,7 @@ export class JupyterServer {
         return;
       }
 
-      const isWindows = process.platform === 'win32';
-      if (isWindows) {
-        execFile(
-          'taskkill',
-          ['/PID', String(this._nbServer.pid), '/T', '/F'],
-          () => {
-            // Best-effort process cleanup
-          }
-        );
-      } else {
-        this._nbServer.kill();
-      }
+      this._killLauncher();
 
       if (!isValidEngineType(this._info.engine)) {
         resolve();
@@ -1569,7 +1575,7 @@ export class JupyterServer {
     this._cleanupLaunchScript();
     // Kill the child process (launch script running docker logs -f)
     if (this._nbServer && !this._nbServer.killed) {
-      this._nbServer.kill();
+      this._killLauncher();
     }
     // Remove the orphaned container asynchronously (don't block)
     if (
@@ -1591,6 +1597,22 @@ export class JupyterServer {
     }
     // Server didn't start, resolve stop promise
     this._stopServer = Promise.resolve();
+  }
+
+  /** Stop the launch script and everything that it started. */
+  private _killLauncher(): void {
+    if (process.platform !== 'win32') {
+      this._nbServer.kill();
+      return;
+    }
+    // kill() would only end cmd.exe. A script that has ended is left alone, as
+    // another program may have its process ID by now.
+    const { pid, exitCode, signalCode } = this._nbServer;
+    if (pid && (exitCode ?? signalCode ?? null) === null) {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {
+        // Best-effort process cleanup
+      });
+    }
   }
 
   private _cleanupListeners(): void {
