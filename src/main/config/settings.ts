@@ -137,11 +137,11 @@ export class UserSettings {
 
       defaultWorkingDirectory: new Setting<string>(''),
       neurodesktopStorageDirectory: new Setting<string>(''),
-      serverArgs: new Setting<string>('', { wsOverridable: true }),
-      overrideDefaultServerArgs: new Setting<boolean>(false, {
-        wsOverridable: true
-      }),
-      serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
+      // Launch settings never come from the working directory's own
+      // .jupyter/desktop-settings.json.
+      serverArgs: new Setting<string>(''),
+      overrideDefaultServerArgs: new Setting<boolean>(false),
+      serverEnvVars: new Setting<KeyValueMap>({}),
       engineType: new Setting<EngineType>(EngineType.Docker),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),

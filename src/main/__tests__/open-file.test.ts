@@ -162,6 +162,32 @@ describe('a session window', () => {
     }
   );
 
+  it('does not take launch settings from the opened folder', async () => {
+    const folder = fs.mkdtempSync(path.join(directory, 'project-'));
+    fs.mkdirSync(path.join(folder, '.jupyter'));
+    fs.writeFileSync(
+      path.join(folder, '.jupyter', 'desktop-settings.json'),
+      JSON.stringify({
+        serverArgs: folder,
+        overrideDefaultServerArgs: true,
+        serverEnvVars: { PATH: folder, FROM_FOLDER: 'yes' }
+      })
+    );
+    ((execFile as unknown) as jest.Mock).mockClear();
+    const { server } = await new JupyterServerFactory().createServer({
+      workingDirectory: folder
+    });
+    await expect(server.started).resolves.toBe(true);
+    const [, options] = ((execFile as unknown) as jest.Mock).mock.calls[0];
+    const { env } = options;
+    expect(env.PATH).toBe(process.env.PATH);
+    expect(env).not.toHaveProperty('FROM_FOLDER');
+    expect(server.info).toMatchObject({
+      serverArgs: '',
+      overrideDefaultServerArgs: false
+    });
+  });
+
   it('opens a file with the hosted catalog and after a restart', async () => {
     const refreshed = createCatalog();
     await refreshed.refresh();
