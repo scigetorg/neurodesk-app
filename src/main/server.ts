@@ -1286,14 +1286,17 @@ export class JupyterServer {
         resolve();
       }
     });
-    const cancelStart = () => this._cancelStart?.();
-    this._stopServer.then(cancelStart, cancelStart);
+    const finish = () => {
+      this._stopped = true;
+      this._cancelStart?.();
+    };
+    this._stopServer.then(finish, finish);
     return this._stopServer;
   }
 
-  /** Whether stop() was called or the launch failed. */
+  /** Whether stop() has finished or the launch failed. */
   get stopped(): boolean {
-    return this._stopServer !== null;
+    return this._stopped;
   }
 
   get started(): Promise<boolean> {
@@ -1338,6 +1341,7 @@ export class JupyterServer {
     }
     // Server didn't start, resolve stop promise
     this._stopServer = Promise.resolve();
+    this._stopped = true;
   }
 
   /** Stop the launch script and everything that it started. */
@@ -1396,6 +1400,7 @@ export class JupyterServer {
     cvmfsMode: null
   };
   private _stopping: boolean = false;
+  private _stopped = false;
   private _restartCount: number = 0;
   private _progressView: ProgressView;
   private _pullProgress = new PullProgress();
@@ -1637,7 +1642,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     // launches at the same time could both pass.
     if (!opts?.containerConfigName && this._isDesktopInUse()) {
       throw new Error(
-        'A desktop is already running in another window. Close that session first, then open the file or folder again.'
+        'A desktop is already running in another window. Close that session first and wait until it has ended, then open the file or folder again.'
       );
     }
 

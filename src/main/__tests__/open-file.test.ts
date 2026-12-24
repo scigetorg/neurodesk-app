@@ -242,7 +242,16 @@ describe('a session window', () => {
       expect(run).not.toHaveBeenCalled();
     }
 
-    void server.stop().catch(() => undefined);
+    // The old container is still being removed.
+    const stopped = server.stop();
+    await expect(
+      factory.createServer({ workingDirectory: directory })
+    ).rejects.toThrow('already running');
+
+    const [removal] = (execFile as any).mock.calls;
+    expect(removal[0]).toContain('rm -f');
+    removal[removal.length - 1](null, '', '');
+    await stopped;
     const next = await factory.createServer({ workingDirectory: directory });
     await expect(next.server.started).resolves.toBe(true);
   });
