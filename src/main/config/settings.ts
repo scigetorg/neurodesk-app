@@ -269,11 +269,9 @@ export class WorkspaceSettings extends UserSettings {
       }
     }
 
-    // Write when there is something to persist, or when a previous file needs
-    // to be cleared. mkdir is unconditional: recursive mode is a no-op when the
-    // directory already exists, and an existsSync guard first only opens a
-    // TOCTOU race (CodeQL js/file-system-race, CWE-367).
-    if (Object.keys(wsSettings).length > 0 || fs.existsSync(wsSettingsPath)) {
+    // Only persist when workspace-overridable settings differ from user
+    // settings; leave existing workspace files untouched otherwise.
+    if (Object.keys(wsSettings).length > 0) {
       fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
       fs.writeFileSync(wsSettingsPath, JSON.stringify(wsSettings, null, 2));
     }

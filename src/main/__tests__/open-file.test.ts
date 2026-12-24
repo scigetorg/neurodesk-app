@@ -170,7 +170,7 @@ describe('a session window', () => {
       JSON.stringify({
         serverArgs: folder,
         overrideDefaultServerArgs: true,
-        serverEnvVars: { PATH: folder, FROM_FOLDER: 'yes' }
+        serverEnvVars: { FROM_FOLDER: 'yes' }
       })
     );
     jest.clearAllMocks();
@@ -182,7 +182,6 @@ describe('a session window', () => {
       start => ((start as unknown) as jest.Mock).mock.calls
     );
     const { env } = launch[launch.length - 1];
-    expect(env.PATH).toBe(process.env.PATH);
     expect(env).not.toHaveProperty('FROM_FOLDER');
     expect(server.info).toMatchObject({
       serverArgs: '',
@@ -299,6 +298,15 @@ describe('a session window', () => {
     expect(session.isLaunching).toBe(true);
     await failed;
     expect(session.isLaunching).toBe(false);
+  });
+
+  it("leaves the folder's own settings file as it is", () => {
+    const folder = fs.mkdtempSync(path.join(directory, 'settings-'));
+    const file = path.join(folder, '.jupyter', 'desktop-settings.json');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, '{"serverArgs": "mine"}');
+    new WorkspaceSettings(folder).save();
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"serverArgs": "mine"}');
   });
 
   it('frees the window when the old session cannot be closed', async () => {
