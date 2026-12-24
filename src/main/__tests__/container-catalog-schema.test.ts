@@ -4,6 +4,7 @@ import * as path from 'path';
 import {
   CATALOG_SCHEMA_VERSION,
   isEntryCompatible,
+  isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
 } from '../config/containerCatalogSchema';
@@ -551,5 +552,46 @@ describe('bundled container configs', () => {
       appVersion: '999.0.0'
     });
     expect(catalog.getIds()).toEqual(ids);
+  });
+});
+
+describe('isTrustedRegistry', () => {
+  it.each([
+    'docker.io/vnmd/neurodesktop',
+    'ghcr.io/neurodesk/neurodesktop',
+    'ghcr.io/scigetorg/microdesktop',
+    'ghcr.io/scigetorg/desktops/microdesktop'
+  ])('trusts %s', registry => {
+    expect(isTrustedRegistry(registry)).toBe(true);
+  });
+
+  it.each([
+    'vnmd/neurodesktop',
+    'docker.io/vnmd/..',
+    'docker.io/vnmd/x;id',
+    'docker.io/vnmd',
+    'docker.io/vnmd/',
+    'docker.io/vnmd2/neurodesktop',
+    'docker.io/vnmd-evil/neurodesktop',
+    'docker.io/library/vnmd',
+    'docker.io/scigetorg/microdesktop',
+    'docker.io.example.org/vnmd/neurodesktop',
+    'docker.io:5000/vnmd/neurodesktop',
+    'example.org/docker.io/vnmd/neurodesktop',
+    'example.org/vnmd/neurodesktop',
+    'ghcr.io/vnmd/neurodesktop',
+    'ghcr.io/scigetorg',
+    'ghcr.io/scigetorg-evil/microdesktop',
+    'ghcr.io/evil/scigetorg/microdesktop',
+    'ghcr.io.example.org/scigetorg/microdesktop',
+    'myghcr.io/scigetorg/microdesktop',
+    'localhost/vnmd/neurodesktop',
+    'localhost:5000/vnmd/neurodesktop',
+    'scigetorg/microdesktop',
+    'neurodesktop',
+    'constructor/vnmd/neurodesktop',
+    ''
+  ])('refuses "%s"', registry => {
+    expect(isTrustedRegistry(registry)).toBe(false);
   });
 });
