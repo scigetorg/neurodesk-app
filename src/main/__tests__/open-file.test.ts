@@ -301,6 +301,20 @@ describe('a session window', () => {
     expect(session.isLaunching).toBe(false);
   });
 
+  it('frees the window when the old session cannot be closed', async () => {
+    const session = createSession();
+    session._server = {
+      server: { stop: () => Promise.reject(new Error('no engine')) }
+    };
+    const file = path.join(directory, 'fifth.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    expect(session.isLaunching).toBe(true);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(session._showProgressView).toHaveBeenCalled();
+    expect(session.isLaunching).toBe(false);
+  });
+
   it('starts one of two launches that arrive at once', async () => {
     const factory = new JupyterServerFactory();
     const launches = await Promise.allSettled([

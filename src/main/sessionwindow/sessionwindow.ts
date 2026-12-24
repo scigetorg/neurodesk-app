@@ -1060,6 +1060,7 @@ export class SessionWindow implements IDisposable {
   }
 
   private _showSessionFailure(error: Error) {
+    this._isLaunching = false;
     if (this._disposed) {
       return;
     }
