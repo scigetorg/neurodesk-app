@@ -28,6 +28,18 @@ jest.mock('../telemetry', () => ({
   captureMiniAppSelection: jest.fn()
 }));
 
+jest.mock('../welcomeview/welcomeview', () => ({
+  WelcomeView: class {
+    view = {
+      setBounds: jest.fn(),
+      webContents: { isDestroyed: () => false, close: jest.fn() }
+    };
+    load() {
+      // Nothing to load.
+    }
+  }
+}));
+
 import { execFile, spawn } from 'child_process';
 import {
   EngineType,
@@ -85,16 +97,21 @@ describe('ending a launch', () => {
     const handlers: Record<string, (...args: any[]) => Promise<void>> = {};
     const titles: string[] = [];
     const page = { isDestroyed: () => false, close: jest.fn() };
+    const views: any[] = [];
     let destroyed = false;
     const window = Object.assign(new EventEmitter(), {
-      isDestroyed: () => destroyed
+      isDestroyed: () => destroyed,
+      setTitle: jest.fn()
     });
     Object.defineProperty(window, 'contentView', {
       get: () => {
         if (destroyed) {
           throw new Error('Object has been destroyed');
         }
-        return { removeChildView: jest.fn() };
+        return {
+          addChildView: (view: any) => views.push(view),
+          removeChildView: (view: any) => views.splice(views.indexOf(view), 1)
+        };
       }
     });
     const factory = new JupyterServerFactory();
@@ -107,28 +124,42 @@ describe('ending a launch', () => {
       _window: window,
       _progressView: {
         clearChildProcessLog: jest.fn(),
+        setChildProcessLog: jest.fn(),
         setProgress: (title: string) => titles.push(title),
+        setStartupProgress: jest.fn(),
         view: { view: { webContents: page } }
       },
-      _progressViewVisible: true,
+      _progressViewVisible: false,
+      _titleBarView: { showServerStatus: jest.fn(), setTitle: jest.fn() },
+      _resizeViews: jest.fn(),
+      _sessionConfigChanged: { emit: jest.fn() },
       _contentViewType: 'welcome',
-      _welcomeView: { view: { webContents: page } },
       _engineType: EngineType.Docker,
       _serverFactory: { createServer: () => factory.createServer(options) },
       _showProgressView: (title: string) => titles.push(title)
     });
     session._registerListeners();
+    session._updateContentView();
     const send = (type: EventTypeMain, ...args: string[]) =>
       handlers[type]({ sender: page }, ...args);
-    const launch = send(EventTypeMain.CreateNewSession, 'blank', 'neurodesk');
+    const launchAgain = () =>
+      handlers[EventTypeMain.CreateNewSession](
+        { sender: session._welcomeView.view.webContents },
+        'blank',
+        'neurodesk'
+      );
+    const launch = launchAgain();
     await settle();
+    session._wsSettings.save = jest.fn();
     expect(spawn).toHaveBeenCalled();
     return {
       launch,
+      launchAgain,
       send,
+      session,
       titles,
+      views,
       close: () => {
-        session._wsSettings.save = jest.fn();
         window.emit('close');
         destroyed = true;
       }
@@ -176,6 +207,36 @@ describe('ending a launch', () => {
     await launch;
     await send(EventTypeMain.CancelSessionLaunch);
     expect(titles[titles.length - 1]).toBe('The image download failed');
+  });
+
+  it('returns to one welcome page after each Cancel', async () => {
+    const { launch, launchAgain, send, views } = await launchInWindow();
+    const cancel = async (cancelled: Promise<void>) => {
+      const cancelling = send(EventTypeMain.CancelSessionLaunch);
+      finishRemoval();
+      await Promise.all([cancelling, cancelled]);
+      expect(views).toHaveLength(1);
+      engine.mockClear();
+    };
+    await cancel(launch);
+    const second = launchAgain();
+    await settle();
+    await cancel(second);
+  });
+
+  it('opens a file after a Cancel that could not clean up', async () => {
+    const { launch, send, session } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval(new Error('no engine'));
+    await Promise.all([cancelling, launch]);
+    const create = jest
+      .spyOn(session, '_createSessionForLocal')
+      .mockResolvedValue(undefined);
+    const file = path.join(directory, 'notebook.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    await settle();
+    expect(create).toHaveBeenCalled();
   });
 
   it('shows no more progress after Cancel', async () => {

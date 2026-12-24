@@ -277,10 +277,10 @@ function setApplicationMenu() {
   Menu.setApplicationMenu(menu);
 }
 
-// Ensure SIGTERM/SIGHUP trigger Electron's will-quit flow so that
+// Ensure SIGINT/SIGTERM/SIGHUP trigger Electron's will-quit flow so that
 // dispose() -> killAllServers() -> docker rm runs before the process exits.
 // Without this, sending kill -TERM to the app leaves the container running.
-for (const sig of ['SIGTERM', 'SIGHUP'] as const) {
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(sig, () => {
     console.log(`Received ${sig}, quitting app…`);
     app.quit();
