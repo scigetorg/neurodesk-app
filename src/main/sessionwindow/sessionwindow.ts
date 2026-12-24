@@ -159,6 +159,7 @@ export class SessionWindow implements IDisposable {
       if (this._disposed) {
         // The window was closed while the launch waited for its turn.
         await server.server.stop();
+        throw new LaunchCancelledError('The window was closed');
       }
       await server.server.started;
       const serverInfo = server.server.info;

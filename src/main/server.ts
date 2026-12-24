@@ -1643,6 +1643,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     log.debug('~ createFreeServer', opts);
     item = this._createServer(opts);
+    this._servers.push(item);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
       this._removeServer(item.factoryId);
@@ -1667,9 +1668,11 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     const unused = await this._findUnusedServer(opts);
     item = unused || this._createServer(opts, progressView);
+    // Another launch that arrives during a wait below must not take this one.
+    item.used = true;
     try {
-      // Nothing may be awaited between the last check and "used" below, or two
-      // launches at the same time could both pass.
+      // Nothing may be awaited between the last check and the list below, or
+      // two launches at the same time could both pass.
       let other: JupyterServer | undefined;
       while ((other = this._findConflict(item.server))) {
         if (!other.stopping) {
@@ -1680,13 +1683,13 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
         await other.stop();
       }
     } catch (error) {
-      if (!unused) {
-        this._removeServer(item.factoryId);
-      }
+      item.used = false;
       throw error;
     }
-    item.used = true;
     this._servers = this._servers.filter(({ server }) => !server.stopped);
+    if (!unused) {
+      this._servers.push(item);
+    }
 
     // A server that failed to start stays until its container is removed.
     item.server.start().catch(error => {
@@ -1741,7 +1744,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     });
     // Empty the server array.
     this._servers = [];
-    return Promise.all(stopPromises);
+    // One that fails must not cut the others short when the app quits.
+    return Promise.allSettled(stopPromises).then(() =>
+      Promise.all(stopPromises)
+    );
   }
 
   dispose(): Promise<void> {
@@ -1793,8 +1799,6 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       closing: null,
       used: false
     };
-
-    this._servers.push(item);
     return item;
   }
 

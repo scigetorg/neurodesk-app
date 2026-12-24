@@ -46,7 +46,11 @@ import {
 } from '../config/settings';
 import { LabView } from '../labview/labview';
 import * as utils from '../utils';
-import { JupyterServerFactory, LaunchCancelledError } from '../server';
+import {
+  DesktopRunningError,
+  JupyterServerFactory,
+  LaunchCancelledError
+} from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 import { SessionConfig } from '../config/sessionconfig';
 import * as fs from 'fs';
@@ -522,6 +526,50 @@ describe('a session window', () => {
         'rejected'
       ]);
       await results[0].value.server.started;
+    });
+
+    it('gives a later launch a server of its own', async () => {
+      const factory = new JupyterServerFactory();
+      const { server } = await factory.createServer(options);
+      await server.started;
+      void server.stop();
+      const first = factory.createServer(options);
+      await settle();
+      const second = expect(factory.createServer(options)).rejects.toThrow(
+        DesktopRunningError
+      );
+      await settle();
+      jest
+        .spyOn(WorkspaceSettings.prototype, 'getValue')
+        .mockImplementation(key =>
+          key === SettingType.engineType ? EngineType.Podman : ''
+        );
+      const other = await factory.createServer(options);
+      expect(other.server.info.engine).toBe(EngineType.Podman);
+      await other.server.started;
+      finish(0);
+      const { server: started } = await first;
+      expect(started.info.engine).toBe(EngineType.Docker);
+      await started.started;
+      await second;
+    });
+
+    it('ends every removal when the app quits, also after one failed', async () => {
+      const factory = new JupyterServerFactory();
+      const one = await factory.createServer(options);
+      await one.server.started;
+      one.server.info.containerName = 'microscopy-1000';
+      const two = await factory.createServer(options);
+      await two.server.started;
+      let ended = false;
+      const quit = factory.killAllServers().catch(() => (ended = true));
+      finish(0, new Error('no engine'));
+      await settle();
+      expect(ended).toBe(false);
+      finish(1);
+      await quit;
+      expect(ended).toBe(true);
+      expect(two.server.stopped).toBe(true);
     });
 
     it('starts nothing for a window that was closed while it waited', async () => {
