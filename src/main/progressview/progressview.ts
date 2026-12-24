@@ -127,9 +127,27 @@ export class ProgressView {
         }
       }
 
+      // A click is lost when its link is replaced while the button is down, so
+      // rows that did not change stay in place.
+      function showDetail(detail) {
+        const next = document.createElement('div');
+        next.innerHTML = detail;
+        const rows = Array.from(progressDetail.children);
+        const nextRows = Array.from(next.children);
+        if (rows.length === 0 || rows.length !== nextRows.length) {
+          progressDetail.innerHTML = detail;
+          return;
+        }
+        rows.forEach((row, i) => {
+          if (!row.isEqualNode(nextRows[i])) {
+            row.replaceWith(nextRows[i]);
+          }
+        });
+      }
+
       function showProgress(title, detail, showAnimation) {
         progressTitle.innerHTML = title || '';
-        progressDetail.innerHTML = detail || '';
+        showDetail(detail || '');
 
         // Show progress bar when title contains a percentage
         const percentMatch = title && title.match(/(\\d+)%/);
