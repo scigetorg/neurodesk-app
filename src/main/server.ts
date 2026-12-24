@@ -1450,9 +1450,9 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     const unused = await this._findUnusedServer(opts);
     // Nothing may be awaited between this check and "used" below, or two
     // launches at the same time could both pass.
-    if (!opts?.containerConfigName && this._isDefaultContainerInUse()) {
+    if (!opts?.containerConfigName && this._isDesktopInUse()) {
       throw new Error(
-        'Neurodesk is already running in another window. Close that session first, then open the file or folder again.'
+        'A desktop is already running in another window. Close that session first, then open the file or folder again.'
       );
     }
 
@@ -1533,16 +1533,16 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
   /**
    * A desktop has one container per user, so starting it again for a file
-   * would remove the container that another window is using.
+   * would remove the container that another window is using. All TinyRange
+   * desktops share one data folder, which each launch clears.
    */
-  private _isDefaultContainerInUse(): boolean {
+  private _isDesktopInUse(): boolean {
     return this._servers.some(
       ({ server, used }) =>
         used &&
         !server.stopped &&
-        (server.info.engine === EngineType.Docker ||
-          server.info.engine === EngineType.Podman) &&
-        isDefaultContainer(server.info.containerConfigName)
+        (server.info.engine === EngineType.TinyRange ||
+          isDefaultContainer(server.info.containerConfigName))
     );
   }
 

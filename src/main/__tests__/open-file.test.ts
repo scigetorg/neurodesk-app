@@ -176,6 +176,20 @@ describe('a session window', () => {
     }
   });
 
+  it('leaves any TinyRange session alone', async () => {
+    const factory = new JupyterServerFactory();
+    const { server } = await factory.createServer({
+      workingDirectory: directory,
+      containerConfigName: 'neurodesk'
+    });
+    await server.started;
+    server.info.engine = EngineType.TinyRange;
+    server.info.containerConfigName = 'microscopy';
+    await expect(
+      factory.createServer({ workingDirectory: directory })
+    ).rejects.toThrow('already running');
+  });
+
   it('leaves a session alone that runs in another window', async () => {
     const factory = new JupyterServerFactory();
     const { server } = await factory.createServer({
