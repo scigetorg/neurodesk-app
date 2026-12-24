@@ -215,7 +215,7 @@ describe('ending a launch', () => {
   it.each([null, new Error('no engine')])(
     'closes the session on the way to the welcome page (error: %s)',
     async error => {
-      const { launch, send, session, views } = await launchInWindow();
+      const { launch, send, session, titles, views } = await launchInWindow();
       const { server } = session._server;
       // The server runs, but its lab page did not load.
       server._launching = false;
@@ -228,13 +228,24 @@ describe('ending a launch', () => {
       finishRemoval(error);
       await launch;
       await settle();
-      expect(server.stopped).toBe(true);
+      expect(server.stopped).toBe(error === null);
       expect(session._server).toBeNull();
       expect(session._contentViewType).toBe('welcome');
       expect(session._progressViewVisible).toBe(false);
       expect(views).toHaveLength(1);
+      expect(titles.includes('The session could not be closed')).toBe(
+        error !== null
+      );
     }
   );
+
+  it('says so when Cancel could not remove the container', async () => {
+    const { launch, send, titles } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval(new Error('no engine'));
+    await Promise.all([cancelling, launch]);
+    expect(titles[titles.length - 1]).toBe('Failed to create session');
+  });
 
   it('opens files in another window while one is starting', async () => {
     const { launch, send, session } = await launchInWindow();
@@ -308,6 +319,7 @@ describe('ending a launch', () => {
   it('keeps track of the other servers when one cannot be stopped', async () => {
     const factory = new JupyterServerFactory();
     const first = await factory.createServer(options);
+    first.server.info.containerName = 'another-desktop';
     const second = await factory.createServer({ ...options, port: 57024 });
     const stopped = expect(factory.stopServer(first.factoryId)).rejects.toThrow(
       'no engine'
@@ -315,9 +327,10 @@ describe('ending a launch', () => {
     finishRemoval(new Error('no engine'));
     await stopped;
     await settle();
-    await expect(factory.stopServer(first.factoryId)).rejects.toThrow(
-      'Invalid server id'
-    );
+    engine.mockClear();
+    const again = factory.stopServer(first.factoryId);
+    finishRemoval();
+    await expect(again).resolves.toBeUndefined();
     engine.mockClear();
     const other = factory.stopServer(second.factoryId);
     finishRemoval();

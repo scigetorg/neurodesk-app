@@ -28,10 +28,10 @@ import {
   PlatformType,
   VariableContext
 } from './config/containerConfigParser';
+import { IContainerMount } from './config/containerMounts';
 import { getDefaultStorageDirectory } from './config/storageMount';
 import {
   defaultContainerId,
-  isDefaultContainer,
   requireContainerEntry
 } from './config/catalogInstance';
 
@@ -48,6 +48,9 @@ const PULL_FINISHED_MARKER = '[neurodesk-app] Image download finished';
 
 /** The image could not be downloaded, so no container was started. */
 export class ImageDownloadError extends Error {}
+
+/** A desktop runs, or may still run, so that it cannot be started again. */
+export class DesktopRunningError extends Error {}
 
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
@@ -677,6 +680,33 @@ function resolveTinyrangePath(isWin: boolean): string {
 }
 
 /**
+ * The host directories that a desktop can see: its storage folder, and the
+ * additional directory if the user has set one.
+ */
+export function getContainerMounts(
+  containerConfigName: string,
+  additionalDirectory: string
+): IContainerMount[] {
+  const storageMount = requireContainerEntry(containerConfigName)
+    .defaultStorageMount;
+  const mounts = [
+    {
+      hostDirectory:
+        userSettings.getValue(SettingType.neurodesktopStorageDirectory) ||
+        getDefaultStorageDirectory(process.platform, storageMount),
+      jupyterFolder: storageMount
+    }
+  ];
+  if (additionalDirectory) {
+    mounts.push({
+      hostDirectory: resolveWorkingDirectory(additionalDirectory),
+      jupyterFolder: 'data'
+    });
+  }
+  return mounts;
+}
+
+/**
  * Resolve the host-side inputs (settings, paths, OS probing), hand them to
  * generateLaunchScript and write the result to a temp file.
  */
@@ -687,7 +717,7 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string } {
+): { scriptPath: string; containerName: string; mounts: IContainerMount[] } {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
@@ -712,12 +742,8 @@ function createLaunchScript(
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
-  const storageDirectory =
-    customStorageDirectory ||
-    getDefaultStorageDirectory(
-      process.platform,
-      parser.getDefaultStorageMount()
-    );
+  const mounts = getContainerMounts(containerConfigName, serverInfo.serverArgs);
+  const storageDirectory = mounts[0].hostDirectory;
   if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
     fs.mkdirSync(storageDirectory, { recursive: true });
     if (process.platform === 'linux') {
@@ -738,12 +764,9 @@ function createLaunchScript(
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  let additionalDirectory = '';
-  if (serverInfo.serverArgs) {
-    additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
-    }
+  const additionalDirectory = mounts[1]?.hostDirectory ?? '';
+  if (additionalDirectory && process.platform === 'linux') {
+    fs.chmodSync(additionalDirectory, 0o777);
   }
 
   const additionalDirFsType = additionalDirectory
@@ -801,7 +824,7 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o755);
   }
 
-  return { scriptPath, containerName };
+  return { scriptPath, containerName, mounts };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -910,8 +933,7 @@ export class JupyterServer {
     this._startServer = new Promise<JupyterServer.IInfo>(
       // eslint-disable-next-line no-async-promise-executor
       async (resolve, reject) => {
-        this._cancelStart = () =>
-          reject(new LaunchCancelledError('The launch was cancelled'));
+        this._cancelStart = reject;
         const isWin = process.platform === 'win32';
         log.debug('isWin: ' + isWin);
         // const pythonPath = this._info.environment.path;
@@ -935,21 +957,23 @@ export class JupyterServer {
         log.info(`ServerApp.port=${this._info.port}`);
 
         let launchScriptPath: string;
-        let containerName: string;
         try {
-          ({ scriptPath: launchScriptPath, containerName } = createLaunchScript(
+          const launch = createLaunchScript(
             this._info,
             this._info.engine,
             this._info.port,
             this._info.token,
             this._info.containerConfigName,
             this._info.imageVersion
-          ));
+          );
+          launchScriptPath = launch.scriptPath;
+          this._info.containerName = launch.containerName;
+          this._info.mounts = launch.mounts;
         } catch (error) {
+          this._stopAfterFailure();
           reject(error);
           return;
         }
-        this._info.containerName = containerName;
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,
@@ -1007,7 +1031,8 @@ export class JupyterServer {
             return;
           }
           deadline.ended = true;
-          this._serverStartFailed();
+          this._cleanupListeners();
+          this._stopAfterFailure();
           reject(error);
         };
 
@@ -1235,7 +1260,8 @@ export class JupyterServer {
   /**
    * Stop the currently executing Jupyter server.
    *
-   * @return a promise that is resolved when the server has stopped.
+   * @return a promise that is resolved when the server has stopped. When its
+   * container could not be removed, the next call tries again.
    */
   public stop(): Promise<void> {
     // If stop has already been initiated, just return the promise
@@ -1260,7 +1286,13 @@ export class JupyterServer {
                 error &&
                 !/no such container|no container with name or ID/i.test(stderr)
               ) {
-                reject(error);
+                reject(
+                  new DesktopRunningError(
+                    `The desktop could not be removed, so it may still be running. ${
+                      stderr.trim() || error.message
+                    }`
+                  )
+                );
               } else {
                 resolve();
               }
@@ -1286,15 +1318,27 @@ export class JupyterServer {
         resolve();
       }
     });
-    const finish = () => {
-      this._stopped = true;
-      this._cancelStart?.();
-    };
-    this._stopServer.then(finish, finish);
+    this._stopServer.then(
+      () => {
+        this._stopped = true;
+        this._cancelStart?.(
+          new LaunchCancelledError('The launch was cancelled')
+        );
+      },
+      error => {
+        this._stopServer = null;
+        this._cancelStart?.(error);
+      }
+    );
     return this._stopServer;
   }
 
-  /** Whether stop() has finished or the launch failed. */
+  /** Whether the server is to end, because of stop() or a failed launch. */
+  get stopping(): boolean {
+    return this._stopping;
+  }
+
+  /** Whether the server has ended and its container is removed. */
   get stopped(): boolean {
     return this._stopped;
   }
@@ -1319,29 +1363,11 @@ export class JupyterServer {
     });
   }
 
-  private _serverStartFailed(): void {
-    this._cleanupListeners();
-    // Kill the child process (launch script running docker logs -f)
-    if (this._nbServer && !this._nbServer.killed) {
-      this._killLauncher();
-    }
-    // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
-      const engine = this._info.engine;
-      const container = this._info.containerName;
-      const rmCmd =
-        process.platform === 'win32'
-          ? `${engine} rm -f ${container}`
-          : `${
-              process.platform === 'linux' ? 'timeout 30 ' : ''
-            }${engine} rm -f ${container}`;
-      execFile(rmCmd, {
-        shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
-      });
-    }
-    // Server didn't start, resolve stop promise
-    this._stopServer = Promise.resolve();
-    this._stopped = true;
+  /** Remove what a failed launch left behind, without holding up its error. */
+  private _stopAfterFailure(): void {
+    this.stop().catch(error => {
+      log.error('Failed to clean up after a failed launch:', error);
+    });
   }
 
   /** Stop the launch script and everything that it started. */
@@ -1406,7 +1432,7 @@ export class JupyterServer {
   private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
-  private _cancelStart?: () => void;
+  private _cancelStart?: (reason: Error) => void;
   private _launching = false;
 
   /**
@@ -1510,6 +1536,8 @@ export namespace JupyterServer {
     containerConfigName?: string;
     imageVersion?: string;
     containerName?: string;
+    /** The host directories that the container can see. */
+    mounts?: IContainerMount[];
     serverArgs?: string;
     overrideDefaultServerArgs?: boolean;
     serverEnvVars?: KeyValueMap;
@@ -1638,20 +1666,31 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     log.info('~ createServer', opts);
 
     const unused = await this._findUnusedServer(opts);
-    // Nothing may be awaited between this check and "used" below, or two
-    // launches at the same time could both pass.
-    if (!opts?.containerConfigName && this._isDesktopInUse()) {
-      throw new Error(
-        'A desktop is already running in another window. Close that session first and wait until it has ended, then open the file or folder again.'
-      );
-    }
-
     item = unused || this._createServer(opts, progressView);
+    try {
+      // Nothing may be awaited between the last check and "used" below, or two
+      // launches at the same time could both pass.
+      let other: JupyterServer | undefined;
+      while ((other = this._findConflict(item.server))) {
+        if (!other.stopping) {
+          throw new DesktopRunningError(
+            'This desktop is already running in another window. Close that session first, then try again.'
+          );
+        }
+        await other.stop();
+      }
+    } catch (error) {
+      if (!unused) {
+        this._removeServer(item.factoryId);
+      }
+      throw error;
+    }
     item.used = true;
+    this._servers = this._servers.filter(({ server }) => !server.stopped);
 
+    // A server that failed to start stays until its container is removed.
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
-      this._removeServer(item.factoryId);
     });
 
     log.debug('~ createServer ~ ', item);
@@ -1682,7 +1721,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
         })
         .catch(e => {
           log.error(e);
-          this._removeServer(factoryId);
+          server.closing = null;
           rej(e);
         });
     });
@@ -1722,18 +1761,26 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   }
 
   /**
-   * A desktop has one container per user, so starting it again for a file
-   * would remove the container that another window is using. All TinyRange
-   * desktops share one data folder, which each launch clears.
+   * The server in use that a launch of this one would end. A desktop has one
+   * container per user, which a launch replaces. All TinyRange desktops share
+   * one data folder, which a launch clears.
    */
-  private _isDesktopInUse(): boolean {
-    return this._servers.some(
-      ({ server, used }) =>
+  private _findConflict(server: JupyterServer): JupyterServer | undefined {
+    // The catalog can change after a launch, so a launched name comes first.
+    const containerName = (info: JupyterServer.IInfo) =>
+      info.containerName ??
+      getUserScopedContainerName(
+        requireContainerEntry(info.containerConfigName).containerName
+      );
+    return this._servers.find(
+      ({ server: other, used }) =>
         used &&
-        !server.stopped &&
+        other !== server &&
+        !other.stopped &&
+        other.info.engine === server.info.engine &&
         (server.info.engine === EngineType.TinyRange ||
-          isDefaultContainer(server.info.containerConfigName))
-    );
+          containerName(other.info) === containerName(server.info))
+    )?.server;
   }
 
   private _createServer(

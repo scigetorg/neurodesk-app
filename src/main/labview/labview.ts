@@ -11,7 +11,6 @@ import {
 } from 'electron';
 import log from 'electron-log';
 import * as path from 'path';
-import * as fs from 'fs';
 import {
   clearSession,
   DarkThemeBGColor,
@@ -28,6 +27,7 @@ import {
 } from '../config/settings';
 import { IDisposable } from '../tokens';
 import { SessionConfig } from '../config/sessionconfig';
+import { IContainerMount, toJupyterPath } from '../config/containerMounts';
 import { EventManager } from '../eventmanager';
 import { EventTypeMain } from '../eventtypes';
 
@@ -166,77 +166,44 @@ export class LabView implements IDisposable {
     return path.normalize(path.join(__dirname, '../../../'));
   }
 
-  async openFiles() {
-    const filesToOpen = this._sessionConfig.filesToOpen;
-    filesToOpen.forEach(async (relPath: string) => {
-      if (relPath === '') {
-        return;
-      }
+  /** @return the files that could not be opened. */
+  async openFiles(mounts: IContainerMount[]): Promise<string[]> {
+    const labDir = this._sessionConfig.resolvedWorkingDirectory;
+    const failed: string[] = [];
 
-      const labDir = this._sessionConfig.resolvedWorkingDirectory;
-      const filePath = path.resolve(labDir, relPath);
-
-      try {
-        const stats = fs.lstatSync(filePath);
-        if (stats.isFile()) {
-          await this._view.webContents.executeJavaScript(`
-            (async () => {
-              const lab = window.jupyterapp || window.jupyterlab;
-              if (lab) {
-                const relPath = ${JSON.stringify(relPath)};
-                
-                // Try different path variations to find the correct one
-                const pathsToTry = [
-                  relPath,                    // Direct relative path
-                  'data/' + relPath,          // With data/ prefix
-                  '/data/' + relPath          // With /data/ prefix
-                ];
-                
-                let successfulPath = null;
-                
-                // Find which path works
-                for (const pathToTry of pathsToTry) {
-                  try {
-                    const contents = await lab.serviceManager.contents.get(pathToTry, { content: false });
-                    console.log('[openFiles JS] File found at path:', pathToTry);
-                    successfulPath = pathToTry;
-                    break;
-                  } catch (err) {
-                    console.log('[openFiles JS] Path failed:', pathToTry, err.message);
-                  }
-                }
-                
-                if (!successfulPath) {
-                  // List root directory to help debug
-                  try {
-                    const rootContents = await lab.serviceManager.contents.get('', { content: true });
-                    console.log('[openFiles JS] Root directory contents:', rootContents.content.map(item => item.name));
-                  } catch (err) {
-                    console.error('[openFiles JS] Could not list root directory:', err.message);
-                  }
-                }
-                
-                try {
-                  await lab.commands.execute('docmanager:open', { path: successfulPath });
-                  console.log('[openFiles JS] File opened successfully at path:', successfulPath);
-                } catch (err) {
-                  console.error('[openFiles JS] Error opening file:', err.message);
-                }
-              } else {
-                console.error('[openFiles JS] Lab object not found!');
-              }
-            })()
-          `);
-        } else {
-          log.error(`[openFiles] Valid file not found at path: ${filePath}`);
-        }
-      } catch (error) {
-        log.error(
-          `[openFiles] Failed to open file at path: ${filePath}. Error: `,
-          error
-        );
+    for (const file of this._sessionConfig.filesToOpen.filter(Boolean)) {
+      const filePath = path.resolve(labDir, file);
+      const jupyterPath = toJupyterPath(filePath, mounts);
+      const opened =
+        jupyterPath !== undefined && (await this._openFile(jupyterPath));
+      if (!opened) {
+        log.error(`[openFiles] Failed to open file at path: ${filePath}`);
+        failed.push(filePath);
       }
-    });
+    }
+    return failed;
+  }
+
+  private async _openFile(jupyterPath: string): Promise<boolean> {
+    try {
+      return await this._view.webContents.executeJavaScript(`
+        (async () => {
+          const lab = window.jupyterapp || window.jupyterlab;
+          const path = ${JSON.stringify(jupyterPath)};
+          try {
+            await lab.serviceManager.contents.get(path, { content: false });
+            await lab.commands.execute('docmanager:open', { path });
+            return true;
+          } catch (err) {
+            console.error('[openFiles JS] Error opening file:', err.message);
+            return false;
+          }
+        })()
+      `);
+    } catch (error) {
+      log.error('[openFiles] The lab page did not answer:', error);
+      return false;
+    }
   }
 
   async newNotebook() {

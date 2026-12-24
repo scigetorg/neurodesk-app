@@ -60,7 +60,9 @@ describe('JupyterServer.stop', () => {
     };
     (server as any)._nbServer = { kill: jest.fn() };
 
-    await expect(server.stop()).rejects.toThrow('engine unavailable');
+    await expect(server.stop()).rejects.toThrow(
+      'may still be running. Cannot connect to daemon'
+    );
     expect(execFileMock.mock.calls[0][0]).toBe('podman rm -f neurodeskapp');
   });
 

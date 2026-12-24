@@ -225,7 +225,8 @@ describe('time limits while an image downloads', () => {
       const stopped = expect(server.stop()).rejects.toThrow('no engine');
       await finishRemoval(new Error('no engine'));
       await stopped;
-      expect(failure).toBeInstanceOf(LaunchCancelledError);
+      expect(failure).not.toBeInstanceOf(LaunchCancelledError);
+      expect(String(failure)).toContain('no engine');
     });
 
     it('does not start the script when cancelled before it runs', async () => {

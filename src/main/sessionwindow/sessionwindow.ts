@@ -11,6 +11,8 @@ import {
 } from 'electron';
 import { escapeXML } from 'ejs';
 import log from 'electron-log';
+import * as fs from 'fs';
+import * as path from 'path';
 import { WelcomeView } from '../welcomeview/welcomeview';
 import { LabView } from '../labview/labview';
 import {
@@ -19,6 +21,7 @@ import {
   EngineType,
   resolveWorkingDirectory,
   SettingType,
+  userSettings,
   WorkspaceSettings
 } from '../config/settings';
 import { TitleBarView } from '../titlebarview/titlebarview';
@@ -30,6 +33,13 @@ import {
   LightThemeBGColor
 } from '../utils';
 import {
+  defaultContainerId,
+  getContainerCatalog
+} from '../config/catalogInstance';
+import { toJupyterPath } from '../config/containerMounts';
+import {
+  DesktopRunningError,
+  getContainerMounts,
   ImageDownloadError,
   IServerFactory,
   JupyterServer,
@@ -147,6 +157,10 @@ export class SessionWindow implements IDisposable {
         progressView
       );
       this._server = server;
+      if (this._disposed) {
+        // The window was closed while the launch waited for its turn.
+        await server.server.stop();
+      }
       await server.server.started;
       const serverInfo = server.server.info;
       this._sessionConfig.token = serverInfo.token;
@@ -189,11 +203,17 @@ export class SessionWindow implements IDisposable {
           this._sessionConfig.partition
         );
       } else {
-        // Local Lab session - start it
-        this._createSessionForLocal(
-          this._sessionConfig.workingDirectory,
-          this._sessionConfig.filesToOpen
-        ).catch(error => this._showSessionFailure(error));
+        const problem = this._describeUnreachable(this._sessionConfig);
+        if (problem) {
+          this._showWelcomeView();
+          this._showUnreachable(problem);
+        } else {
+          // Local Lab session - start it
+          this._createSessionForLocal(
+            this._sessionConfig.workingDirectory,
+            this._sessionConfig.filesToOpen
+          ).catch(error => this._showSessionFailure(error));
+        }
       }
     } else {
       this._updateContentView();
@@ -532,6 +552,7 @@ export class SessionWindow implements IDisposable {
             return;
           }
           if (
+            error instanceof DesktopRunningError ||
             error instanceof LaunchCancelledError ||
             error instanceof ImageDownloadError
           ) {
@@ -919,7 +940,53 @@ export class SessionWindow implements IDisposable {
     this._remoteServerSelectDialog.setRunningServerList(runningServers);
   }
 
+  /** Say why the default desktop cannot open the chosen files or folder. */
+  private _describeUnreachable(config: SessionConfig): string | undefined {
+    const folder = config.resolvedWorkingDirectory;
+    const chosen =
+      config.filesToOpen.length > 0
+        ? config.filesToOpen
+            .map(file => path.resolve(folder, file))
+            .filter(file => fs.existsSync(file))
+        : folder === userSettings.resolvedWorkingDirectory
+        ? []
+        : [folder];
+    const desktop = defaultContainerId();
+    if (chosen.length === 0 || !getContainerCatalog().getEntry(desktop)) {
+      // Nothing to check, or the launch itself will fail and say why.
+      return undefined;
+    }
+    const mounts = getContainerMounts(
+      desktop,
+      userSettings.getValue(SettingType.serverArgs)
+    );
+    const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
+    if (unreachable.length === 0) {
+      return undefined;
+    }
+    const folders = mounts.map(({ hostDirectory }) => hostDirectory);
+    return (
+      `${unreachable.join('\n')}\n\n` +
+      `The desktop only sees these folders:\n${folders.join('\n')}\n\n` +
+      'Move or copy it there, or choose its folder as the "Additional working directory" in the settings. Then open it again.'
+    );
+  }
+
+  private _showUnreachable(detail: string) {
+    void dialog.showMessageBox(this._window, {
+      type: 'error',
+      message: 'The desktop cannot open this',
+      detail
+    });
+  }
+
   async openSession(sessionConfig: SessionConfig) {
+    const problem = this._describeUnreachable(sessionConfig);
+    if (problem) {
+      this._showUnreachable(problem);
+      return;
+    }
+
     if (this._sessionConfig && this._contentViewType === ContentViewType.Lab) {
       // TODO: this shouldn't happen anymore since sessions are launched in new empty window. remove after testing
       const choice = dialog.showMessageBoxSync({
@@ -953,6 +1020,12 @@ export class SessionWindow implements IDisposable {
       fileOrFolders
     );
     if (sessionConfig) {
+      const problem = this._describeUnreachable(sessionConfig);
+      if (problem) {
+        this._showUnreachable(problem);
+        return;
+      }
+
       if (
         this._sessionConfig &&
         this._contentViewType === ContentViewType.Lab
@@ -1013,9 +1086,17 @@ export class SessionWindow implements IDisposable {
     this._sessionConfigChanged.emit();
 
     if (filesToOpen) {
-      this.labView.labUIReady.then(() => {
-        this.labView.openFiles();
+      const { mounts } = this._server.server.info;
+      this.labView.labUIReady.then(async () => {
         this._hideProgressView();
+        const failed = await this.labView.openFiles(mounts);
+        if (failed.length > 0 && !this._window.isDestroyed()) {
+          void dialog.showMessageBox(this._window, {
+            type: 'error',
+            message: 'The desktop could not open this',
+            detail: failed.join('\n')
+          });
+        }
       });
     } else {
       this._hideProgressView();
@@ -1065,7 +1146,10 @@ export class SessionWindow implements IDisposable {
     }
   }
 
-  private _showSessionFailure(error: Error) {
+  private _showSessionFailure(
+    error: Error,
+    title = 'Failed to create session'
+  ) {
     this._isLaunching = false;
     if (this._disposed) {
       return;
@@ -1076,9 +1160,7 @@ export class SessionWindow implements IDisposable {
     }
 
     this._showProgressView(
-      error instanceof ImageDownloadError
-        ? 'The image download failed'
-        : 'Failed to create session',
+      error instanceof ImageDownloadError ? 'The image download failed' : title,
       `<div class="message-row">${escapeXML(
         String(error.message || error)
       )}</div>
@@ -1102,19 +1184,24 @@ export class SessionWindow implements IDisposable {
   }
 
   private _closeSession() {
-    const showWelcome = () => {
-      if (this._window.isDestroyed()) {
-        return;
+    const showWelcome = (error?: Error) => {
+      if (!this._window.isDestroyed()) {
+        this._showWelcomeView();
+        if (error) {
+          // The next launch of this desktop tries the removal again.
+          this._showSessionFailure(error, 'The session could not be closed');
+        }
       }
-      this._showWelcomeView();
+      this._sessionConfigChanged.emit();
     };
 
-    this._disposeSession()
-      .catch(error => log.error('Failed to stop the session:', error))
-      .then(() => {
-        showWelcome();
-        this._sessionConfigChanged.emit();
-      });
+    this._disposeSession().then(
+      () => showWelcome(),
+      error => {
+        log.error('Failed to stop the session:', error);
+        showWelcome(error);
+      }
+    );
   }
 
   private async _handleFileOrFolderOpenSession(
