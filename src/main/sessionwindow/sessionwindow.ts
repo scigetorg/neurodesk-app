@@ -230,15 +230,20 @@ export class SessionWindow implements IDisposable {
         return clearSession(this._labView.view.webContents.session);
       }
     } else {
-      if (!this._server?.server) {
+      const stopped = this._server;
+      if (!stopped?.server) {
         return;
       }
 
       try {
-        await this._server.server.stop();
+        await stopped.server.stop();
       } finally {
-        this._server = null;
-        if (this._labView) {
+        // Another session may have started while this one was stopping.
+        const isCurrent = this._server === stopped;
+        if (isCurrent) {
+          this._server = null;
+        }
+        if (isCurrent && this._labView) {
           if (!this._window.isDestroyed()) {
             this._window.contentView.removeChildView(this._labView.view);
           }
@@ -254,6 +259,7 @@ export class SessionWindow implements IDisposable {
       return this._disposePromise;
     }
 
+    this._disposed = true;
     this._disposePromise = Promise.resolve()
       .then(() => {
         this._evm.dispose();
@@ -582,6 +588,9 @@ export class SessionWindow implements IDisposable {
         try {
           await this._createServerForSession(this._progressView);
         } catch (error) {
+          if (this._disposed) {
+            return;
+          }
           if (
             error instanceof LaunchCancelledError ||
             error instanceof ImageDownloadError
@@ -809,11 +818,21 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        // The launch may have ended while the click was on its way.
+        const cancelled = this._server;
+        if (!cancelled?.server.launching) {
+          return;
+        }
+
         this._setProgress('Cancelling the download', '', true);
         try {
-          await this._server?.server.stop();
+          await cancelled.server.stop();
         } catch (error) {
           log.error('Failed to clean up after cancelling the launch:', error);
+        } finally {
+          if (this._server === cancelled) {
+            this._server = null;
+          }
         }
       }
     );
@@ -877,7 +896,22 @@ export class SessionWindow implements IDisposable {
     return this._sessionConfigChanged;
   }
 
+  private _removeWelcomeView() {
+    if (!this._welcomeView) {
+      return;
+    }
+    this._window.contentView.removeChildView(this._welcomeView.view);
+    // removeChildView only detaches; the webContents is not destroyed for
+    // us (electron/electron#42884), and the welcome view is rebuilt on
+    // return, so close it to free its renderer.
+    if (!this._welcomeView.view.webContents.isDestroyed()) {
+      this._welcomeView.view.webContents.close();
+    }
+    this._welcomeView = null;
+  }
+
   private _updateContentView() {
+    this._removeWelcomeView();
     if (this._contentViewType === ContentViewType.Welcome) {
       this._titleBarView.showServerStatus(false);
       if (this._labView) {
@@ -890,16 +924,6 @@ export class SessionWindow implements IDisposable {
       this.titleBarView.setTitle('Welcome');
       this._window.setTitle('Welcome');
     } else {
-      if (this._welcomeView) {
-        this._window.contentView.removeChildView(this._welcomeView.view);
-        // removeChildView only detaches; the webContents is not destroyed for
-        // us (electron/electron#42884), and the welcome view is rebuilt on
-        // return, so close it to free its renderer.
-        if (!this._welcomeView.view.webContents.isDestroyed()) {
-          this._welcomeView.view.webContents.close();
-        }
-        this._welcomeView = null;
-      }
       this._loadLabView();
     }
 
@@ -1174,6 +1198,9 @@ export class SessionWindow implements IDisposable {
   }
 
   private _showSessionFailure(error: Error) {
+    if (this._disposed) {
+      return;
+    }
     if (error instanceof LaunchCancelledError) {
       this._showWelcomeView();
       return;
@@ -1263,6 +1290,7 @@ export class SessionWindow implements IDisposable {
   private _server: JupyterServerFactory.IFactoryItem;
   private _remoteServerSelectDialog: RemoteServerSelectDialog;
   private _disposePromise: Promise<void>;
+  private _disposed = false;
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _engineType: EngineType;

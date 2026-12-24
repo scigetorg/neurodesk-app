@@ -907,6 +907,9 @@ export class JupyterServer {
     fs.mkdirSync(cache, { recursive: true });
     this._crumble = new CrumbleCracker({ binary, cache });
     this._info.port = port || this._options.port || (await getFreePort());
+    if (this._stopping) {
+      throw new LaunchCancelledError('The launch was cancelled');
+    }
     this._progressView?.setStartupProgress(
       imageProgress('resolving', undefined, appTitle)
     );
@@ -938,8 +941,15 @@ export class JupyterServer {
         env: this._info.serverEnvVars,
         appTitle
       },
-      status => this._progressView?.setStartupProgress(status)
+      status => {
+        if (!this._stopping) {
+          this._progressView?.setStartupProgress(status);
+        }
+      }
     );
+    if (this._stopping) {
+      throw new LaunchCancelledError('The launch was cancelled');
+    }
     this._info.token = result.token;
     this._info.url = new URL(result.url);
     this._info.url.searchParams.set('token', result.token);
@@ -960,17 +970,28 @@ export class JupyterServer {
     if (this._startServer) {
       return this._startServer;
     }
+    if (this._stopping) {
+      this._startServer = Promise.reject(
+        new LaunchCancelledError('The launch was cancelled')
+      );
+      return this._startServer;
+    }
+    this._launching = true;
     // A legacy 'tinyrange' value is migrated on settings read; route it to
     // the native backend too in case one reaches here some other way.
     if (
       this._info.engine === EngineType.CrumbleCracker ||
       this._info.engine === EngineType.TinyRange
     ) {
-      this._startServer = this._startCrumbleCracker(port).catch(error => {
-        throw this._stopping
-          ? new LaunchCancelledError('The launch was cancelled')
-          : error;
+      this._startServer = this._startCrumbleCracker(port).catch(async error => {
+        if (!this._stopping) {
+          throw error;
+        }
+        // The next launch may only start once this virtual machine is gone.
+        await this._crumble?.stop().catch(() => undefined);
+        throw new LaunchCancelledError('The launch was cancelled');
       });
+      this._trackLaunch();
       return this._startServer;
     }
     let started = false;
@@ -981,6 +1002,8 @@ export class JupyterServer {
     this._startServer = new Promise<JupyterServer.IInfo>(
       // eslint-disable-next-line no-async-promise-executor
       async (resolve, reject) => {
+        this._cancelStart = () =>
+          reject(new LaunchCancelledError('The launch was cancelled'));
         const isWin = process.platform === 'win32';
         log.debug('isWin: ' + isWin);
         // const pythonPath = this._info.environment.path;
@@ -992,6 +1015,9 @@ export class JupyterServer {
         this._info.port = port || this._options.port || (await getFreePort());
         this._info.token =
           token || this._options.token || this._generateToken();
+        if (this._stopping) {
+          return;
+        }
 
         this._info.url = new URL(
           `http://127.0.0.1:${this._info.port}/lab?token=${this._info.token}`
@@ -1069,12 +1095,24 @@ export class JupyterServer {
         });
         this._pullProgress = new PullProgress();
         this._isPulling = false;
+        const fail = (error: Error) => {
+          // stop() removes the container and settles a cancelled launch.
+          if (this._stopping) {
+            return;
+          }
+          deadline.ended = true;
+          this._serverStartFailed();
+          reject(error);
+        };
 
         Promise.race([
           waitUntilServerIsUp(this._info.url, deadline),
           waitForDeadline(deadline)
         ])
           .then((up: boolean) => {
+            if (this._stopping) {
+              return;
+            }
             deadline.ended = true;
             if (up) {
               started = true;
@@ -1083,12 +1121,11 @@ export class JupyterServer {
               resolve(this._info);
             } else {
               log.error("Server didn't start in time");
-              this._serverStartFailed();
               if (this._isPulling) {
-                reject(stalledDownload());
+                fail(stalledDownload());
                 return;
               }
-              reject(
+              fail(
                 new Error(
                   formatContainerError(
                     `Failed to launch container on port ${this._info.port}`,
@@ -1101,11 +1138,13 @@ export class JupyterServer {
           })
           .catch(err => {
             log.error('Server start race failed:', err);
-            this._serverStartFailed();
-            reject(err);
+            fail(err);
           });
 
         const onStdout = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stdout: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1132,6 +1171,9 @@ export class JupyterServer {
         };
 
         const onStderr = (data: string) => {
+          if (this._stopping) {
+            return;
+          }
           // console.debug(`stderr: ${data}`);
           data = this._followPull(data, deadline);
           if (!data) {
@@ -1165,9 +1207,7 @@ export class JupyterServer {
               type: 'error'
             });
           } else {
-            deadline.ended = true;
-            this._serverStartFailed();
-            reject(err);
+            fail(err);
           }
         });
 
@@ -1209,13 +1249,9 @@ export class JupyterServer {
               this._restartCount++;
             }
           } else {
-            deadline.ended = true;
-            this._serverStartFailed();
             const output = [...stdoutChunks, ...stderrChunks].join('');
-            reject(
-              this._stopping
-                ? new LaunchCancelledError('The launch was cancelled')
-                : this._isPulling
+            fail(
+              this._isPulling
                 ? new ImageDownloadError(
                     output.split(PULL_STARTED_MARKER).pop()!.trim() ||
                       'The container engine gave no reason.'
@@ -1231,8 +1267,21 @@ export class JupyterServer {
         });
       }
     );
+    this._trackLaunch();
 
     return this._startServer;
+  }
+
+  /** Whether a launch is in progress, so that there is something to cancel. */
+  get launching(): boolean {
+    return this._launching;
+  }
+
+  private _trackLaunch() {
+    const settled = () => {
+      this._launching = false;
+    };
+    this._startServer.then(settled, settled);
   }
 
   /**
@@ -1287,6 +1336,8 @@ export class JupyterServer {
         }
       );
     });
+    const cancelStart = () => this._cancelStart?.();
+    this._stopServer.then(cancelStart, cancelStart);
     return this._stopServer;
   }
 
@@ -1374,6 +1425,8 @@ export class JupyterServer {
   private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
+  private _cancelStart?: () => void;
+  private _launching = false;
 
   /**
    * Show the image download, and let it run for as long as data arrives.
@@ -1563,7 +1616,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item = this._createServer(opts);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
     return item;
   }
@@ -1590,7 +1643,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
-      this._removeFailedServer(item.factoryId);
+      this._removeServer(item.factoryId);
     });
 
     log.debug('~ createServer ~ ', item);
@@ -1616,13 +1669,13 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       server.server
         .stop()
         .then(() => {
-          ArrayExt.removeAt(this._servers, idx);
+          this._removeServer(factoryId);
           res();
         })
         .catch(e => {
           log.error(e);
-          ArrayExt.removeAt(this._servers, idx);
-          rej();
+          this._removeServer(factoryId);
+          rej(e);
         });
     });
     server.closing = promise;
@@ -1722,7 +1775,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     return count;
   }
 
-  private _removeFailedServer(factoryId: number): void {
+  private _removeServer(factoryId: number): void {
     let idx = this._getServerIdx(factoryId);
     if (idx < 0) {
       return;
