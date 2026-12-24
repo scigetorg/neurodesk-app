@@ -16,7 +16,7 @@ it('shows the output of a launch as text', () => {
   const progress = new ProgressView({ isDarkTheme: false });
   progress.load();
   const [page] = (progress.view.loadViewContent as jest.Mock).mock.calls[0];
-  const [, script] = page.match(/<script>([^]*)<\/script>/);
+  const script = page.split('<script>')[1].split('</script>')[0];
 
   const log = { innerHTML: '', append: jest.fn() };
   let show: (output: string) => void;
