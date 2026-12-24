@@ -170,6 +170,28 @@ describe('scrubString', () => {
     );
   });
 
+  it('scrubs a path written with other separators or in another case', () => {
+    const windowsHome = ['C:\\Users\\Alice'];
+    for (const written of [
+      'C:/Users/Alice',
+      'c:\\users\\alice',
+      'C:\\\\Users\\\\Alice'
+    ]) {
+      expect(scrubString(`${written}/study`, windowsHome)).toBe('~/study');
+    }
+  });
+
+  it('scrubs every token parameter that the app knows', () => {
+    expect(
+      scrubString(
+        'https://h.org/?access_token=a&api_key=b&auth_token=c&x=1',
+        []
+      )
+    ).toBe(
+      'https://h.org/?access_token=<token>&api_key=<token>&auth_token=<token>&x=1'
+    );
+  });
+
   it('scrubs URL token query parameters and Basic Auth credentials', () => {
     expect(
       scrubString(

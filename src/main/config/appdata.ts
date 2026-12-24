@@ -109,8 +109,12 @@ export class ApplicationData {
       Array.isArray(jsonData.recentRemoteURLs)
     ) {
       for (const remoteURL of jsonData.recentRemoteURLs) {
+        // Older versions saved these with their tokens.
+        if (!isAllowedHttpUrl(remoteURL.url)) {
+          continue;
+        }
         this.recentRemoteURLs.push({
-          url: remoteURL.url,
+          url: sanitizeRecentRemoteUrl(remoteURL.url),
           date: new Date(remoteURL.date)
         });
       }

@@ -227,8 +227,9 @@ export function getUserScopedMacAddress(
   return `${MAC_PREFIX}:${hex.slice(0, 2)}:${hex.slice(2, 4)}:${hex.slice(4)}`;
 }
 
-const UNSAFE_UNIX_PATH_CHARS = /["'`$\\;|&<>\r\n\0]/;
-const UNSAFE_WIN_PATH_CHARS = /["%!&|^<>`$\r\n\0]/;
+// The scripts quote every path, so "&" and ";" in a folder name are safe.
+const UNSAFE_UNIX_PATH_CHARS = /["'`$\\|<>\r\n\0]/;
+const UNSAFE_WIN_PATH_CHARS = /["%!|^<>`$\r\n\0]/;
 
 /**
  * Reject host directory paths containing shell/batch metacharacters before
@@ -611,7 +612,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         ${hostGatewayResolveWin}
         where ${engineType} >nul 2>nul
           if %ERRORLEVEL% neq 0 (
-              echo "${engineType} command not found, running ${launchCmd}"
+              echo "${engineType} command not found"
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
@@ -874,9 +875,10 @@ function createLaunchScript(
     throw new Error(`Invalid container config: ${containerConfigName}`);
   }
 
-  const customStorageDirectory = userSettings.getValue(
+  // The script quotes the path, so the shell does not expand "~".
+  const customStorageDirectory = (userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
-  );
+  ) as string).replace(/^~(?=$|[\\/])/, () => os.homedir());
   const storageDirectory =
     customStorageDirectory ||
     getDefaultStorageDirectory(
@@ -1551,6 +1553,7 @@ export class JupyterServer {
     this._launchScriptPath = null;
     try {
       fs.unlinkSync(scriptPath);
+      fs.rmdirSync(path.dirname(scriptPath));
       log.debug('delete launchScriptPath', scriptPath);
     } catch {
       // Best-effort cleanup; file may already have been removed.

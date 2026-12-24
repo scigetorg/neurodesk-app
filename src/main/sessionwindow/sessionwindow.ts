@@ -564,7 +564,7 @@ export class SessionWindow implements IDisposable {
         imageVersion?: string,
         miniAppId?: string
       ) => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 
@@ -666,7 +666,7 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.OpenFileOrFolder,
       async event => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 
@@ -675,7 +675,7 @@ export class SessionWindow implements IDisposable {
     );
 
     this._evm.registerEventHandler(EventTypeMain.OpenFile, async event => {
-      if (event.sender !== this.contentView?.webContents) {
+      if (event.sender !== this._welcomeView?.view?.webContents) {
         return;
       }
 
@@ -683,7 +683,7 @@ export class SessionWindow implements IDisposable {
     });
 
     this._evm.registerEventHandler(EventTypeMain.OpenFolder, async event => {
-      if (event.sender !== this.contentView?.webContents) {
+      if (event.sender !== this._welcomeView?.view?.webContents) {
         return;
       }
 
@@ -693,7 +693,7 @@ export class SessionWindow implements IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.CreateNewRemoteSession,
       async (event, remoteUrls: string[], miniAppId?: string) => {
-        if (event.sender !== this.contentView?.webContents) {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
           return;
         }
 

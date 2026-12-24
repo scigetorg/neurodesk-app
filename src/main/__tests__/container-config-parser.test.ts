@@ -22,7 +22,7 @@ function makeContext(
     serverPort: '8888',
     token: 'jlab:srvr:abc123',
     cvmfsDisable: 'false',
-    storageDir: '~/neurodesktop-storage',
+    storageDir: '/home/user/neurodesktop-storage',
     additionalDir: '',
     volumeMount: 'neurodesk-home',
     macAddress: '88:75:56:ef:3e:d6',
@@ -128,7 +128,7 @@ describe('ContainerConfigParser', () => {
 
     it('includes neurodesktop-storage mount', () => {
       expect(joined).toContain(
-        '-v ~/neurodesktop-storage:/neurodesktop-storage'
+        '-v "/home/user/neurodesktop-storage":/neurodesktop-storage'
       );
     });
 
@@ -189,7 +189,7 @@ describe('ContainerConfigParser', () => {
 
     it('uses C:// storage path on windows', () => {
       expect(joined).toContain(
-        '-v C://neurodesktop-storage:/neurodesktop-storage'
+        '-v "C://neurodesktop-storage":/neurodesktop-storage'
       );
     });
 
@@ -288,7 +288,7 @@ describe('ContainerConfigParser', () => {
         '-e JUPYTER_TOKEN',
         'NB_UID="$(id -u)"',
         'NB_GID="$(id -g)"',
-        '~/neurodesktop-storage:/neurodesktop-storage',
+        '"/home/user/neurodesktop-storage":/neurodesktop-storage',
         '--mount source=neurodesk-home,target=/home/jovyan',
         '--mac-address=88:75:56:ef:3e:d6',
         '--add-host=host.docker.internal:',
@@ -324,7 +324,7 @@ describe('ContainerConfigParser', () => {
         '-p 127.0.0.1:9999:8888',
         'NB_UID=1000',
         'NB_GID=1000',
-        'C://neurodesktop-storage:/neurodesktop-storage',
+        '"C://neurodesktop-storage":/neurodesktop-storage',
         '--mount source=neurodesk-home,target=/home/jovyan',
         '--mac-address=88:75:56:ef:3e:d6',
         '!HOST_GATEWAY_IP!',

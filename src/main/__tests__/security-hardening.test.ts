@@ -274,15 +274,41 @@ describe('Launch script and server command validation', () => {
       validateHostPath("/tmp/a'b", 'linux', 'additional directory')
     ).toThrow(/unsupported shell characters/);
     expect(() =>
-      validateHostPath('/tmp/a;rm -rf /', 'linux', 'additional directory')
+      validateHostPath('/tmp/a|b', 'linux', 'additional directory')
     ).toThrow(/unsupported shell characters/);
     expect(() =>
       validateHostPath('C:\\data\\%COMSPEC%', 'win32', 'additional directory')
     ).toThrow(/unsupported shell characters/);
     expect(() =>
-      validateHostPath('C:\\data&calc', 'win32', 'additional directory')
+      validateHostPath('C:\\data"calc', 'win32', 'additional directory')
     ).toThrow(/unsupported shell characters/);
   });
+
+  it.each([
+    ['linux', EngineType.Docker, '/mnt/R&D; old (1) /x -v y'],
+    ['darwin', EngineType.Podman, '/Volumes/R&D; old (1)'],
+    ['win32', EngineType.Docker, 'D:/R&D; old (1)'],
+    ['win32', EngineType.Podman, 'D:/John Smith']
+  ] as [string, EngineType, string][])(
+    'keeps a folder name with spaces and symbols in one argument on %s with %s',
+    (platform, engineType, directory) => {
+      const script = generateLaunchScript({
+        parser,
+        engineType,
+        platform,
+        port: 8888,
+        token: 'jlab:srvr:abc',
+        cvmfsMode: 'false',
+        osVersion: '',
+        storageDirectory: directory,
+        additionalDirectory: directory
+      });
+      expect(script).toContain(`-v "${directory}":/`);
+      expect(script).toContain(`--volume "${directory}":/data`);
+      // Nothing is left of the path outside double quotes.
+      expect(script.replace(/"[^"\n]*"/g, '')).not.toContain('R&D');
+    }
+  );
 
   it('rejects invalid engineType and cvmfsMode before generating or running commands', () => {
     const childProcess = require('child_process');

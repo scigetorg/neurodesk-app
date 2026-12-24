@@ -34,7 +34,11 @@ describe('ApplicationData', () => {
           ],
           persistentRemotePartitions: ['persist:legacy'],
           recentRemoteURLs: [
-            { url: 'https://remote.example.org', date: '2026-01-01T00:00:00Z' }
+            {
+              url: 'https://user:pass@remote.example.org/lab?token=secret',
+              date: '2026-01-01T00:00:00Z'
+            },
+            { url: 'file:///etc/passwd', date: '2026-01-01T00:00:00Z' }
           ]
         })
       );
@@ -52,7 +56,12 @@ describe('ApplicationData', () => {
         'persist:legacy',
         'persist:current'
       ]);
-      expect(saved.recentRemoteURLs).toHaveLength(1);
+      expect(saved.recentRemoteURLs).toEqual([
+        {
+          url: 'https://remote.example.org/lab',
+          date: '2026-01-01T00:00:00.000Z'
+        }
+      ]);
       expect(saved.sessions).toHaveLength(1);
     } finally {
       getPath.mockRestore();

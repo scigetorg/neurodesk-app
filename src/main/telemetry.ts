@@ -390,7 +390,12 @@ export function scrubString(
   // Replace sensitive path strings with placeholders
   for (const sensitive of sensitiveStrings) {
     if (sensitive) {
-      result = result.split(sensitive).join('~');
+      // The same path can appear with other separators or in another case.
+      const anySeparator = sensitive
+        .split(/[\\/]+/)
+        .map(escapeRegExp)
+        .join('[\\\\/]+');
+      result = result.replace(new RegExp(anySeparator, 'gi'), '~');
     }
   }
 
@@ -407,7 +412,10 @@ export function scrubString(
   );
 
   // Strip token query parameters from URLs (e.g. ?token=abc or &token=abc)
-  result = result.replace(/([?&]token=)[^&\s"'<>]+/gi, '$1<token>');
+  result = result.replace(
+    /([?&](?:token|auth_token|access_token|api_key)=)[^&\s"'<>]+/gi,
+    '$1<token>'
+  );
 
   // Strip Basic Auth credentials from URLs (https://user:pass@host)
   result = result.replace(
