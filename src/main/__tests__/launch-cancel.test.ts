@@ -336,33 +336,61 @@ describe('ending a launch', () => {
     expect(spawn).toHaveBeenCalled();
   });
 
-  it('keeps the launch when a remote server or a file is chosen', async () => {
+  it('keeps the launch when a file is chosen', async () => {
     const { launch, send, session } = await launchInWindow();
     const { server } = session._server;
-    const connect = jest.fn();
-    session._createSessionForRemoteUrl = connect;
-    const close = jest.fn();
-    session._remoteServerSelectDialog = {
-      window: {
-        webContents: session._progressView.view.view.webContents,
-        close
-      }
-    };
-    await send(EventTypeMain.SetRemoteServerOptions, 'https://example.org/lab');
-    expect(close).toHaveBeenCalled();
-    expect(connect).not.toHaveBeenCalled();
-
+    engine.mockClear();
     const file = path.join(directory, 'chosen.ipynb');
     fs.writeFileSync(file, '{}');
     session.handleOpenFilesOrFolders([file]);
     await settle();
-    expect(server.stopped).toBe(false);
+    // Nothing is stopped or removed.
+    expect(engine).not.toHaveBeenCalled();
     expect(session._server.server).toBe(server);
 
     const cancelling = send(EventTypeMain.CancelSessionLaunch);
     finishRemoval();
     await Promise.all([cancelling, launch]);
   });
+
+  it('opens no remote server dialog during a launch', async () => {
+    const { handlers, session } = await launchInWindow();
+    session._selectRemoteServerUrl = jest.fn();
+    const click = () =>
+      handlers[EventTypeMain.CreateNewRemoteSession]({
+        sender: session._welcomeView.view.webContents
+      });
+    await click();
+    expect(session._selectRemoteServerUrl).not.toHaveBeenCalled();
+    session._isLaunching = false;
+    await click();
+    expect(session._selectRemoteServerUrl).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['during a launch', true, 'welcome', 0],
+    ['after a desktop has started', false, 'lab', 0],
+    ['on the welcome page', false, 'welcome', 1]
+  ])(
+    'handles a remote server that is chosen %s',
+    async (_when, isLaunching, content, connections) => {
+      const { send, session } = await launchInWindow();
+      session._isLaunching = isLaunching;
+      session._contentViewType = content;
+      session._createSessionForRemoteUrl = jest.fn();
+      const close = jest.fn();
+      const { webContents } = session._progressView.view.view;
+      session._remoteServerSelectDialog = { window: { webContents, close } };
+      await send(
+        EventTypeMain.SetRemoteServerOptions,
+        'https://example.org/lab'
+      );
+      expect(close).toHaveBeenCalled();
+      expect(session._createSessionForRemoteUrl).toHaveBeenCalledTimes(
+        connections
+      );
+    }
+  );
 
   it('can launch again after the settings could not be read', async () => {
     const { launch, launchAgain, send, session } = await launchInWindow();

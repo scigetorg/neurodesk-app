@@ -693,7 +693,11 @@ export class SessionWindow implements IDisposable {
         this._remoteServerSelectDialog.window.close();
         this._remoteServerSelectDialog = null;
 
-        if (this._isLaunching) {
+        // A desktop can have started behind the dialog.
+        if (
+          this._isLaunching ||
+          this._contentViewType !== ContentViewType.Welcome
+        ) {
           return;
         }
 
