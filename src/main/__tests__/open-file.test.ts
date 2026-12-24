@@ -11,6 +11,7 @@ const mockChild = Object.assign(new EventEmitter(), {
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn(() => mockChild),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
@@ -24,6 +25,12 @@ jest.mock('http', () => ({
 }));
 jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 
+import { execFile, execFileSync, execSync, spawn } from 'child_process';
+import { ContainerCatalog } from '../config/containerCatalog';
+import {
+  bundledContainerDir,
+  setContainerCatalog
+} from '../config/catalogInstance';
 import {
   EngineType,
   SettingType,
@@ -44,8 +51,7 @@ import * as vm from 'vm';
 describe('a session window', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'));
 
-  function createSession() {
-    const factory = new JupyterServerFactory();
+  function createSession(factory = new JupyterServerFactory()) {
     const session: any = Object.assign(Object.create(SessionWindow.prototype), {
       _contentViewType: 'welcome',
       _progressView: {
@@ -77,7 +83,10 @@ describe('a session window', () => {
       });
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    setContainerCatalog(null);
+  });
 
   afterAll(() => fs.rmSync(directory, { recursive: true }));
 
@@ -117,6 +126,70 @@ describe('a session window', () => {
       await expect(opened).resolves.toBe(name);
     }
   );
+
+  it('opens a file with the hosted catalog and after a restart', async () => {
+    const createCatalog = () =>
+      new ContainerCatalog({
+        url: 'https://catalog.example.org/domains.json',
+        bundledDir: bundledContainerDir(),
+        cacheFile: path.join(directory, 'catalog.json'),
+        appVersion: '2.3.0',
+        fetchText: async () =>
+          JSON.stringify({
+            schemaVersion: 1,
+            domains: {
+              neuroimaging: {
+                title: 'neurodesk',
+                description: 'Neuroimaging tools',
+                registry: 'docker.io/vnmd/neurodesktop',
+                defaultVersion: '2026-12-18',
+                containerName: 'neurodesktop',
+                volumeMount: 'neurodesk-home',
+                defaultStorageMount: 'neurodesktop-storage'
+              }
+            }
+          })
+      });
+    const refreshed = createCatalog();
+    await refreshed.refresh();
+    for (const catalog of [refreshed, createCatalog()]) {
+      expect(catalog.getIds()).toEqual(['neuroimaging']);
+      setContainerCatalog(catalog);
+      const { server } = await new JupyterServerFactory().createServer({
+        workingDirectory: directory
+      });
+      await expect(server.started).resolves.toBe(true);
+      expect(server.info.containerName).toContain('neurodesktop');
+    }
+  });
+
+  it('leaves a session alone that runs in another window', async () => {
+    const factory = new JupyterServerFactory();
+    const { server } = await factory.createServer({
+      workingDirectory: directory,
+      containerConfigName: 'neurodesk'
+    });
+    await server.started;
+    const file = path.join(directory, 'second.ipynb');
+    fs.writeFileSync(file, '{}');
+    const session = createSession(factory);
+    const failed = new Promise<Error>(resolve => {
+      session._showSessionFailure = resolve;
+    });
+    (execFile as any).mockClear();
+    (execFileSync as any).mockClear();
+    (execSync as any).mockClear();
+    (spawn as any).mockClear();
+    session.handleOpenFilesOrFolders([file]);
+    expect((await failed).message).toContain('already running');
+    for (const run of [execFile, execFileSync, execSync, spawn]) {
+      expect(run).not.toHaveBeenCalled();
+    }
+
+    void server.stop().catch(() => undefined);
+    const next = await factory.createServer({ workingDirectory: directory });
+    await expect(next.server.started).resolves.toBe(true);
+  });
 
   it('stays closed when it is closed right after its session', async () => {
     const session = createSession();

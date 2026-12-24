@@ -39,7 +39,8 @@ import {
 } from './config/containerConfigParser';
 import { getDefaultStorageDirectory } from './config/storageMount';
 import {
-  DEFAULT_CONTAINER_ID,
+  defaultContainerId,
+  isDefaultContainer,
   requireContainerEntry
 } from './config/catalogInstance';
 
@@ -839,7 +840,7 @@ export class JupyterServer {
     this._info.workingDirectory = workingDir;
     // Automatic sessions and file or folder launches name no config.
     this._info.containerConfigName =
-      this._options.containerConfigName || DEFAULT_CONTAINER_ID;
+      this._options.containerConfigName || defaultContainerId();
     this._info.imageVersion = this._options.imageVersion;
 
     const wsSettings = new WorkspaceSettings(workingDir);
@@ -915,7 +916,7 @@ export class JupyterServer {
     );
     const windowsDefaultImage =
       process.platform === 'win32' &&
-      this._info.containerConfigName === DEFAULT_CONTAINER_ID &&
+      isDefaultContainer(this._info.containerConfigName) &&
       !this._info.imageVersion
         ? config.getWindowsCrumbleCrackerImage()
         : undefined;
@@ -1336,6 +1337,11 @@ export class JupyterServer {
     return this._stopServer;
   }
 
+  /** Whether stop() was called or the launch failed. */
+  get stopped(): boolean {
+    return this._stopServer !== null;
+  }
+
   get started(): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       const checkStartServerPromise = () => {
@@ -1631,6 +1637,12 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
 
+    if (!opts?.containerConfigName && this._isDefaultContainerInUse()) {
+      throw new Error(
+        'Neurodesk is already running in another window. Close that session first, then open the file or folder again.'
+      );
+    }
+
     item =
       (await this._findUnusedServer(opts)) ||
       this._createServer(opts, progressView);
@@ -1718,6 +1730,21 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     });
 
     return this._disposePromise;
+  }
+
+  /**
+   * A desktop has one container per user, so starting it again for a file
+   * would remove the container that another window is using.
+   */
+  private _isDefaultContainerInUse(): boolean {
+    return this._servers.some(
+      ({ server, used }) =>
+        used &&
+        !server.stopped &&
+        (server.info.engine === EngineType.Docker ||
+          server.info.engine === EngineType.Podman) &&
+        isDefaultContainer(server.info.containerConfigName)
+    );
   }
 
   private _createServer(
