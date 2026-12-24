@@ -63,7 +63,11 @@ jobs:
         run: |
           echo $(ls)
           curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version}}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
-          unzip tinyrange.zip
+          if command -v unzip >/dev/null 2>&1; then
+            unzip tinyrange.zip
+          else
+            python -m zipfile -e tinyrange.zip .
+          fi
           echo $(ls)
 
       - name: 'Find Release with tag v${{ steps.package-info.outputs.version}}'

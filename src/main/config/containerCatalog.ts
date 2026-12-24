@@ -5,8 +5,10 @@ import log from 'electron-log';
 import { fetchText } from '../net/fetchText';
 import {
   CATALOG_SCHEMA_VERSION,
+  CatalogEntryResult,
   IContainerCatalogEntry,
   isEntryCompatible,
+  isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
 } from './containerCatalogSchema';
@@ -16,7 +18,8 @@ import {
 // domains.json, keyed by domain ID.
 //
 // Sources, best first. Every entry from every source passes
-// validateCatalogEntry and the minAppVersion check before it is used.
+// validateCatalogEntry, the registry check and the minAppVersion check before
+// it is used.
 //
 //   constructor (sync, never touches the network)
 //     disk cache, any age ──valid──► snapshot      source: 'cache'
@@ -53,6 +56,8 @@ export interface IContainerCatalogOptions {
   ttlMs?: number;
   /** Replaceable for tests and for the local-file override. */
   fetchText?: (url: string) => Promise<string>;
+  /** Skip the registry check, for a developer's own test catalog. */
+  allowAnyRegistry?: boolean;
   now?: () => number;
 }
 
@@ -182,11 +187,26 @@ export class ContainerCatalog {
     log.info(`Container catalog loaded ${resolved.size} entries from ${url}`);
   }
 
+  private _validateEntry(id: string, raw: unknown): CatalogEntryResult {
+    const result = validateCatalogEntry(id, raw);
+    if (
+      result.ok === true &&
+      !this._options.allowAnyRegistry &&
+      !isTrustedRegistry(result.entry.registry)
+    ) {
+      return {
+        ok: false,
+        errors: [`${id}.registry: ${result.entry.registry} is not trusted`]
+      };
+    }
+    return result;
+  }
+
   private _resolveEntry(
     id: string,
     rawEntry: unknown
   ): IContainerCatalogEntry | null {
-    const result = validateCatalogEntry(id, rawEntry);
+    const result = this._validateEntry(id, rawEntry);
     if (result.ok === true) {
       if (isEntryCompatible(result.entry, this._options.appVersion)) {
         return result.entry;
@@ -215,7 +235,7 @@ export class ContainerCatalog {
   ): Map<string, IContainerCatalogEntry> {
     const entries = new Map<string, IContainerCatalogEntry>();
     for (const [id, rawEntry] of Object.entries(raw)) {
-      const result = validateCatalogEntry(id, rawEntry);
+      const result = this._validateEntry(id, rawEntry);
       if (result.ok === false) {
         log.warn(
           `${origin} container ${id} rejected: ${result.errors.join('; ')}`
@@ -365,7 +385,8 @@ export interface ICreateContainerCatalogOptions {
 /**
  * Build the app's catalog. NEURODESK_CATALOG_URL points it at a test catalog:
  * an https URL, or a local file path. With an override the cache is neither
- * read nor written, so testing never leaves a test catalog behind.
+ * read nor written, so testing never leaves a test catalog behind, and images
+ * may come from any registry.
  */
 export function createContainerCatalog(
   options: ICreateContainerCatalogOptions
@@ -383,13 +404,19 @@ export function createContainerCatalog(
     });
   }
   if (override.startsWith('https://')) {
-    return new ContainerCatalog({ ...base, url: override, ttlMs: 0 });
+    return new ContainerCatalog({
+      ...base,
+      url: override,
+      ttlMs: 0,
+      allowAnyRegistry: true
+    });
   }
   const filePath = path.resolve(override);
   return new ContainerCatalog({
     ...base,
     url: `file://${filePath}`,
     ttlMs: 0,
+    allowAnyRegistry: true,
     fetchText: () => fs.promises.readFile(filePath, 'utf8')
   });
 }

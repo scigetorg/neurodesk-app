@@ -56,6 +56,26 @@ export const MAX_TAGS = 20;
 /** https URL template for SIF downloads; allows {file} placeholders. */
 export const DOWNLOAD_URL_PATTERN = /^https:\/\/[^\s"'<>`\\]+$/;
 
+/** Organisations, per registry host, whose images the app may launch. */
+const TRUSTED_ORGANISATIONS = new Map([
+  ['docker.io', ['vnmd']],
+  ['ghcr.io', ['neurodesk', 'scigetorg']]
+]);
+
+/** Whether an image repository belongs to a Neurodesk or SciGet organisation. */
+export function isTrustedRegistry(registry: string): boolean {
+  if (!REGISTRY_PATTERN.test(registry)) {
+    return false;
+  }
+  // The host is required, because Podman may look up a name without one
+  // anywhere.
+  const [host, organisation, ...image] = registry.split('/');
+  return (
+    image.length > 0 &&
+    (TRUSTED_ORGANISATIONS.get(host)?.includes(organisation) ?? false)
+  );
+}
+
 export interface IContainerCatalogEntry extends ContainerConfig {
   /** Oldest app version that can launch this entry. */
   minAppVersion?: string;
