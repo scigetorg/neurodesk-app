@@ -10,6 +10,7 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
+import { showNotice } from './noticedialog/noticedialog';
 import { IDisposable } from './tokens';
 import {
   createDirectory,
@@ -816,7 +817,7 @@ function describeMissingFolder(setting: string, found: string): string {
   return `The additional directory "${setting}" ${
     found
       ? `can't be used, because the path "${found}" contains a special character`
-      : 'was not found'
+      : 'was not found or is not a folder'
   }, so the desktop starts without it. You can change it in the settings.`;
 }
 
@@ -829,7 +830,7 @@ function isOpenToEveryone(folder: string): boolean {
 }
 
 function describeClosedFolder(folder: string, engineType: EngineType): string {
-  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx ${quoteForShell(
+  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
 }
@@ -842,13 +843,15 @@ const shownNotices = new Set<string>();
 
 /** Show each notice once, and let the launch go on. */
 function showNotices(notices: string[]): void {
-  const message = notices.filter(notice => !shownNotices.has(notice));
+  const message = [...new Set(notices)].filter(
+    notice => !shownNotices.has(notice)
+  );
   if (message.length === 0) {
     return;
   }
   message.forEach(notice => shownNotices.add(notice));
   log.warn(message.join('\n'));
-  dialog.showMessageBox({ type: 'warning', message: message.join('\n\n') });
+  showNotice('Folders', message);
 }
 
 /**

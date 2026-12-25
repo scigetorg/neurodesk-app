@@ -19,6 +19,7 @@ import {
   clearSession,
   customRelaunch,
   expandHome,
+  findAdditionalDirectory,
   getUserDataDir,
   isAllowedHttpUrl,
   isDarkTheme,
@@ -43,7 +44,6 @@ import {
   isValidTelemetryConsent,
   isValidThemeType,
   LogLevel,
-  resolveWorkingDirectory,
   sanitizeServerEnvVars,
   SettingType,
   StartupMode,
@@ -748,10 +748,9 @@ export class JupyterApplication implements IApplication, IDisposable {
           return;
         }
         try {
-          const resolved = resolveWorkingDirectory(dirPath, false);
-          const stat = fs.lstatSync(resolved);
-          if (stat.isDirectory()) {
-            userSettings.setValue(SettingType.defaultWorkingDirectory, dirPath);
+          const found = findAdditionalDirectory(dirPath);
+          if (found || !dirPath) {
+            userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,
               'SUCCESS'

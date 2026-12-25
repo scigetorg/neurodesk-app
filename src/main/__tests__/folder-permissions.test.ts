@@ -16,19 +16,21 @@ jest.mock('os', () => ({
   homedir: jest.fn(() => '/nonexistent')
 }));
 
+jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
+
 import { execFileSync, spawn } from 'child_process';
-import { app, dialog } from 'electron';
+import { app } from 'electron';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PassThrough } from 'stream';
 import {
-  EngineType,
   SettingType,
   userSettings,
   WorkspaceSettings
 } from '../config/settings';
+import { showNotice } from '../noticedialog/noticedialog';
 import { JupyterServer } from '../server';
 import { createDirectory } from '../utils';
 
@@ -38,8 +40,8 @@ onLinux('folders of a launch', () => {
   let home: string;
   const at = (name = '') => path.join(home, name);
   const mode = (name = '') => (fs.statSync(at(name)).mode & 0o777).toString(8);
-  let showMessageBox: jest.Mock;
   let script: string;
+  const told = () => (showNotice as jest.Mock).mock.calls[0][1].join();
 
   beforeEach(() => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'folders-')));
@@ -60,8 +62,7 @@ onLinux('folders of a launch', () => {
     }
     jest.spyOn(app, 'getPath').mockReturnValue(home);
     (os.homedir as jest.Mock).mockReturnValue(home);
-    showMessageBox = jest.fn();
-    (dialog as any).showMessageBox = showMessageBox;
+    (showNotice as jest.Mock).mockClear();
     (process as any).resourcesPath = '/opt';
     (execFileSync as jest.Mock).mockReturnValue('');
     script = '';
@@ -83,7 +84,7 @@ onLinux('folders of a launch', () => {
 
   async function launch(
     engine: string,
-    settings: { additional?: string; storage?: string; workspace?: object } = {}
+    settings: { additional?: string; storage?: string } = {}
   ) {
     const values: { [key: string]: any } = {
       [SettingType.engineType]: engine.replace('rootless ', ''),
@@ -147,10 +148,8 @@ onLinux('folders of a launch', () => {
         expect(script).toContain(`"${at(mounted)}":/data`);
       } else {
         expect(script).not.toContain(':/data');
-        expect(showMessageBox).toHaveBeenCalledTimes(1);
-        expect(showMessageBox.mock.calls[0][0].message).toContain(
-          `The additional directory "${additional()}"`
-        );
+        expect(showNotice).toHaveBeenCalledTimes(1);
+        expect(told()).toContain(`The additional directory "${additional()}"`);
       }
     });
 
@@ -179,7 +178,7 @@ onLinux('folders of a launch', () => {
       await launch(engine);
       const isOpen = ['rootless docker', 'podman'].includes(engine);
       expect(mode('neurodesktop-storage') === '777').toBe(isOpen);
-      expect(showMessageBox).not.toHaveBeenCalled();
+      expect(showNotice).not.toHaveBeenCalled();
     });
 
     it('starts when the new storage folder cannot be opened', async () => {
@@ -198,17 +197,15 @@ onLinux('folders of a launch', () => {
     it('mounts a storage folder that is new and also the additional directory', async () => {
       await launch(engine, { additional: at('neurodesktop-storage') });
       expect(script).toContain(`"${at('neurodesktop-storage')}":/data`);
-      expect(showMessageBox).not.toHaveBeenCalled();
+      expect(showNotice).not.toHaveBeenCalled();
     });
 
     it('says when the desktop may not be able to use a folder', async () => {
       await launch(engine, { additional: at('project') });
       const isTold = ['rootless docker', 'podman'].includes(engine);
-      expect(showMessageBox).toHaveBeenCalledTimes(isTold ? 1 : 0);
+      expect(showNotice).toHaveBeenCalledTimes(isTold ? 1 : 0);
       if (isTold) {
-        expect(showMessageBox.mock.calls[0][0].message).toContain(
-          `chmod o+rwx '${at('project')}'`
-        );
+        expect(told()).toContain(`chmod o+rwx -- '${at('project')}'`);
       }
     });
   });
