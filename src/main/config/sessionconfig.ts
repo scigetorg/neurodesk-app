@@ -21,14 +21,17 @@ function absolutePath(name: string, folder: string): string {
   if (/^file:\/\//i.test(name)) {
     // Linux desktops pass a double-clicked file this way.
     try {
-      const filePath = fileURLToPath(name);
       if (process.platform === 'win32') {
-        return filePath;
+        return fileURLToPath(name);
       }
-      // It has removed any ".." already, so read the address as it is. Other
-      // ways to write "localhost" are not valid here.
-      const asGiven = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(name);
-      return asGiven ? decodeURIComponent(asGiven[1]) : name;
+      // Not fileURLToPath: it changes the address before it reads it, for
+      // example at "..". What could be read in two ways is not valid here.
+      const address = /^file:\/\/(?:localhost)?(\/[^?#\\\0-\x1f]*)$/i.exec(
+        name
+      );
+      return address && !/%2f/i.test(address[1])
+        ? decodeURIComponent(address[1])
+        : name;
     } catch {
       return name;
     }
@@ -181,18 +184,21 @@ export class SessionConfig {
 
   static createFromArgs(cliArgs: ICLIArguments): SessionConfig | undefined {
     const names = cliArgs._.map(String);
-    if (!cliArgs.workingDir) {
+    // A second app start may pass null.
+    if (cliArgs.workingDir === undefined || cliArgs.workingDir === null) {
       return SessionConfig._createForChoice(names, cliArgs.cwd);
     }
     const workingDir = String(cliArgs.workingDir);
-    const found = realPath(workingDir, cliArgs.cwd);
+    const found = workingDir && realPath(workingDir, cliArgs.cwd);
     if (found && isFolder(found)) {
       return SessionConfig._createForChoice(names, found, found);
     }
     // Without its folder, a name could lead to another file.
     const sessionConfig = SessionConfig.createLocal();
     sessionConfig.isChosen = true;
-    sessionConfig.missing = [absolutePath(workingDir, cliArgs.cwd)];
+    sessionConfig.missing = [
+      workingDir ? absolutePath(workingDir, cliArgs.cwd) : '--working-dir'
+    ];
     return sessionConfig;
   }
 

@@ -522,7 +522,9 @@ describe('a session window', () => {
         } else {
           const config = SessionConfig.createFromArgs({
             ...parseArgs(
-              workingDir ? ['--working-dir', workingDir, ...names] : names
+              workingDir === undefined
+                ? names
+                : ['--working-dir', workingDir, ...names]
             ),
             cwd: at('storage')
           } as any);
@@ -560,12 +562,18 @@ describe('a session window', () => {
         for (const [folder, what] of [
           ['abc', 'the wrong file'],
           ['"abc"', 'a quoted folder'],
-          ['abc,deep', 'the wrong file']
+          ['abc,deep', 'the wrong file'],
+          ['-', 'a dash as folder']
         ]) {
           fs.mkdirSync(at('storage', folder));
           fs.writeFileSync(at('storage', folder, 'a.ipynb'), '{}');
           lab[`neurodesktop-storage/${folder}/a.ipynb`] = what;
         }
+        for (const folder of ['deep/sub', 'deep\\sub']) {
+          fs.mkdirSync(at('storage', folder), { recursive: true });
+        }
+        fs.writeFileSync(at('storage/a.\tipynb'), '{}');
+        lab['neurodesktop-storage/a.\tipynb'] = 'the wrong file';
         fs.writeFileSync(at('storage/deep/a.ipynb'), '{}');
         lab['neurodesktop-storage/deep/a.ipynb'] = 'the last folder';
         for (const name of ['1', '1.0', '16', '0x10']) {
@@ -603,14 +611,16 @@ describe('a session window', () => {
             )}/../a.ipynb`,
           'extra/a.ipynb'
         ],
-        [
-          'a file address that hides its .. after a link',
-          () =>
-            `${uri('storage/via').replace(
-              'file://',
-              'file://local%68ost'
-            )}/../a.ipynb`
-        ],
+        ...[
+          ['another localhost', 'file://local%68ost', '/via/../a.ipynb'],
+          ['an encoded /', 'file://', '/deep%2Fsub/../a.ipynb'],
+          ['a \\', 'file://', '/deep\\sub/../a.ipynb'],
+          ['a query', 'file://', '/a.ipynb?b'],
+          ['a tab', 'file://', '/a.\tipynb']
+        ].map(([what, host, end]): [string, () => string] => [
+          `a file address with ${what}`,
+          () => uri('storage').replace('file://', host) + end
+        ]),
         [
           'a special name',
           () => uri('storage/x y#%41.ipynb'),
@@ -665,7 +675,9 @@ describe('a session window', () => {
         ['via', 'only-here.ipynb'],
         ['gone', 'a.ipynb'],
         ['gone/..', 'a.ipynb'],
-        ['a.ipynb', 'a.ipynb']
+        ['a.ipynb', 'a.ipynb'],
+        ['-', 'a.ipynb', 'a dash as folder'],
+        ['', 'a.ipynb']
       ];
 
       for (const way of ['first start', 'second start'] as Way[]) {
@@ -696,12 +708,20 @@ describe('a session window', () => {
         [['--working-dir', "'abc'", 'a.ipynb'], "'abc'"],
         [['--working-dir', 'abc', '--working-dir', 'deep', 'a.ipynb'], 'deep'],
         [['"abc"', '--log-level="info"'], undefined],
-        [['--working-dir="deep"', '--', '--working-dir="abc"'], '"deep"']
+        [['--working-dir="deep"', '--', '--working-dir="abc"'], '"deep"'],
+        [['--working-dir', '-', 'a.ipynb'], '-'],
+        [['--workingDir', '--deep', 'a.ipynb'], '--deep'],
+        [['a.ipynb', '--working-dir'], ''],
+        [['--working-dir=', 'a.ipynb'], '']
       ])('reads %j as typed', (args, workingDir) => {
         const parsed = parseArgs(args);
         expect(parsed.workingDir).toBe(workingDir);
         expect(parsed._).toEqual([
-          args.includes('--') ? args[2] : workingDir ? 'a.ipynb' : '"abc"'
+          args.includes('--')
+            ? args[2]
+            : workingDir === undefined
+            ? '"abc"'
+            : 'a.ipynb'
         ]);
         expect(parsed.logLevel).toBe('info');
       });
