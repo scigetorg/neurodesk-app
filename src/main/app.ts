@@ -62,6 +62,7 @@ import { SessionConfig } from './config/sessionconfig';
 import { AsyncEventHandlerMain, EventManager } from './eventmanager';
 import { EventTypeMain, EventTypeRenderer } from './eventtypes';
 import { SettingsDialog } from './settingsdialog/settingsdialog';
+import { closeNotices } from './noticedialog/noticedialog';
 import { AboutDialog } from './aboutdialog/aboutdialog';
 import { AuthDialog } from './authdialog/authdialog';
 import * as path from 'path';
@@ -238,6 +239,7 @@ export class SessionWindowManager implements IDisposable {
       if (this._windows.length === 0) {
         this._options.app.closeSettingsDialog();
         this._options.app.closeAboutDialog();
+        closeNotices();
       }
     });
 
@@ -306,7 +308,11 @@ function createNeurodesktopStorage() {
     return;
   }
   const storagePath = getNeurodesktopStoragePath();
-  if (!fs.existsSync(storagePath)) {
+  // mkdirSync() drops "link/..", and so would create another folder.
+  if (
+    !storagePath.split(/[\\/]/).includes('..') &&
+    !fs.existsSync(storagePath)
+  ) {
     fs.mkdirSync(storagePath, { recursive: true });
   }
 }
@@ -520,6 +526,7 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this.closeSettingsDialog();
     this.closeAboutDialog();
+    closeNotices();
 
     this._disposePromise = new Promise<void>((resolve, reject) => {
       Promise.all([

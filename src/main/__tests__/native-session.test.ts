@@ -1,6 +1,8 @@
 jest.mock('../crumblecracker');
 
 const fs = jest.requireActual('fs');
+import * as os from 'os';
+import * as path from 'path';
 import { CrumbleCracker } from '../crumblecracker';
 import * as catalog from '../config/catalogInstance';
 import {
@@ -88,6 +90,24 @@ test('legacy native settings use the API and an explicit candidate image overrid
     }),
     expect.any(Function)
   );
+});
+
+test('a storage folder before a link is that folder, or nothing starts', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-')));
+  fs.mkdirSync.mockRestore();
+  try {
+    fs.mkdirSync(path.join(root, 'project/deep'), { recursive: true });
+    fs.symlinkSync('project/deep', path.join(root, 'link'));
+    const setting = SettingType.neurodesktopStorageDirectory;
+    settings[setting] = `${root}/link/..`;
+    await session().start();
+    expect(start.mock.calls[0][0].storage).toBe(path.join(root, 'project'));
+    settings[setting] = `${root}/link/../gone`;
+    await expect(session().start()).rejects.toThrow("can't be used");
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    fs.rmSync(root, { recursive: true });
+  }
 });
 
 test('a new Windows native session without a selected container uses a pinned Neurodesk image', async () => {

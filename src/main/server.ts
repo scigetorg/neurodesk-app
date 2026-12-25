@@ -1183,7 +1183,7 @@ export class JupyterServer {
         port: this._info.port,
         storageMount: config.getDefaultStorageMount(),
         storage:
-          expandHome(
+          findStorageDirectory(
             userSettings.getValue(SettingType.neurodesktopStorageDirectory)
           ) ||
           getDefaultStorageDirectory(
