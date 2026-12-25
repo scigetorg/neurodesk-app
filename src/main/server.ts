@@ -189,6 +189,8 @@ export interface ILaunchScriptParams {
   /** Host directory mounted at /data, if the user configured one. */
   additionalDirectory?: string;
   isNfsAdditionalDirectory?: boolean;
+  /** Nobody else gets access to the additional directory. */
+  keepPermissions?: boolean;
   overrideDefaultServerArgs?: boolean;
 }
 
@@ -401,6 +403,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     storageDirectory,
     additionalDirectory = '',
     isNfsAdditionalDirectory = false,
+    keepPermissions = false,
     overrideDefaultServerArgs = false
   } = params;
 
@@ -473,6 +476,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
       platform: platformType,
       osVersion,
       additionalDir,
+      keepPermissions,
       includeServerArgs: !overrideDefaultServerArgs
     })
     .filter(arg => arg !== '')
@@ -871,14 +875,13 @@ function createLaunchScript(
   if (serverInfo.serverArgs && !additionalDirectory) {
     log.warn('The additional directory does not exist, so it is not mounted.');
   }
-  if (
-    additionalDirectory &&
-    process.platform === 'linux' &&
-    !canBeLink(configuredMounts[1].hostDirectory) &&
-    // Other users must not get access to everything in the home directory.
-    canonicalDirectory(additionalDirectory) !==
-      canonicalDirectory(getUserHomeDir())
-  ) {
+  const keepPermissions =
+    !!additionalDirectory &&
+    (canBeLink(configuredMounts[1].hostDirectory) ||
+      // Other users must not get access to everything in the home directory.
+      canonicalDirectory(additionalDirectory) ===
+        canonicalDirectory(getUserHomeDir()));
+  if (additionalDirectory && process.platform === 'linux' && !keepPermissions) {
     fs.chmodSync(additionalDirectory, 0o777);
   }
 
@@ -934,6 +937,7 @@ function createLaunchScript(
     storageDirectory,
     additionalDirectory,
     isNfsAdditionalDirectory,
+    keepPermissions,
     overrideDefaultServerArgs: serverInfo.overrideDefaultServerArgs
   });
 

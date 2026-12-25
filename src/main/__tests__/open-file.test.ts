@@ -364,6 +364,38 @@ describe('a session window', () => {
         expect(fs.existsSync(file)).toBe(true);
       });
 
+      it.each([
+        ['a folder', 'extra', true],
+        ['a link', 'shortcut', false],
+        ['a link before ..', 'shortcut/sub/..', false],
+        ['the home folder', 'home', false]
+      ])(
+        'opens the additional directory to all users only if it is a normal folder (%s)',
+        async (_what, additional, isOpened) => {
+          for (const folder of ['home', 'extra/deep/sub']) {
+            fs.mkdirSync(at(folder), { recursive: true });
+          }
+          jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
+          jest
+            .spyOn(WorkspaceSettings.prototype, 'getValue')
+            .mockImplementation((key: SettingType) =>
+              key === SettingType.engineType
+                ? EngineType.TinyRange
+                : key === SettingType.serverArgs
+                ? `${at()}/${additional}`
+                : ''
+            );
+          const { server } = await new JupyterServerFactory().createServer({
+            workingDirectory: at('storage'),
+            containerConfigName: 'neurodesk'
+          });
+          await server.started;
+          const { script } = (server as any)._launch;
+          expect(script).toContain(`${additional}":/data `);
+          expect(script.includes('find /data')).toBe(isOpened);
+        }
+      );
+
       it('clears nothing when the server gets such a launch', async () => {
         const item = await new JupyterServerFactory().createServer({
           workingDirectory: at('storage')

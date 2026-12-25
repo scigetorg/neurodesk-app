@@ -101,6 +101,8 @@ export interface BuildLaunchArgsOptions {
   osVersion?: string;
   /** Host directory to mount at /data, already resolved. */
   additionalDir?: string;
+  /** Nobody else gets access to the additional directory. */
+  keepPermissions?: boolean;
   /** Append the default server args. False when the user overrides them. */
   includeServerArgs?: boolean;
 }
@@ -378,7 +380,8 @@ export class ContainerConfigParser {
         const prelude = this.getTinyrangePrelude(
           context,
           platformType,
-          options.additionalDir
+          // These commands also change the folder on the host.
+          options.keepPermissions ? undefined : options.additionalDir
         );
         if (prelude) {
           args.push(prelude);
