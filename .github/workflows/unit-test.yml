@@ -50,7 +50,7 @@ jobs:
         run: yarn audit --groups dependencies --level high
 
   image-download:
-    name: Image download script (${{ matrix.os }})
+    name: Launch and image download (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -73,4 +73,4 @@ jobs:
           yarn install --frozen-lockfile
 
       - name: Run tests
-        run: yarn test --ci image-download-script pull-progress
+        run: yarn test --ci --forceExit image-download-script pull-progress create-directory desktop-on-this-system launch-script container-config-parser container-name

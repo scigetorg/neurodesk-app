@@ -139,6 +139,7 @@ onLinux('folders of a launch', () => {
     it('runs every engine command with the variables of the user', async () => {
       const calls: any[][] = [];
       (execFileSync as jest.Mock).mockClear();
+      (spawn as any).mockClear();
       const env = { DOCKER_HOST: 'tcp://other', PATH: '/engine:{PATH}' };
       const server = await launch(engine, { env });
       (execFile as any).mockImplementation((...args: any[]) => {
@@ -151,7 +152,10 @@ onLinux('folders of a launch', () => {
         /docker|podman/.test([file, ...args].join())
       );
       expect(engineCalls.length).toBeGreaterThan(2);
+      expect((spawn as any).mock.calls[0][2].cwd).toBe(os.tmpdir());
       for (const [, , options] of engineCalls) {
+        // A relative entry in PATH must lead to the engine of the launch.
+        expect(options.cwd).toBe(os.tmpdir());
         expect(options.env.DOCKER_HOST).toBe('tcp://other');
         expect(options.env.PATH).toBe(`/engine:${process.env.PATH}`);
       }

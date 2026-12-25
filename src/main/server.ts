@@ -68,6 +68,12 @@ const PULL_FINISHED_MARKER = '[neurodesk-app] Image download finished';
 
 export { ImageDownloadError } from './pullprogress';
 
+/**
+ * Where every engine command runs, the launch script too. A relative entry in
+ * the PATH of the user would else lead to another engine.
+ */
+const ENGINE_DIR = os.tmpdir();
+
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
 
@@ -294,6 +300,7 @@ export function detectRootlessDocker(
   try {
     const out = execFileSync('docker', ['info', '-f', '{{.SecurityOptions}}'], {
       encoding: 'utf-8',
+      cwd: ENGINE_DIR,
       env,
       timeout: 5000
     });
@@ -361,6 +368,7 @@ export function detectSharedHost(
   try {
     const idsOutput = execFileSync(engineType, ['ps', '-q'], {
       encoding: 'utf-8',
+      cwd: ENGINE_DIR,
       env,
       timeout: 5000
     });
@@ -376,6 +384,7 @@ export function detectSharedHost(
       ['inspect', '-f', SHARED_HOST_INSPECT_FORMAT, ...ids],
       {
         encoding: 'utf-8',
+        cwd: ENGINE_DIR,
         env,
         timeout: 5000
       }
@@ -408,6 +417,7 @@ export function resolveContainerName(
   try {
     execFileSync(cmd, args, {
       encoding: 'utf-8',
+      cwd: ENGINE_DIR,
       env,
       timeout: 35000,
       stdio: 'ignore'
@@ -1353,7 +1363,7 @@ export class JupyterServer {
         );
 
         const execOptions = {
-          cwd: os.tmpdir(),
+          cwd: ENGINE_DIR,
           shell: isWin ? 'cmd.exe' : '/bin/bash',
           env: buildLaunchEnv(
             this._info.serverEnvVars,
@@ -1622,7 +1632,11 @@ export class JupyterServer {
       execFile(
         this._info.engine,
         ['rm', '-f', this._info.containerName],
-        { env: engineEnv(this._info.serverEnvVars), timeout: 10000 },
+        {
+          cwd: ENGINE_DIR,
+          env: engineEnv(this._info.serverEnvVars),
+          timeout: 10000
+        },
         (error, _stdout, stderr) => {
           if (
             error &&
@@ -1706,15 +1720,20 @@ export class JupyterServer {
         execFile(
           'timeout',
           ['30', engine, 'rm', '-f', container],
-          { env },
+          { cwd: ENGINE_DIR, env },
           () => {
             // Best-effort orphan cleanup
           }
         );
       } else {
-        execFile(engine, ['rm', '-f', container], { env }, () => {
-          // Best-effort orphan cleanup
-        });
+        execFile(
+          engine,
+          ['rm', '-f', container],
+          { cwd: ENGINE_DIR, env },
+          () => {
+            // Best-effort orphan cleanup
+          }
+        );
       }
     }
     // Server didn't start, resolve stop promise
