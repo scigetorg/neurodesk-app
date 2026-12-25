@@ -15,10 +15,11 @@ import {
   expandHome,
   findAdditionalDirectory,
   findDirectory,
+  findShellSign,
   getFreePort,
   getUserDataDir,
+  hasOtherHome,
   hasParentStep,
-  hasShellSign,
   holdsHome
 } from './utils';
 
@@ -270,7 +271,8 @@ export function parseSharedHostProbe(
 export function detectSharedHost(
   engineType: EngineType,
   ownContainerName: string,
-  platform: string = process.platform
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (engineType === EngineType.TinyRange) {
     return false;
@@ -278,6 +280,7 @@ export function detectSharedHost(
   try {
     const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
       encoding: 'utf-8',
+      env,
       timeout: 5000
     });
     return parseSharedHostProbe(output, ownContainerName);
@@ -291,7 +294,8 @@ export function detectSharedHost(
 export function resolveContainerName(
   engineType: EngineType,
   name: string,
-  userId?: string | number
+  userId?: string | number,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
@@ -308,7 +312,7 @@ export function resolveContainerName(
           isLinux ? 'timeout 30 ' : ''
         }${engineType} rm -f ${containerName} &>/dev/null`;
   try {
-    execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
+    execSync(rmCmd, { encoding: 'utf-8', env, timeout: 35000 });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.debug(
@@ -673,11 +677,58 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
   return variables;
 }
 
-function checkStorageSigns(setting: string, folder: string): void {
-  if (hasShellSign(folder)) {
-    const signs = process.platform === 'win32' ? '" % ! ^' : '" \' ` $ \\';
+/**
+ * The disk with the desktop's home folder starts empty at each launch, unless
+ * version 2.2.3 kept it for this setting. A disk is deleted only if the launch
+ * before started with an empty one too. Any other is moved, and its new path
+ * returned: the user may have written the setting differently until now.
+ */
+function prepareTinyRangeDisk(
+  storageDirectory: string,
+  startsEmpty: boolean
+): string {
+  const buildDir = path.join(storageDirectory, 'build');
+  const disk = path.join(buildDir, 'persist');
+  const marker = path.join(buildDir, 'persist-starts-empty');
+  if (!startsEmpty) {
+    fs.rmSync(marker, { force: true });
+    return '';
+  }
+  let keptDisk = '';
+  if (fs.existsSync(marker)) {
+    fs.rmSync(disk, { recursive: true, force: true });
+    log.info(`Removed the TinyRange disk: ${disk}`);
+  } else if (fs.existsSync(disk)) {
+    keptDisk = `${disk}-kept-${Date.now()}`;
+    fs.renameSync(disk, keptDisk);
+  }
+  fs.mkdirSync(buildDir, { recursive: true });
+  fs.writeFileSync(marker, '');
+  return keptDisk;
+}
+
+/** What the launch script and every other engine command run with. */
+function engineEnv(serverEnvVars: KeyValueMap): NodeJS.ProcessEnv {
+  return { ...process.env, ...withPath(serverEnvVars) };
+}
+
+/** The default folder has no name that a user typed, so it is never refused. */
+function checkStorageSigns(
+  setting: string,
+  defaultFolder: string,
+  serverEnvVars: KeyValueMap
+): void {
+  if (hasOtherHome(setting, serverEnvVars)) {
     throw new Error(
-      `The storage directory "${setting}" can't be used. Enter its full path in the settings, without any of these signs: ${signs}`
+      `The storage directory "${setting}" can't be used, because the environment variables in the settings name another home folder. Open the settings and enter the full path of the folder.`
+    );
+  }
+  const sign = findShellSign(setting);
+  if (sign && expandHome(setting) !== defaultFolder) {
+    throw new Error(
+      `The storage directory "${setting}" can't be used because of the sign ${
+        /\s/.test(sign) ? 'for a new line' : sign
+      } in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this sign, or leave the field empty for the default folder. If the sign is in the name of your home folder, let the path start with ~ instead.`
     );
   }
 }
@@ -687,9 +738,13 @@ function checkStorageSigns(setting: string, folder: string): void {
  * engines drop it before they follow the link, the system does so afterwards.
  * Such a path is used only if both are the same folder.
  */
-function findStorageDirectory(setting: string): string {
+function findStorageDirectory(
+  setting: string,
+  defaultFolder: string,
+  serverEnvVars: KeyValueMap
+): string {
   const folder = expandHome(setting);
-  checkStorageSigns(setting, folder);
+  checkStorageSigns(setting, defaultFolder, serverEnvVars);
   if (!hasParentStep(folder)) {
     return folder;
   }
@@ -729,7 +784,7 @@ function runsAsOtherUser(
       {
         encoding: 'utf8',
         timeout: 5000,
-        env: { ...process.env, ...withPath(serverEnvVars) }
+        env: engineEnv(serverEnvVars)
       }
     ).includes('rootless');
   } catch {
@@ -817,12 +872,17 @@ function createLaunchScript(
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
+  const defaultFolder = getDefaultStorageDirectory(
+    process.platform,
+    parser.getDefaultStorageMount()
+  );
   const storageDirectory = customStorageDirectory
-    ? findStorageDirectory(customStorageDirectory)
-    : getDefaultStorageDirectory(
-        process.platform,
-        parser.getDefaultStorageMount()
-      );
+    ? findStorageDirectory(
+        customStorageDirectory,
+        defaultFolder,
+        serverInfo.serverEnvVars
+      )
+    : defaultFolder;
   const isOtherUser = runsAsOtherUser(engineType, serverInfo.serverEnvVars);
   if (!customStorageDirectory) {
     createDirectory(storageDirectory, isOtherUser ? 0o777 : undefined);
@@ -833,22 +893,20 @@ function createLaunchScript(
   const isExpanded =
     customStorageDirectory &&
     expandHome(customStorageDirectory) !== customStorageDirectory;
-  if (isTinyRange && !isExpanded) {
-    const buildDir = path.join(storageDirectory, 'build');
-    if (fs.existsSync(buildDir)) {
-      fs.rmSync(path.join(buildDir, 'persist'), {
-        recursive: true,
-        force: true
-      });
-      log.info(`Removed TinyRange buildDir due to port change: ${buildDir}`);
-    }
-  }
+  const keptDisk = isTinyRange
+    ? prepareTinyRangeDisk(storageDirectory, !isExpanded)
+    : '';
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
   const foundDirectory = findAdditionalDirectory(serverInfo.serverArgs);
   const additionalDirectory = canMount(foundDirectory) ? foundDirectory : '';
   const notices: string[] = [];
+  if (keptDisk) {
+    notices.push(
+      `The desktop starts with a new home folder. The one from an earlier version was kept in "${keptDisk}". You can delete it if you don't need its files.`
+    );
+  }
   if (serverInfo.serverArgs && !additionalDirectory) {
     notices.push(
       `The additional directory "${serverInfo.serverArgs}" ${
@@ -873,13 +931,21 @@ function createLaunchScript(
     process.platform === 'linux' &&
     ['nfs', 'nfs4'].includes(additionalDirFsType);
 
+  const env = engineEnv(serverInfo.serverEnvVars);
   const containerName = resolveContainerName(
     engineType,
-    parser.getContainerName()
+    parser.getContainerName(),
+    undefined,
+    env
   );
   // Runs after resolveContainerName removed this user's own previous
   // container, which may still carry the legacy MAC.
-  const sharedHost = detectSharedHost(engineType, containerName);
+  const sharedHost = detectSharedHost(
+    engineType,
+    containerName,
+    process.platform,
+    env
+  );
   log.info(
     `Shared-host detection: ${
       sharedHost
@@ -991,7 +1057,9 @@ export class JupyterServer {
     this._info.overrideDefaultServerArgs = wsSettings.getValue(
       SettingType.overrideDefaultServerArgs
     );
-    this._info.serverEnvVars = wsSettings.getValue(SettingType.serverEnvVars);
+    this._info.serverEnvVars = {
+      ...wsSettings.getValue(SettingType.serverEnvVars)
+    };
   }
 
   get info(): JupyterServer.IInfo {
@@ -1358,6 +1426,7 @@ export class JupyterServer {
         `${this._info.engine} rm -f ${this._info.containerName}`,
         {
           shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash',
+          env: engineEnv(this._info.serverEnvVars),
           timeout: 10000
         },
         (error, _stdout, stderr) => {

@@ -20,8 +20,9 @@ import {
   customRelaunch,
   expandHome,
   findDirectory,
+  findShellSign,
+  hasOtherHome,
   hasParentStep,
-  hasShellSign,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -266,12 +267,18 @@ export function getNeurodesktopStoragePath(): string {
 function createNeurodesktopStorage() {
   // The launch creates the default folder, because its mode depends on the
   // engine.
-  if (!userSettings.getValue(SettingType.neurodesktopStorageDirectory)) {
+  const setting = userSettings.getValue(
+    SettingType.neurodesktopStorageDirectory
+  );
+  if (!setting) {
     return;
   }
   const storagePath = getNeurodesktopStoragePath();
-  // The launch refuses paths that can mean two folders.
-  const isClear = !hasParentStep(storagePath) && !hasShellSign(storagePath);
+  // The launch refuses settings that can mean two folders.
+  const isClear =
+    !hasParentStep(storagePath) &&
+    !findShellSign(setting) &&
+    !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
   if (isClear && !fs.existsSync(storagePath)) {
     try {
       fs.mkdirSync(storagePath, { recursive: true });

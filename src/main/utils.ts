@@ -34,28 +34,66 @@ export function getUserHomeDir(): string {
   return app.getPath('home');
 }
 
+const QUOTED = /^(["'])(.+)\1$/;
+
+function homeAtStart(): RegExp {
+  return process.platform === 'win32'
+    ? /^(~|%USERPROFILE%)(?=$|[\\/])/i
+    : /^(~|\$HOME|\${HOME})(?=$|\/)/;
+}
+
 /**
  * Replace the home folder at the start, and quotes around the whole path.
  * Version 2.2.3 left both to the shell.
  */
 export function expandHome(setting: string): string {
-  const home =
-    process.platform === 'win32'
-      ? /^(~|%USERPROFILE%)(?=$|[\\/])/i
-      : /^(~|\$HOME|\${HOME})(?=$|\/)/;
   return setting
-    .replace(/^(["'])(.*)\1$/, '$2')
-    .replace(home, () => getUserHomeDir());
+    .replace(QUOTED, '$2')
+    .replace(homeAtStart(), () => getUserHomeDir());
 }
 
 /**
- * Whether version 2.2.3 may have found another folder for this storage setting,
- * because the shell read a sign in it.
+ * Whether the setting starts at the home folder, and the user's own variables
+ * name another one. The shell of version 2.2.3 used that one.
  */
-export function hasShellSign(folder: string): boolean {
-  return process.platform === 'win32'
-    ? /["%!^\r\n]/.test(folder)
-    : /["'`$\\\r\n]/.test(folder);
+export function hasOtherHome(
+  setting: string,
+  variables: { [name: string]: string } = {}
+): boolean {
+  const isWin = process.platform === 'win32';
+  const homes = Object.keys(variables)
+    .filter(name => (isWin ? /^USERPROFILE$/i : /^HOME$/).test(name))
+    .map(name => variables[name]);
+  return (
+    homeAtStart().test(setting.replace(QUOTED, '$2')) &&
+    homes.some(home => path.resolve(home || '/') !== getUserHomeDir())
+  );
+}
+
+/**
+ * A sign in a storage setting for which the shell of version 2.2.3 may have
+ * found another folder. '' if that version used the name as it is, or could not
+ * start with it at all. The name of the home folder was never read.
+ */
+export function findShellSign(setting: string): string {
+  const quote = QUOTED.exec(setting)?.[1];
+  const path = setting.replace(QUOTED, '$2');
+  const name = path.replace(homeAtStart(), '');
+  let signs: RegExp;
+  if (process.platform === 'win32') {
+    signs = quote === '"' ? /["%!\r\n]/ : /["%!^\r\n]/;
+  } else if (quote === "'") {
+    signs = /['\r\n]|\$(?=[$&`])/;
+  } else if (quote === '"') {
+    signs = /["`\r\n]|\\(?=["$`\\])|\$(?=[\w{([@*#?!$&'-])/;
+  } else {
+    // One "'" alone has no end, so version 2.2.3 did not start.
+    signs = /["`\\\r\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])/;
+    if (name === path && name.startsWith('~')) {
+      return '~';
+    }
+  }
+  return signs.exec(name)?.[0] ?? '';
 }
 
 /** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */

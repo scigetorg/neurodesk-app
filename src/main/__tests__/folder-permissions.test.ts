@@ -35,8 +35,8 @@ import { JupyterServer } from '../server';
 import {
   createDirectory,
   expandHome,
-  hasParentStep,
-  hasShellSign
+  findShellSign,
+  hasParentStep
 } from '../utils';
 
 const getUserSetting = userSettings.getValue;
@@ -91,12 +91,13 @@ onLinux('folders of a launch', () => {
 
   async function launch(
     engine: string,
-    settings: { additional?: string; storage?: string } = {}
+    settings: { additional?: string; storage?: string; env?: any } = {}
   ) {
     const values: { [key: string]: any } = {
       [SettingType.engineType]: engine.replace('rootless ', ''),
       [SettingType.serverArgs]: settings.additional ?? '',
-      [SettingType.neurodesktopStorageDirectory]: settings.storage ?? ''
+      [SettingType.neurodesktopStorageDirectory]: settings.storage ?? '',
+      [SettingType.serverEnvVars]: settings.env ?? {}
     };
     for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
       jest
@@ -219,13 +220,62 @@ onLinux('folders of a launch', () => {
       expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
     });
 
-    it('clears only the old TinyRange disk in the storage folder', async () => {
-      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+    it('deletes only a TinyRange disk that started empty', async () => {
+      const disks = () => fs.readdirSync(at('project/build')).sort();
+      const save = (name: string) => {
+        fs.mkdirSync(at('project/build/persist'), { recursive: true });
+        fs.writeFileSync(at(`project/build/persist/${name}`), '');
+      };
+      save('old');
       await launch(engine, { storage: at('link') });
-      expect(fs.existsSync(at('project/build'))).toBe(true);
-      expect(fs.existsSync(at('project/build/persist'))).toBe(
-        engine !== 'tinyrange'
+      if (engine !== 'tinyrange') {
+        expect(disks()).toEqual(['persist']);
+        return;
+      }
+      const kept = disks()[0];
+      expect(kept).toMatch(/^persist-kept-/);
+      expect(disks()).toEqual([kept, 'persist-starts-empty']);
+      expect(fs.existsSync(at(`project/build/${kept}/old`))).toBe(true);
+      expect(told()).toContain(kept);
+
+      save('new');
+      await launch(engine, { storage: at('project') });
+      expect(disks()).toEqual([kept, 'persist-starts-empty']);
+
+      // This spelling keeps the disk, so the next launch must not delete it.
+      save('again');
+      await launch(engine, { storage: '~/project' });
+      expect(disks()).toEqual(['persist', kept]);
+      await launch(engine, { storage: at('project') });
+      expect(disks()).toHaveLength(3);
+      expect(disks()).not.toContain('persist');
+    });
+
+    it.each(['$HOME/project', '~/project', '"${HOME}/project"', '~'])(
+      'refuses %s if the variables name another home folder',
+      async storage => {
+        (execSync as jest.Mock).mockClear();
+        const env = { HOME: '/mnt/work' };
+        await expect(launch(engine, { storage, env })).rejects.toThrow(
+          'name another home folder'
+        );
+        expect(execSync).not.toHaveBeenCalled();
+        await launch(engine, { storage: at('project'), env });
+        script = '';
+        await launch(engine, { storage: '~/project', env: { HOME: home } });
+      }
+    );
+
+    it('runs every engine command with the variables of the user', async () => {
+      (execSync as jest.Mock).mockClear();
+      await launch(engine, { env: { DOCKER_HOST: 'tcp://other' } });
+      const engineCalls = (execSync as jest.Mock).mock.calls.filter(([cmd]) =>
+        /docker|podman/.test(cmd)
       );
+      expect(engineCalls).toHaveLength(engine === 'tinyrange' ? 0 : 2);
+      for (const [, options] of engineCalls) {
+        expect(options.env.DOCKER_HOST).toBe('tcp://other');
+      }
     });
 
     it('keeps a TinyRange disk that older versions kept', async () => {
@@ -247,7 +297,13 @@ onLinux('folders of a launch', () => {
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
 
-    it.each(['my\\ data', '"my data"/project', '$MY_FOLDER', '`id`', "it's"])(
+    it.each(['""', "''"])('refuses %s as a folder', async storage => {
+      await expect(launch(engine, { storage })).rejects.toThrow(
+        "can't be used"
+      );
+    });
+
+    it.each(['my\\ data', '"my data"/project', '$MY_FOLDER', '`id`', "a'b'c"])(
       'refuses %s, which older versions read differently',
       async name => {
         const folder = at(name);
@@ -261,10 +317,40 @@ onLinux('folders of a launch', () => {
       }
     );
 
-    it('lets the shell expand no name of another user', async () => {
-      await launch(engine, { storage: '~root' });
-      expect(script).toContain('"~root":/neurodesktop-storage');
+    it('refuses the home folder of another user', async () => {
+      await expect(launch(engine, { storage: '~root' })).rejects.toThrow(
+        '"~root" can\'t be used because of the sign ~ in it'
+      );
     });
+
+    it.each(["Anna's data", 'cost$', '"Anna\'s data"'])(
+      'uses the folder %s as it is',
+      async name => {
+        const isQuoted = name.startsWith('"');
+        const folder = at(isQuoted ? name.slice(1, -1) : name);
+        fs.mkdirSync(folder);
+        await launch(engine, { storage: isQuoted ? `"${folder}"` : folder });
+        expect(script).toContain(
+          `"${folder.replace(/\$/g, '\\$')}":/neurodesktop-storage`
+        );
+      }
+    );
+
+    it.each(['', 'typed'])(
+      'never refuses the default folder, whatever the user is called (%s)',
+      async typed => {
+        const other = at("a'b'c $HOME `x` \\!%");
+        fs.mkdirSync(other);
+        jest.spyOn(app, 'getPath').mockReturnValue(other);
+        (os.homedir as jest.Mock).mockReturnValue(other);
+        const folder = path.join(other, 'neurodesktop-storage');
+        await launch(engine, { storage: typed && folder });
+        expect(script).toContain(':/neurodesktop-storage');
+        script = '';
+        await launch(engine, { storage: '~/project' });
+        expect(script).toContain('/project":/neurodesktop-storage');
+      }
+    );
 
     it('uses a storage path with ".." only if its folder is clear', async () => {
       for (const folder of ['build', 'project/build']) {
@@ -375,6 +461,27 @@ onLinux('a catalog that changes during a launch', () => {
   });
 });
 
+onLinux('variables for the engine', () => {
+  it('are the same when the container is removed', async () => {
+    const env = { DOCKER_HOST: 'tcp://other', PATH: '/engine:{PATH}' };
+    const own = `/engine:${process.env.PATH}`;
+    const isSet = expect.objectContaining({
+      DOCKER_HOST: 'tcp://other',
+      PATH: own
+    });
+    const server: any = new JupyterServer(
+      { workingDirectory: '/', containerConfigName: 'neurodesk' } as any,
+      null
+    );
+    server._info.serverEnvVars = env;
+    server._info.containerName = 'test';
+    (execFile as any).mockClear();
+    (execFile as any).mockImplementation((...args: any[]) => args.pop()(null));
+    await server._removeContainer();
+    expect((execFile as any).mock.calls[0][1].env).toEqual(isSet);
+  });
+});
+
 it('launches nothing if the session is closed before it has a port', async () => {
   (execFile as any).mockClear();
   const server = new JupyterServer(
@@ -455,15 +562,24 @@ describe('an old storage setting on Windows', () => {
   });
 
   it.each([
-    ['"C:\\R&D"', 'C:\\R&D', false],
-    ['%UserProfile%\\data', 'C:\\Users\\me\\data', false],
-    ['C:\\$x `y', 'C:\\$x `y', false],
-    ['C:\\a"&calc&"b', 'C:\\a"&calc&"b', true],
-    ['%DATA%\\x', '%DATA%\\x', true],
-    ['C:\\a^b!', 'C:\\a^b!', true]
-  ])('is read as before or refused (%j)', (setting, name, isRefused) => {
+    ['"C:\\R&D"', 'C:\\R&D', ''],
+    ["C:\\Anna's data", "C:\\Anna's data", ''],
+    ['%UserProfile%\\data', 'C:\\Users\\me\\data', ''],
+    ['C:\\$x `y', 'C:\\$x `y', ''],
+    ['"C:\\a^b"', 'C:\\a^b', ''],
+    ['C:\\a"&calc&"b', 'C:\\a"&calc&"b', '"'],
+    ['%DATA%\\x', '%DATA%\\x', '%'],
+    ['C:\\a^b', 'C:\\a^b', '^'],
+    ['"C:\\a!b"', 'C:\\a!b', '!']
+  ])('is read as before or refused (%j)', (setting, name, sign) => {
     expect(expandHome(setting)).toBe(name);
-    expect(hasShellSign(name)).toBe(isRefused);
+    expect(findShellSign(setting)).toBe(sign);
+  });
+
+  it('may be in a home folder with any name', () => {
+    jest.spyOn(app, 'getPath').mockReturnValue('C:\\Users\\50% me!^');
+    expect(findShellSign('~\\data')).toBe('');
+    expect(expandHome('~\\data')).toBe('C:\\Users\\50% me!^\\data');
   });
 });
 
@@ -481,4 +597,50 @@ it.each([
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }
+});
+
+// What the launch script of version 2.2.3 gave to the engine, from a run of it.
+// null: it did not start. The home folder was /h/me.
+onLinux('an old storage setting', () => {
+  it.each([
+    ['/d/plain', '/d/plain'],
+    ["/d/Annas'data", null],
+    ["/d/Anna's data", null],
+    ["/d/a'b'c", '/d/abc'],
+    ['/d/a"b"c', '/d/abc'],
+    ['/d/a`b', '/d/ab'],
+    ['/d/a\\b', '/d/ab'],
+    ['/d/cost$', '/d/cost$'],
+    ['/d/cost$/x', '/d/cost$/x'],
+    ['/d/a$.b', '/d/a$.b'],
+    ['/d/a$-b', '/d/ahBb'],
+    ['/d/a$b', '/d/a'],
+    ['/d/a$1', '/d/a'],
+    ['/d/a$$', '/d/a$'],
+    ['/d/a$%', '/d/a$%'],
+    ['/d/a$=x', '/d/a$=x'],
+    ['/d/a$[1]', '/d/a1'],
+    ['/d/a$~', '/d/a$~'],
+    ['/d/a$:x', '/d/a$:x'],
+    ['/d/a!b', '/d/a!b'],
+    ['/d/a%b', '/d/a%b'],
+    ['/d/a^b', '/d/a^b'],
+    ['/d/a{b,c}', null],
+    ['"/d/Anna\'s data"', "/d/Anna's data"],
+    ['"/d/a\\b"', '/d/a\\b'],
+    ['"/d/a\\\\b"', '/d/a\\b'],
+    ['"/d/a$b"', '/d/a'],
+    ["'/d/a$b\\c`\"'", '/d/a$b\\c`"'],
+    ["'/d/a b'", '/d/a b'],
+    ['~/x', '/h/me/x'],
+    ['$HOME/x', '/h/me/x'],
+    ['${HOME}/x', '/h/me/x'],
+    ['"$HOME/Anna\'s"', "/h/me/Anna's"],
+    ['~/a$', '/h/me/a$']
+  ])('%s still means the same folder or is refused', (setting, before) => {
+    jest.spyOn(app, 'getPath').mockReturnValue('/h/me');
+    const isSame = before === null || expandHome(setting) === before;
+    expect(findShellSign(setting) === '').toBe(isSame);
+    jest.restoreAllMocks();
+  });
 });
