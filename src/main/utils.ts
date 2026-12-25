@@ -62,15 +62,30 @@ export function expandHome(setting: string): string {
  */
 export function hasOtherHome(
   setting: string,
-  variables: { [name: string]: string } = {}
+  variables: { [name: string]: string }
 ): boolean {
   const isWin = process.platform === 'win32';
-  const homes = Object.keys(variables)
+  const homes = Object.keys(variables || {})
     .filter(name => (isWin ? /^USERPROFILE$/i : /^HOME$/).test(name))
     .map(name => variables[name]);
   return (
     homeAtStart().test(withoutQuotes(setting)) &&
     homes.some(home => home !== getUserHomeDir())
+  );
+}
+
+/**
+ * Whether quotes kept the shell of version 2.2.3 from reading the home folder.
+ * TinyRange then used a folder with the name "~" in the temporary folder.
+ * Docker and Podman did not start, and Windows can't have such a folder.
+ */
+export function hasQuotedHome(setting: string, engine: string): boolean {
+  const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
+  const [home] = homeAtStart().exec(withoutQuotes(setting)) ?? [''];
+  return (
+    engine === 'tinyrange' &&
+    process.platform !== 'win32' &&
+    (quote === "'" ? home !== '' : quote === '"' && home === '~')
   );
 }
 
@@ -119,33 +134,27 @@ const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|ma
  * A sign in a storage setting for which the shell of version 2.2.3 may have
  * found another folder. '' if that version used the name as it is, or could not
  * start with it at all. The name of the home folder was never read.
- *
- * @param additionalDirectory the setting that was in the same line of the script
  */
-export function findShellSign(
-  setting: string,
-  engine: string,
-  additionalDirectory = ''
-): string {
+export function findShellSign(setting: string, engine: string): string {
   const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
   let signs: RegExp;
   if (process.platform === 'win32') {
-    // cmd keeps a quoted "^", but reads it again in a line with a "!". For
-    // Docker and Podman, that line always had one.
-    const isKept =
-      quote === '"' &&
-      engine === 'tinyrange' &&
-      !additionalDirectory?.includes('!');
-    signs = isKept ? /["%!\r\n]|\$(?=[$&`'])/ : /["%!^\r\n]|\$(?=[$&`'])/;
+    // cmd keeps a quoted "^" in some lines. But version 2.2.3 quit at its start
+    // if there were quotes, because Windows can't create a folder with them.
+    signs = quote
+      ? /["%!^\r\n]|\$(?=[$&`'])/
+      : /["%!^\r\n]|\$(?=[$&`'])|[ \t]-(?=\S)/;
   } else if (quote === "'") {
     signs = /'|\$(?=[$&`])/;
   } else if (quote === '"') {
     signs = /["`]|\\(?=["$`\\\n])|\$(?=[\w{([@*#?!$&'-])/;
   } else {
-    // One "'" alone has no end, so version 2.2.3 did not start.
-    signs = /["`\\\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>](?=\()/;
+    // One "'" alone has no end, so version 2.2.3 did not start. It also did not
+    // start with a space, unless an option such as "-v /other" came after it.
+    // "<" and ">" were never read as a part of the name.
+    signs = /["`\\\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>]|[ \t]-(?=\S)/;
     if (name === path && name.startsWith('~')) {
       return '~';
     }

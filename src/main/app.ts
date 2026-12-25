@@ -23,6 +23,7 @@ import {
   findDirectory,
   findShellSign,
   hasOtherHome,
+  hasQuotedHome,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -275,13 +276,11 @@ function createNeurodesktopStorage() {
   }
   const storagePath = dropParentSteps(getNeurodesktopStoragePath());
   // The launch refuses settings that can mean two folders.
+  const engine = userSettings.getValue(SettingType.engineType);
   const isClear =
     storagePath.trim() &&
-    !findShellSign(
-      setting,
-      userSettings.getValue(SettingType.engineType),
-      userSettings.getValue(SettingType.serverArgs)
-    ) &&
+    !findShellSign(setting, engine) &&
+    !hasQuotedHome(setting, engine) &&
     !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
   if (isClear && !fs.existsSync(storagePath)) {
     try {

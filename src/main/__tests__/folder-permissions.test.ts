@@ -39,6 +39,7 @@ import {
   createDirectory,
   expandHome,
   findShellSign,
+  hasOtherHome,
   hasParentStep,
   writtenForms
 } from '../utils';
@@ -320,12 +321,26 @@ onLinux('folders of a launch', () => {
     it.each([
       '$HOME/project',
       '${HOME}/project',
-      "'$HOME/project'",
+      '"$HOME/project"',
       '~/project'
     ])('finds %s as older versions did', async storage => {
       fs.mkdirSync(at('project/build/persist'), { recursive: true });
       await launch(engine, { storage });
       expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
+      expect(fs.existsSync(at('project/build/persist'))).toBe(true);
+    });
+
+    it.each([
+      '"~/project"',
+      "'~/project'",
+      "'$HOME/project'",
+      '"~/neurodesktop-storage"'
+    ])('refuses %s if TinyRange took it for another folder', async storage => {
+      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+      const start = launch(engine, { storage });
+      await (engine === 'tinyrange'
+        ? expect(start).rejects.toThrow('the quotes')
+        : start);
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
 
@@ -567,6 +582,11 @@ it('launches nothing if the session is closed before it has a port', async () =>
   expect(execFile).not.toHaveBeenCalled();
 });
 
+it('a missing or empty list of variables names no other home folder', () => {
+  expect(hasOtherHome('~/project', null)).toBe(false);
+  expect(hasOtherHome('~/project', undefined)).toBe(false);
+});
+
 describe('settings in an opened folder', () => {
   let folder: string;
   const file = () => path.join(folder, '.jupyter', 'desktop-settings.json');
@@ -645,25 +665,14 @@ describe('an old storage setting on Windows', () => {
     ['%DATA%\\x', '%DATA%\\x', '%'],
     ['C:\\a^b', 'C:\\a^b', '^'],
     ['"C:\\a!b"', 'C:\\a!b', '!'],
-    ['"C:\\a\nb"', 'C:\\a\nb', '\n']
+    ['"C:\\a\nb"', 'C:\\a\nb', '\n'],
+    ['C:\\a - b', 'C:\\a - b', ''],
+    ['"C:\\a -v b"', 'C:\\a -v b', ''],
+    ['C:\\a -v b', 'C:\\a -v b', ' -']
   ])('is read as before or refused (%j)', (setting, name, sign) => {
     expect(expandHome(setting)).toBe(name);
     expect(findShellSign(setting, 'docker')).toBe(sign);
   });
-
-  it.each([
-    ['tinyrange', '"C:\\a^b"', '', ''],
-    ['tinyrange', '"C:\\a^b"', 'C:\\data', ''],
-    ['tinyrange', '"C:\\a^b"', 'C:\\data!', '^'],
-    ['tinyrange', 'C:\\a^b', '', '^'],
-    ['docker', '"C:\\a^b"', '', '^'],
-    ['podman', '"C:\\a^b"', '', '^']
-  ])(
-    'keeps a quoted "^" where cmd did (%s, %s, %s)',
-    (engine, setting, additional, sign) => {
-      expect(findShellSign(setting, engine, additional)).toBe(sign);
-    }
-  );
 
   it.each(['docker', 'tinyrange'])(
     'is found in each form that a script has (%s)',
@@ -752,6 +761,15 @@ onLinux('an old storage setting', () => {
     ["'/d/a{1..1}'", '/d/a{1..1}'],
     ['/d/a{b..}', '/d/a{b..}'],
     ['/d/a<(b)', '/d/a/dev/fd/63'],
+    ['/d/a -v /d/b', '/d/b'],
+    ['/d/a:/k\t-v /d/b', '/d/b'],
+    ['/d/a:/k -e X=1 -v /d/b', '/d/b'],
+    ['"/d/a -v /d/b"', '/d/a -v /d/b'],
+    ['/d/a - b', null],
+    ['/d/a b', null],
+    ['/d/a<<', ''],
+    ['/d/a>b', ''],
+    ['"/d/a>b"', '/d/a>b'],
     ['/d/{storageDir}', '/d/{storageDir}'],
     ['/d/{storageMount}', '/d/neurodesktop-storage'],
     ['/d/a{1..2..5}', '/d/a1'],
