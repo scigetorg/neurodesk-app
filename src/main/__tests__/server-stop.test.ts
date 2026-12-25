@@ -80,40 +80,29 @@ describe('JupyterServer.stop', () => {
   });
 
   it('removes the container after stopping the launcher on Windows', async () => {
-    execFileMock.mockImplementation((command, _options, callback) => {
-      if (command === 'podman rm -f neurodeskapp') {
-        callback(null, '', '');
-      } else {
-        setTimeout(() => {
-          ended = execFileMock.mock.calls.length === 1;
-          (server as any)._nbServer.exitCode = 1;
-          (execFileMock.mock.calls[0] as any)[3]();
-        });
-      }
+    const launcher = { pid: 1234, exitCode: null as number | null };
+    execFileMock.mockImplementation((_command, _options, callback) => {
+      launcher.exitCode = 1;
+      callback(null, '', '');
     });
-    let ended = false;
 
     const server = Object.create(JupyterServer.prototype) as JupyterServer;
     (server as any)._info = {
       engine: EngineType.Podman,
       containerName: 'neurodeskapp'
     };
-    (server as any)._nbServer = { pid: 1234, exitCode: null };
+    (server as any)._nbServer = launcher;
 
-    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'win32' });
     try {
       await server.stop();
     } finally {
-      if (original) {
-        Object.defineProperty(process, 'platform', original);
-      }
+      Object.defineProperty(process, 'platform', original);
     }
 
-    expect(ended).toBe(true);
     expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
-      'taskkill',
-      'podman rm -f neurodeskapp'
+      'taskkill /PID 1234 /T /F >NUL 2>&1 & podman rm -f neurodeskapp'
     ]);
   });
 
@@ -121,7 +110,7 @@ describe('JupyterServer.stop', () => {
     const launcher = { pid: 1234, exitCode: null as number | null };
     execFileMock.mockImplementation((...args) => {
       const [callback] = args.slice(-1);
-      callback(args[0] === 'taskkill' ? new Error('timeout') : null, '', '');
+      callback(null, '', '');
     });
     const server = Object.create(JupyterServer.prototype) as JupyterServer;
     (server as any)._info = {

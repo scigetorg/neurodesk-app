@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import * as fs from 'fs';
@@ -77,6 +77,50 @@ describe('stopping a failed launch', () => {
     }
     expect(isRunning()).toBe(false);
   });
+});
+
+describe('stopping when the app is killed', () => {
+  it('still removes the container once the script has ended', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'app-killed-'));
+    const removal = path.join(directory, 'removal');
+    const engine = path.join(directory, 'engine.js');
+    const pause = '"setInterval(() => {}, 1000)"';
+    // Not a child of this process, which cannot notice its end while it is
+    // blocked below.
+    const pid = Number(
+      isWin
+        ? spawn(process.execPath, ['-e', pause.slice(1, -1)]).pid
+        : execFileSync('bash', [
+            '-c',
+            `set -m; "${process.execPath}" -e ${pause} >/dev/null 2>&1 & echo $!`
+          ])
+    );
+    fs.writeFileSync(
+      engine,
+      `let state = 'after the script';
+       try { process.kill(${pid}, 0); state = 'during the script'; } catch {}
+       require('fs').writeFileSync(${JSON.stringify(removal)},
+         process.argv.slice(2).join(' ') + ' ' + state);`
+    );
+    const server = Object.create(JupyterServer.prototype);
+    server._info = {
+      engine: `"${process.execPath}" "${engine}"`,
+      containerName: 'test-container'
+    };
+    server._nbServer = { pid };
+    server.stop().catch(() => undefined);
+    // From here on, the app does nothing any more.
+    const block = new Int32Array(new SharedArrayBuffer(4));
+    for (let i = 0; i < 100 && !fs.existsSync(removal); i++) {
+      Atomics.wait(block, 0, 0, 100);
+    }
+    Atomics.wait(block, 0, 0, 100);
+    expect(fs.existsSync(removal)).toBe(true);
+    expect(fs.readFileSync(removal, 'utf8')).toBe(
+      'rm -f test-container after the script'
+    );
+    fs.rmSync(directory, { recursive: true });
+  }, 15000);
 });
 
 (isWin ? describe.skip : describe)(

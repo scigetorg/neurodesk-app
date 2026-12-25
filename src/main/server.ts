@@ -40,7 +40,8 @@ export { getDefaultStorageDirectory } from './config/storageMount';
 
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds, excludes the image download
 const PULL_STALL_TIMEOUT = 10 * 60000; // milliseconds without any new data
-const LAUNCHER_KILL_TIMEOUT = 5000; // milliseconds to wait for the launch script to end
+const LAUNCHER_KILL_TIMEOUT = 6000; // milliseconds to wait for the launch script to end
+const REMOVAL_TIMEOUT = 10000; // milliseconds to wait for the container's removal
 const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
@@ -1405,44 +1406,54 @@ export class JupyterServer {
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer !== undefined) {
-        const removeContainer = (shell: string, launcherError?: Error) => {
-          // Removing the container also stops Jupyter. An HTTP shutdown request
-          // here races with rm -f and can fail with "socket hang up".
-          execFile(
-            `${this._info.engine} rm -f ${this._info.containerName}`,
-            { shell, env: this._engineEnv, timeout: 10000 },
-            (error, _stdout, stderr) => {
-              if (
-                error &&
-                !/no such container|no container with name or ID/i.test(stderr)
-              ) {
+        const endLauncher = this._endLauncherCommand;
+        const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash';
+        if (this._info.engine === EngineType.TinyRange) {
+          if (endLauncher) {
+            execFile(endLauncher, { shell });
+          }
+          resolve();
+          return;
+        }
+        // The removal comes last, as a script that still runs could start the
+        // container again. One command does both, because the app may be gone
+        // before the script has ended, such as when the user logs out.
+        // Removing the container also stops Jupyter. An HTTP shutdown request
+        // here races with rm -f and can fail with "socket hang up".
+        execFile(
+          `${endLauncher}${this._info.engine} rm -f ${this._info.containerName}`,
+          {
+            shell,
+            env: this._engineEnv,
+            timeout: REMOVAL_TIMEOUT + (endLauncher ? LAUNCHER_KILL_TIMEOUT : 0)
+          },
+          (error, _stdout, stderr) => {
+            if (
+              error &&
+              !/no such container|no container with name or ID/i.test(stderr)
+            ) {
+              reject(
+                new DesktopRunningError(
+                  `The desktop could not be removed, so it may still be running. ${
+                    stderr.trim() || error.message
+                  }`
+                )
+              );
+              return;
+            }
+            this._waitForLauncher(1000).then(isEnded => {
+              if (isEnded) {
+                resolve();
+              } else {
                 reject(
                   new DesktopRunningError(
-                    `The desktop could not be removed, so it may still be running. ${
-                      stderr.trim() || error.message
-                    }`
+                    'The launch could not be stopped, so the desktop may still start. Try again.'
                   )
                 );
-              } else if (launcherError) {
-                reject(launcherError);
-              } else {
-                resolve();
               }
-            }
-          );
-        };
-        if (this._info.engine === EngineType.TinyRange) {
-          this._killLauncher();
-          resolve();
-        } else {
-          // A script that still runs could start the container again.
-          this._killLauncher(error =>
-            removeContainer(
-              process.platform === 'win32' ? 'cmd.exe' : '/bin/bash',
-              error
-            )
-          );
-        }
+            });
+          }
+        );
       } else {
         resolve();
       }
@@ -1507,69 +1518,47 @@ export class JupyterServer {
     });
   }
 
+  /** Whether the launch script and everything that it started has ended. */
+  private _hasLauncherEnded(): boolean {
+    const { exitCode, pid, signalCode } = this._nbServer;
+    this._launcherEnded =
+      this._launcherEnded ||
+      !pid ||
+      (process.platform === 'win32'
+        ? // The script waits for all that it starts, so it is the last to end.
+          (exitCode ?? signalCode ?? null) !== null
+        : !signalGroup(pid, 0));
+    return this._launcherEnded;
+  }
+
+  private async _waitForLauncher(timeout: number): Promise<boolean> {
+    const deadline = Date.now() + timeout;
+    while (!this._hasLauncherEnded() && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return this._launcherEnded;
+  }
+
   /**
-   * Stop the launch script and everything that it started. The error says that
-   * some of it may still run.
+   * The start of a shell command that ends the launch script and everything
+   * that it started. Empty when they have ended, as another program may have
+   * the process ID by now.
    */
-  private _killLauncher(
-    ended: (error?: Error) => void = () => undefined
-  ): void {
-    const launcher = this._nbServer;
-    const { pid } = launcher;
-    if (!pid || this._launcherEnded) {
-      // Another program may have its process ID by now.
-      ended();
-      return;
+  private get _endLauncherCommand(): string {
+    if (this._hasLauncherEnded()) {
+      return '';
     }
-    const waitUntil = (
-      isEnded: () => boolean,
-      timeout: number,
-      done: (isEnded: boolean) => void
-    ) => {
-      if (isEnded()) {
-        this._launcherEnded = true;
-        done(true);
-      } else if (timeout <= 0) {
-        done(false);
-      } else {
-        setTimeout(() => waitUntil(isEnded, timeout - 50, done), 50);
-      }
-    };
-    const finish = (isEnded: boolean) =>
-      ended(
-        isEnded
-          ? undefined
-          : new DesktopRunningError(
-              'The launch could not be stopped, so the desktop may still start. Try again.'
-            )
-      );
+    const { pid } = this._nbServer;
     if (process.platform === 'win32') {
-      // The script waits for all that it starts, so it is the last to end.
-      const isEnded = () =>
-        (launcher.exitCode ?? launcher.signalCode ?? null) !== null;
-      if (isEnded()) {
-        finish(true);
-        return;
-      }
       // kill() would only end cmd.exe.
-      execFile(
-        'taskkill',
-        ['/PID', String(pid), '/T', '/F'],
-        { shell: 'cmd.exe', timeout: LAUNCHER_KILL_TIMEOUT },
-        () => waitUntil(isEnded, 1000, finish)
-      );
-      return;
+      return `taskkill /PID ${pid} /T /F >NUL 2>&1 & `;
     }
-    signalGroup(pid, 'SIGTERM');
-    const isEnded = () => !signalGroup(pid, 0);
-    waitUntil(isEnded, LAUNCHER_KILL_TIMEOUT, isTerminated => {
-      if (isTerminated) {
-        finish(true);
-        return;
-      }
-      signalGroup(pid, 'SIGKILL');
-      waitUntil(isEnded, 1000, finish);
-    });
+    const signal = (name: string) => `kill -${name} -- -${pid} 2>/dev/null`;
+    const wait = (seconds: number) =>
+      `for i in {1..${seconds * 20}}; do ${signal(
+        '0'
+      )} || break; sleep 0.05; done; `;
+    return `${signal('TERM')}; ${wait(5)}${signal('KILL')} && ${wait(1)}`;
   }
 
   private _cleanupListeners(): void {

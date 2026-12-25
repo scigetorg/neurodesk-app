@@ -357,7 +357,7 @@ describe('ending a launch', () => {
   });
 
   it('stops only its own TinyRange processes', async () => {
-    const kill = jest.spyOn(process, 'kill').mockReturnValue(false as any);
+    jest.spyOn(process, 'kill').mockReturnValue(true);
     mockChild.pid = 4242;
     const server = createServer(EngineType.TinyRange);
     const started = expect(server.start()).rejects.toThrow(
@@ -368,10 +368,11 @@ describe('ending a launch', () => {
     await started;
     expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(true);
     mockChild.pid = undefined;
-    expect(kill.mock.calls[0]).toEqual([-4242, 'SIGTERM']);
-    expect(new Set(kill.mock.calls.map(([id]) => id))).toEqual(
-      new Set([-4242])
+    expect(engine).toHaveBeenCalledTimes(1);
+    const [command] = engine.mock.calls[0];
+    expect(command).toMatch(/^kill -TERM -- -4242 /);
+    expect(new Set(command.match(/kill -\w+ -- \S+/g))).toEqual(
+      new Set(['TERM', '0', 'KILL'].map(name => `kill -${name} -- -4242`))
     );
-    expect(engine).not.toHaveBeenCalled();
   });
 });
