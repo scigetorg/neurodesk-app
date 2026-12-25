@@ -34,8 +34,7 @@ function launch(
     storageDirectory: '/data/storage',
     osVersion: '2404',
     tinyrangePath: '',
-    port: 18888,
-    token: 'test-token'
+    port: 18888
   });
 }
 

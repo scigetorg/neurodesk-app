@@ -44,7 +44,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    token: 'jlab:srvr:abc123',
+    launchDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2204',
@@ -212,14 +212,8 @@ describe('generateLaunchScript', () => {
       expect(script).not.toContain('id -u');
     });
 
-    it('includes server launch args with token and port', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          port: 8888,
-          token: 'jlab:srvr:testtoken123'
-        })
-      );
-      expect(script).toContain("--ServerApp.token='jlab:srvr:testtoken123'");
+    it('includes server launch args with port', () => {
+      const script = generateLaunchScript(baseParams({ port: 8888 }));
       expect(script).toContain('--ServerApp.port=8888');
     });
 
@@ -229,7 +223,7 @@ describe('generateLaunchScript', () => {
           overrideDefaultServerArgs: true
         })
       );
-      expect(script).not.toContain('--ServerApp.token=');
+      expect(script).not.toContain('start.sh');
       expect(script).not.toContain('--ServerApp.port=');
     });
   });
@@ -685,6 +679,26 @@ describe('generateLaunchScript', () => {
       expect(script).not.toContain('/home/user/neurodesktop-storage');
     });
 
+    it('mounts a launch folder with any name for TinyRange', () => {
+      const launch = (platform: string, launchDirectory: string) =>
+        generateLaunchScript(
+          baseParams({
+            engineType: EngineType.TinyRange,
+            platform,
+            launchDirectory
+          })
+        );
+      expect(launch('linux', "/tmp/it's $x y")).toContain(
+        '--mount "/tmp/it\'s \\$x y":/run/sciget-launch '
+      );
+      expect(launch('win32', 'C:\\Users\\A B\\Temp\\x')).toContain(
+        '--mount "C://Users//A B//Temp//x":/run/sciget-launch '
+      );
+      expect(launch('win32', 'C:\\Users\\A!\\x')).toContain(
+        '--mount "C://Users//A^!//x":/run/sciget-launch '
+      );
+    });
+
     it('normalizes Windows paths for TinyRange', () => {
       const script = generateLaunchScript(
         baseParams({
@@ -903,7 +917,6 @@ describe('shared-host MAC address', () => {
     ),
     engineType,
     port: 8888,
-    token: 'jlab:srvr:abc123',
     platform: 'linux',
     cvmfsMode: 'false',
     osVersion: '2204',

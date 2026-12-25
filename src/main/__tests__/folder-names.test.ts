@@ -53,7 +53,6 @@ onUnix('a folder name in the launch script', () => {
       ),
       engineType: engine,
       port: 8888,
-      token: 't',
       platform: process.platform,
       cvmfsMode: 'false',
       osVersion: '',

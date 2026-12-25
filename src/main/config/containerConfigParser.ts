@@ -10,10 +10,11 @@ export type PlatformType = 'windows' | 'unix';
 export interface VariableContext {
   port: string;
   serverPort: string;
-  token: string;
   cvmfsDisable: string;
   tinyrangePath: string;
   containerName?: string;
+  /** Folder with the token file, for TinyRange. */
+  launchDir?: string;
   buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
@@ -182,10 +183,10 @@ export class ContainerConfigParser {
       '{port}': context.port,
       '{containerPort}': this.getContainerPort(),
       '{serverPort}': context.serverPort,
-      '{token}': context.token,
       '{tag}': this.version,
       '{cvmfsDisable}': context.cvmfsDisable,
       '{tinyrangePath}': context.tinyrangePath,
+      '{launchDir}': context.launchDir || '',
       '{buildDir}': context.buildDir || '',
       '{storageDir}': context.storageDir || '',
       '{storageMount}': this.getDefaultStorageMount(),

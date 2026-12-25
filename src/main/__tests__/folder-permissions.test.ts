@@ -739,7 +739,6 @@ describe('an old storage setting on Windows', () => {
         engineType: engine as any,
         platform: 'win32',
         port: 1,
-        token: 't',
         cvmfsMode: 'false',
         osVersion: '',
         tinyrangePath: 'tinyrange',

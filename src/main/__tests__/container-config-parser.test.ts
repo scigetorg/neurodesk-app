@@ -20,7 +20,7 @@ function makeContext(
   return {
     port: '9999',
     serverPort: '8888',
-    token: 'jlab:srvr:abc123',
+    launchDir: '/tmp/sciget_appX',
     cvmfsDisable: 'false',
     tinyrangePath: '/usr/local/bin/tinyrange',
     buildDir: '~/neurodesktop-storage/build',
@@ -330,7 +330,6 @@ describe('ContainerConfigParser', () => {
       expect(joined).toContain('--ServerApp.password=');
       expect(joined).toContain('--no-browser');
       expect(joined).toContain('--expose-app-in-browser');
-      expect(joined).toContain("--ServerApp.token='jlab:srvr:abc123'");
       expect(joined).toContain('--ServerApp.port=8888');
       expect(joined).toContain('--LabApp.quit_button=False');
       expect(joined).toContain(
@@ -382,7 +381,6 @@ describe('ContainerConfigParser', () => {
         'start.sh jupyter lab',
         '--no-browser',
         '--expose-app-in-browser',
-        "--ServerApp.token='jlab:srvr:abc123'",
         '--ServerApp.port=8888',
         '--LabApp.quit_button=False',
         '--NotebookIntelligence.github_access_token=remember'

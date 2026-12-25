@@ -70,18 +70,12 @@ function waitForDeadline(deadline: { value: number }): Promise<boolean> {
   });
 }
 
-function createTempFile(
-  fileName = 'temp',
-  data = '',
-  encoding: BufferEncoding = 'utf8'
-) {
-  const tempDirPath = path.join(os.tmpdir(), 'sciget_app');
-  const tmpDir = fs.mkdtempSync(tempDirPath);
-  const tmpFilePath = path.join(tmpDir, fileName);
+/** The TinyRange commands in baseContainerConfig.yml read this file. */
+const TOKEN_FILE = 'token';
 
-  fs.writeFileSync(tmpFilePath, data, { encoding });
-
-  return tmpFilePath;
+/** Only this user can open the folder. */
+function createLaunchFolder(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'sciget_app'));
 }
 
 /**
@@ -141,7 +135,8 @@ export interface ILaunchScriptParams {
   /** Node platform string: 'win32' | 'darwin' | 'linux'. */
   platform: string;
   port: number;
-  token: string;
+  /** Folder with the token file that the TinyRange desktop reads. */
+  launchDirectory?: string;
   cvmfsMode: string;
   /** Host OS version (Ubuntu YYMM); empty when unknown. */
   osVersion: string;
@@ -364,7 +359,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     engineType,
     platform,
     port,
-    token,
+    launchDirectory = '',
     cvmfsMode,
     osVersion,
     tinyrangePath,
@@ -399,9 +394,14 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
+  const launchDir = isWin
+    ? launchDirectory.replace(/\\/g, '//')
+    : launchDirectory;
   const hasDelayedExpansion =
     !isTinyRange ||
-    `${tinyrangePath}${storageDir}${additionalDirectory}`.includes('!');
+    `${tinyrangePath}${launchDir}${storageDir}${additionalDirectory}`.includes(
+      '!'
+    );
   const escape = (text: string) =>
     escapeForScript(text, isWin, hasDelayedExpansion);
   const quoteIfNeeded = (text: string) =>
@@ -429,7 +429,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const context: VariableContext = {
     port: strPort,
     serverPort,
-    token,
+    launchDir: quoteIfNeeded(launchDir),
     cvmfsDisable: cvmfsMode,
     tinyrangePath: quoteIfNeeded(tinyrangePath),
     containerName,
@@ -1000,12 +1000,19 @@ function createLaunchScript(
     `Additional directory diagnostics: raw="${serverInfo.serverArgs}" resolved="${additionalDirectory}" fsType="${additionalDirFsType}" isNfs=${isNfsAdditionalDirectory}`
   );
 
+  const launchDirectory = createLaunchFolder();
+  if (isTinyRange) {
+    fs.writeFileSync(path.join(launchDirectory, TOKEN_FILE), `${token}\n`, {
+      mode: 0o600
+    });
+  }
+
   const script = generateLaunchScript({
     parser,
     engineType,
     platform: process.platform,
     port,
-    token,
+    launchDirectory,
     cvmfsMode: serverInfo.cvmfsMode.toString(),
     osVersion: getHostOsVersion(),
     tinyrangePath: resolveTinyrangePath(isWin),
@@ -1019,12 +1026,13 @@ function createLaunchScript(
 
   const ext = isWin ? 'bat' : 'sh';
   const file = isWin ? toBatchFile(script) : { script, env: {} };
-  const scriptPath = createTempFile(`launch.${ext}`, file.script);
+  const scriptPath = path.join(launchDirectory, `launch.${ext}`);
+  fs.writeFileSync(scriptPath, file.script);
 
   log.info(`Server launch script:\n${script}`);
 
   if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
+    fs.chmodSync(scriptPath, 0o700);
   }
 
   return { scriptPath, scriptEnv: file.env, containerName, notices };
@@ -1045,7 +1053,7 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
       // Consume response body to free the socket
       r.resume();
       done(r.statusCode! >= 200 && r.statusCode! < 400);
-      log.debug(`Checking if ${url} exists... ${r.statusCode}`);
+      log.debug(`Checking if ${url.origin} exists... ${r.statusCode}`);
     });
     req.on('error', function (err) {
       done(false);
@@ -1054,7 +1062,7 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
     // but no HTTP response), abort it so polling can continue.
     // The outer waitForDeadline still controls the overall timeout.
     req.setTimeout(10000, () => {
-      log.debug(`checkIfUrlExists: request to ${url} timed out`);
+      log.debug(`checkIfUrlExists: request to ${url.origin} timed out`);
       req.destroy();
       done(false);
     });
@@ -1116,6 +1124,9 @@ export class JupyterServer {
       return this._startServer;
     }
     let started = false;
+    // The desktop prints its link with the token.
+    const hideToken = (text: string) =>
+      text.split(this._info.token).join('<token>');
     let stderrChunks: string[] = [];
     let stdoutChunks: string[] = [];
 
@@ -1159,7 +1170,6 @@ export class JupyterServer {
           `http://127.0.0.1:${this._info.port}/lab?token=${this._info.token}`
         );
 
-        log.debug('token', this._info.token);
         log.info(`ServerApp.port=${this._info.port}`);
 
         let launchScriptPath: string;
@@ -1205,7 +1215,9 @@ export class JupyterServer {
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
             ...serverEnvVars,
-            ...scriptEnv
+            ...scriptEnv,
+            // Last, so that the settings of a project can't replace it.
+            JUPYTER_TOKEN: this._info.token
           },
           timeout: 500000000,
           maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB
@@ -1229,6 +1241,9 @@ export class JupyterServer {
             if (up) {
               started = true;
               fs.unlinkSync(launchScriptPath);
+              fs.rmSync(path.join(path.dirname(launchScriptPath), TOKEN_FILE), {
+                force: true
+              });
               log.debug('delete launchScriptPath', launchScriptPath);
               resolve(this._info);
             } else {
@@ -1253,7 +1268,7 @@ export class JupyterServer {
 
         this._nbServer.stdout!.on('data', (data: string) => {
           // console.debug(`stdout: ${data}`);
-          stdoutChunks = stdoutChunks.concat(data);
+          stdoutChunks = stdoutChunks.concat(hideToken(data));
           if (this._progressView) {
             this._progressView.setChildProcessLog(data);
           }
@@ -1278,8 +1293,8 @@ export class JupyterServer {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
           } else if (!data.includes('ERROR failed to dial vm port')) {
-            log.warn(`stderr: ${data}`);
-            stderrChunks = stderrChunks.concat(data);
+            log.warn(`stderr: ${hideToken(data)}`);
+            stderrChunks = stderrChunks.concat(hideToken(data));
             if (this._progressView) {
               this._progressView.setChildProcessLog(data);
             } else {
@@ -1293,7 +1308,7 @@ export class JupyterServer {
                 data.includes('FATAL') ||
                 data.includes('panic:'))
             ) {
-              log.error(`TinyRange fatal error detected: ${data}`);
+              log.error(`TinyRange fatal error detected: ${hideToken(data)}`);
               deadline.value = Date.now();
             }
           }
@@ -1813,7 +1828,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       this._removeFailedServer(item.factoryId);
     });
 
-    log.debug('~ createServer ~ ', item);
+    log.debug('~ createServer ~ ', item.factoryId);
     return item;
   }
 

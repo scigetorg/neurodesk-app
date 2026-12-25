@@ -44,7 +44,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    token: 'jlab:srvr:abc123',
+    launchDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2404',
@@ -183,7 +183,6 @@ describe('launch script invariants', () => {
           ),
           engineType,
           port: 8888,
-          token: 'jlab:srvr:abc123',
           platform: 'linux',
           cvmfsMode: 'false',
           osVersion: '2404',
@@ -227,12 +226,17 @@ describe('launch script invariants', () => {
       expect(script).not.toContain('docker.io/docker.io/');
     });
 
-    it('propagates token and port into the server args for every engine', () => {
+    it('hands over the token and the port for every engine', () => {
       for (const engineType of ENGINES) {
         const script = generateLaunchScript(
-          baseParams({ engineType, token: 'jlab:srvr:zzz999', port: 9999 })
+          baseParams({ engineType, port: 9999 })
         );
-        expect(script).toContain("--ServerApp.token='jlab:srvr:zzz999'");
+        expect(script).toContain(
+          engineType === EngineType.TinyRange
+            ? 'read JUPYTER_TOKEN < /run/sciget-launch/token; export JUPYTER_TOKEN;'
+            : '-e JUPYTER_TOKEN '
+        );
+        expect(script).not.toContain('--ServerApp.token');
         // Docker/Podman publish 9999 on the host and keep 8888 inside the
         // container; TinyRange forwards and serves on the same port.
         expect(script).toContain(
