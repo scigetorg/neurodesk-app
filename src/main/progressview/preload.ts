@@ -12,6 +12,13 @@ type ShowProgressListener = (
 let onChildProcessListener: ShowChildProcressLogListener;
 let onShowProgressListener: ShowProgressListener;
 
+// The messages that the links on this page send.
+const ALLOWED_MESSAGES: string[] = [
+  EventTypeMain.CancelSessionLaunch,
+  EventTypeMain.ShowLogs,
+  EventTypeMain.ShowWelcomeView
+];
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppConfig: () => {
     return {
@@ -27,8 +34,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onShowProgress: (callback: ShowProgressListener) => {
     onShowProgressListener = callback;
   },
-  sendMessageToMain: (message: string, ...args: any[]) => {
-    ipcRenderer.send(message, ...args);
+  sendMessageToMain: (message: string) => {
+    if (ALLOWED_MESSAGES.includes(message)) {
+      ipcRenderer.send(message);
+    }
   }
 });
 

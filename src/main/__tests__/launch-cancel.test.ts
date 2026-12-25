@@ -156,6 +156,7 @@ describe('ending a launch', () => {
     session._wsSettings.save = jest.fn();
     expect(spawn).toHaveBeenCalled();
     return {
+      handlers,
       launch,
       launchAgain,
       send,
@@ -264,6 +265,43 @@ describe('ending a launch', () => {
     finishRemoval(new Error('no engine'));
     await Promise.all([cancelling, launch]);
     expect(titles[titles.length - 1]).toBe('Failed to create session');
+  });
+
+  it('shows the reason of a failed launch as text', async () => {
+    const { launch, session } = await launchInWindow();
+    const details: string[] = [];
+    session._showProgressView = (_title: string, detail: string) =>
+      details.push(detail);
+    mockChild.stderr.write('no <b>engine</b>');
+    await settle();
+    mockChild.emit('exit', 1, null);
+    mockChild.emit('close', 1, null);
+    await launch;
+    expect(details[0]).toContain('no &lt;b&gt;engine&lt;/b&gt;');
+    expect(details[0]).not.toContain('<b>');
+  });
+
+  it('takes only three messages from the progress page', async () => {
+    const { handlers, launch, session, titles } = await launchInWindow();
+    session._app = { showSettingsDialog: jest.fn() };
+    session._progressViewVisible = true;
+    const sender = session._progressView.view.view.webContents;
+    const shown = [...titles];
+    for (const type of Object.keys(handlers)) {
+      if (
+        type !== EventTypeMain.CancelSessionLaunch &&
+        type !== EventTypeMain.ShowLogs &&
+        type !== EventTypeMain.ShowWelcomeView
+      ) {
+        await handlers[type]({ sender }, 'value');
+      }
+    }
+    expect(session._app.showSettingsDialog).not.toHaveBeenCalled();
+    expect(session._progressViewVisible).toBe(true);
+    expect(titles).toEqual(shown);
+    const stopped = session._server.server.stop();
+    finishRemoval();
+    await Promise.all([stopped, launch]);
   });
 
   it('opens files in another window while one is starting', async () => {
