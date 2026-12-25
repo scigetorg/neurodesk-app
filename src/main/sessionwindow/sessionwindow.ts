@@ -953,16 +953,14 @@ export class SessionWindow implements IDisposable {
     ) {
       return TINYRANGE_NEEDS_CARD;
     }
-    // A choice can also disappear before its launch.
-    const missing = config.isChosen
-      ? [
-          ...config.missing,
-          ...(config.filesToOpen.length > 0
-            ? config.filesToOpen
-            : [config.workingDirectory]
-          ).filter(file => file && !fs.existsSync(file))
-        ]
-      : [];
+    let missing = config.missing;
+    if (config.isChosen && missing.length === 0) {
+      // A choice can also disappear before its launch.
+      missing = (config.filesToOpen.length > 0
+        ? config.filesToOpen
+        : [config.workingDirectory]
+      ).filter(file => file && !fs.existsSync(file));
+    }
     if (missing.length > 0) {
       return (
         `${missing.join('\n')}\n\n` +

@@ -772,6 +772,19 @@ describe('a session window', () => {
       }
     );
 
+    it('names only what the user chose', () => {
+      jest
+        .spyOn(userSettings, 'getValue')
+        .mockImplementation((key: SettingType) =>
+          key === SettingType.defaultWorkingDirectory ? at('old') : ''
+        );
+      const session = createSession();
+      session.handleOpenFilesOrFolders([at('gone.ipynb')]);
+      const { detail } = showMessage.mock.calls[0][1];
+      expect(detail).toContain(at('gone.ipynb'));
+      expect(detail).not.toContain(at('old'));
+    });
+
     it('says so when the lab does not find the file', async () => {
       const { attach, opened } = createLab({ 'a.ipynb': 'another file' });
       const session = createSession();
