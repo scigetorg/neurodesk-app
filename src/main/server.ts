@@ -792,13 +792,21 @@ export function prepareStorageDirectory(options: {
 }
 
 /**
- * The storage folder that the user chose. Docker drops "link/.." before it
- * follows the link, and so would mount another folder.
+ * The storage folder that the user chose. "link/.." can mean two folders, before
+ * or after the link, and the engines drop it before they follow the link.
  */
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
-  const isClear = !folder.split(path.sep).includes('..');
-  return isClear ? folder : findDirectory(folder) || folder;
+  if (!folder.split(/[\\/]/).includes('..')) {
+    return folder;
+  }
+  const found = findDirectory(folder);
+  if (!found) {
+    throw new Error(
+      `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
+    );
+  }
+  return found;
 }
 
 /** Whether the launch script can hand a folder with this name to the engine. */
