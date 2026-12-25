@@ -274,7 +274,8 @@ describe('buildScrubList', () => {
 
   it.each([
     ['findAdditionalDirectory' as const, 'additional directory'],
-    ['findDirectory' as const, 'storage folder']
+    ['findDirectory' as const, 'storage folder'],
+    ['dropParentSteps' as const, 'storage folder without ".."']
   ])('includes the folder that a link leads to (%s: %s)', name => {
     const find = jest.spyOn(utils, name).mockReturnValue('/mnt/project-name');
     expect(buildScrubList()).toContain('/mnt/project-name');
