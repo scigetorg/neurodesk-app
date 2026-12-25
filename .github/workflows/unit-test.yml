@@ -6,7 +6,8 @@ name: Unit Tests
 #
 # Runs on Linux: the tests drive generateLaunchScript with an explicit
 # `platform` param, so Windows and macOS script generation is covered here
-# without needing those runners. Only creating folders is also tested on Windows.
+# without needing those runners. A whole launch with a stand-in engine, and the
+# tests of the script writer, run on Windows and macOS too.
 
 on:
   push:
@@ -41,9 +42,13 @@ jobs:
       - name: Run tests
         run: yarn test --ci
 
-  windows:
-    name: Folders on Windows
-    runs-on: windows-latest
+  other-systems:
+    name: Launch on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
 
     steps:
@@ -61,4 +66,4 @@ jobs:
           yarn install --frozen-lockfile
 
       - name: Run tests
-        run: yarn test --ci create-directory
+        run: yarn test --ci --forceExit create-directory desktop-on-this-system launch-script container-config-parser container-name
