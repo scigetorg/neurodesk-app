@@ -20,6 +20,8 @@ import {
   customRelaunch,
   expandHome,
   findDirectory,
+  hasParentStep,
+  hasShellSign,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -268,11 +270,9 @@ function createNeurodesktopStorage() {
     return;
   }
   const storagePath = getNeurodesktopStoragePath();
-  // mkdirSync() drops "link/..", and so would create another folder.
-  if (
-    !storagePath.split(/[\\/]/).includes('..') &&
-    !fs.existsSync(storagePath)
-  ) {
+  // The launch refuses paths that can mean two folders.
+  const isClear = !hasParentStep(storagePath) && !hasShellSign(storagePath);
+  if (isClear && !fs.existsSync(storagePath)) {
     try {
       fs.mkdirSync(storagePath, { recursive: true });
     } catch (error) {

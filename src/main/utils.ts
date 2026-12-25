@@ -35,28 +35,33 @@ export function getUserHomeDir(): string {
 }
 
 /**
- * Replace a "~" at the start, as a shell does. Version 2.2.3 let the shell read
- * the storage setting, so an old one can also have quotes around it, variables
- * or "\ ". A folder that really has such a name goes first.
+ * Replace the home folder at the start, and quotes around the whole path.
+ * Version 2.2.3 left both to the shell.
  */
 export function expandHome(setting: string): string {
-  const folder = setting
+  const home =
+    process.platform === 'win32'
+      ? /^(~|%USERPROFILE%)(?=$|[\\/])/i
+      : /^(~|\$HOME|\${HOME})(?=$|\/)/;
+  return setting
     .replace(/^(["'])(.*)\1$/, '$2')
-    .replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
-  if (fs.existsSync(folder)) {
-    return folder;
-  }
-  if (process.platform === 'win32') {
-    // No name can have these, and in a batch file they end the name.
-    return folder
-      .replace(/%(\w+)%/g, (text, name) => process.env[name] ?? text)
-      .replace(/["\r\n]/g, '');
-  }
-  return folder.replace(
-    /\\(.)|\$(?:(\w+)|{(\w+)})/g,
-    (text, escaped, name, inBraces) =>
-      escaped ?? process.env[name ?? inBraces] ?? text
-  );
+    .replace(home, () => getUserHomeDir());
+}
+
+/**
+ * Whether version 2.2.3 may have found another folder for this storage setting,
+ * because the shell read a sign in it.
+ */
+export function hasShellSign(folder: string): boolean {
+  return process.platform === 'win32'
+    ? /["%!^\r\n]/.test(folder)
+    : /["'`$\\\r\n]/.test(folder);
+}
+
+/** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */
+export function hasParentStep(folder: string): boolean {
+  const separator = process.platform === 'win32' ? /[\\/]/ : '/';
+  return folder.split(separator).includes('..');
 }
 
 /**

@@ -32,7 +32,12 @@ import {
 import * as containerCatalog from '../config/catalogInstance';
 import { showNotice } from '../noticedialog/noticedialog';
 import { JupyterServer } from '../server';
-import { createDirectory, expandHome } from '../utils';
+import {
+  createDirectory,
+  expandHome,
+  hasParentStep,
+  hasShellSign
+} from '../utils';
 
 const getUserSetting = userSettings.getValue;
 const onLinux = process.platform === 'linux' ? describe : describe.skip;
@@ -231,34 +236,34 @@ onLinux('folders of a launch', () => {
     });
 
     it.each([
-      '$MY_FOLDER/private',
-      '${MY_FOLDER}/private',
-      '$MY_FOLDER/pri\\vate',
-      '"$MY_FOLDER/private"'
-    ])('reads %s as the shell did for older versions', async storage => {
-      process.env.MY_FOLDER = at('project');
-      fs.mkdirSync(at('project/private/build/persist'), { recursive: true });
-      try {
-        await launch(engine, { storage });
-      } finally {
-        delete process.env.MY_FOLDER;
-      }
-      expect(script).toContain(
-        `${at('project/private')}:/neurodesktop-storage`
-      );
-      expect(fs.existsSync(at('project/private/build/persist'))).toBe(true);
+      '$HOME/project',
+      '${HOME}/project',
+      "'$HOME/project'",
+      '~/project'
+    ])('finds %s as older versions did', async storage => {
+      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+      await launch(engine, { storage });
+      expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
+      expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
+
+    it.each(['my\\ data', '"my data"/project', '$MY_FOLDER', '`id`', "it's"])(
+      'refuses %s, which older versions read differently',
+      async name => {
+        const folder = at(name);
+        fs.mkdirSync(`${folder}/build/persist`, { recursive: true });
+        (execSync as jest.Mock).mockClear();
+        await expect(launch(engine, { storage: folder })).rejects.toThrow(
+          "can't be used"
+        );
+        expect(execSync).not.toHaveBeenCalled();
+        expect(fs.existsSync(`${folder}/build/persist`)).toBe(true);
+      }
+    );
 
     it('lets the shell expand no name of another user', async () => {
       await launch(engine, { storage: '~root' });
       expect(script).toContain('"~root":/neurodesktop-storage');
-    });
-
-    it('keeps a folder whose name looks like a variable', async () => {
-      fs.mkdirSync(at('$HOME'));
-      await launch(engine, { storage: at('$HOME') });
-      expect(script).toContain('$HOME');
-      expect(script).not.toContain(`${home}${home}`);
     });
 
     it('uses a storage path with ".." only if its folder is clear', async () => {
@@ -353,6 +358,12 @@ onLinux('a catalog that changes during a launch', () => {
     (os.homedir as jest.Mock).mockReturnValue(home);
     (process as any).resourcesPath = '/opt';
     (execFileSync as jest.Mock).mockReturnValue('');
+    ((execFile as unknown) as jest.Mock).mockImplementation(() =>
+      Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter()
+      })
+    );
     server.start().catch(() => undefined);
     find.mockReturnValue({ ...entry, containerName: 'other' });
     for (let i = 0; i < 100 && !server.info.containerName; i++) {
@@ -420,19 +431,41 @@ describe('an old storage setting on Windows', () => {
   const setPlatform = (value: string) =>
     Object.defineProperty(process, 'platform', { value });
 
+  beforeEach(() => {
+    jest.spyOn(app, 'getPath').mockReturnValue('C:\\Users\\me');
+    setPlatform('win32');
+  });
+
   afterEach(() => {
     setPlatform(platform);
-    delete process.env.MY_FOLDER;
+    jest.restoreAllMocks();
   });
 
   it.each([
-    ['"C:\\R&D"', 'C:\\R&D'],
-    ['C:\\a"&calc&"\r\nb', 'C:\\a&calc&b'],
-    ['%MY_FOLDER%\\data', 'D:\\mine\\data'],
-    ['C:\\100%', 'C:\\100%']
-  ])('has no signs that end the name in a batch file (%j)', (setting, name) => {
-    process.env.MY_FOLDER = 'D:\\mine';
-    setPlatform('win32');
+    ['"C:\\R&D"', 'C:\\R&D', false],
+    ['%UserProfile%\\data', 'C:\\Users\\me\\data', false],
+    ['C:\\$x `y', 'C:\\$x `y', false],
+    ['C:\\a"&calc&"b', 'C:\\a"&calc&"b', true],
+    ['%DATA%\\x', '%DATA%\\x', true],
+    ['C:\\a^b!', 'C:\\a^b!', true]
+  ])('is read as before or refused (%j)', (setting, name, isRefused) => {
     expect(expandHome(setting)).toBe(name);
+    expect(hasShellSign(name)).toBe(isRefused);
   });
+});
+
+it.each([
+  ['/a/../b', true, true],
+  ['/a\\../b', false, true],
+  ['/a/..b', false, false]
+])('finds a ".." in %s', (folder, onUnix, onWindows) => {
+  const platform = process.platform;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    expect(hasParentStep(folder)).toBe(onUnix);
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(hasParentStep(folder)).toBe(onWindows);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });

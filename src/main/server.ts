@@ -17,6 +17,8 @@ import {
   findDirectory,
   getFreePort,
   getUserDataDir,
+  hasParentStep,
+  hasShellSign,
   holdsHome
 } from './utils';
 
@@ -671,6 +673,15 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
   return variables;
 }
 
+function checkStorageSigns(setting: string, folder: string): void {
+  if (hasShellSign(folder)) {
+    const signs = process.platform === 'win32' ? '" % ! ^' : '" \' ` $ \\';
+    throw new Error(
+      `The storage directory "${setting}" can't be used. Enter its full path in the settings, without any of these signs: ${signs}`
+    );
+  }
+}
+
 /**
  * The storage folder that the user chose. "link/.." can mean two folders: the
  * engines drop it before they follow the link, the system does so afterwards.
@@ -678,7 +689,8 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
  */
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
-  if (!folder.split(/[\\/]/).includes('..')) {
+  checkStorageSigns(setting, folder);
+  if (!hasParentStep(folder)) {
     return folder;
   }
   const normalized = path.normalize(folder);
@@ -816,8 +828,8 @@ function createLaunchScript(
     createDirectory(storageDirectory, isOtherUser ? 0o777 : undefined);
   }
 
-  // Version 2.2.3 found no folder to clear if the setting began with "~" or
-  // had other signs for the shell. So the desktop's home folder was kept there and must stay.
+  // Version 2.2.3 found no folder to clear if the shell had to read the setting,
+  // as with "~". So the desktop's home folder was kept there, and it must stay.
   const isExpanded =
     customStorageDirectory &&
     expandHome(customStorageDirectory) !== customStorageDirectory;
