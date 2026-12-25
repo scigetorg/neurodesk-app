@@ -22,11 +22,13 @@ function absolutePath(name: string, folder: string): string {
     // Linux desktops pass a double-clicked file this way.
     try {
       const filePath = fileURLToPath(name);
-      // It has removed any ".." already, so read those addresses as they are.
+      if (process.platform === 'win32') {
+        return filePath;
+      }
+      // It has removed any ".." already, so read the address as it is. Other
+      // ways to write "localhost" are not valid here.
       const asGiven = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(name);
-      return process.platform !== 'win32' && asGiven
-        ? decodeURIComponent(asGiven[1])
-        : filePath;
+      return asGiven ? decodeURIComponent(asGiven[1]) : name;
     } catch {
       return name;
     }

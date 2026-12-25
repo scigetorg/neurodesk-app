@@ -604,6 +604,14 @@ describe('a session window', () => {
           'extra/a.ipynb'
         ],
         [
+          'a file address that hides its .. after a link',
+          () =>
+            `${uri('storage/via').replace(
+              'file://',
+              'file://local%68ost'
+            )}/../a.ipynb`
+        ],
+        [
           'a special name',
           () => uri('storage/x y#%41.ipynb'),
           'an unusual name'

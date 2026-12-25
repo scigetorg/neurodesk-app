@@ -377,6 +377,32 @@ describe('ending a launch', () => {
     }
   );
 
+  it('keeps folder names out of the Windows script file', async () => {
+    const storage = path.join(directory, 'José 日本');
+    fs.mkdirSync(storage);
+    (userSettings.getValue as jest.Mock).mockReturnValue(storage);
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const server = createServer(EngineType.Docker);
+      const started = expect(server.start()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      const [scriptPath, , { env }] = (spawn as jest.Mock).mock.calls[0];
+      const script = fs.readFileSync(scriptPath, 'utf8');
+      expect(script).toMatch(/^[\0-\x7f]*$/);
+      expect(
+        script.replace(/%(SCIGET_TEXT_\d+)%/g, (_, name) => env[name])
+      ).toContain(`"${storage}":/neurodesktop-storage`);
+      const stopped = server.stop();
+      finishRemoval();
+      await Promise.all([stopped, started]);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  });
+
   it('stops only its own TinyRange processes', async () => {
     jest.spyOn(process, 'kill').mockReturnValue(true);
     mockChild.pid = 4242;

@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'child_process';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import * as fs from 'fs';
-import { generateLaunchScript, JupyterServer } from '../server';
+import { generateLaunchScript, JupyterServer, toBatchFile } from '../server';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -256,26 +256,24 @@ describe('launch script when the image is not on the machine', () => {
     engineType = EngineType.Docker
   ) {
     const script = path.join(directory, isWin ? 'launch.bat' : 'launch.sh');
-    fs.writeFileSync(
-      script,
-      generateLaunchScript({
-        parser: new ContainerConfigParser(
-          path.join(__dirname, '../config/baseContainerConfig.yml'),
-          path.join(__dirname, '../../../container_installer/neurodesk.yml'),
-          '2026-09-23'
-        ),
-        platform: process.platform,
-        engineType,
-        cvmfsMode: 'false',
-        storageDirectory,
-        additionalDirectory,
-        osVersion: '2404',
-        tinyrangePath: '',
-        port: 18888,
-        token: 'test-token'
-      }),
-      { mode: 0o755 }
-    );
+    const launch = generateLaunchScript({
+      parser: new ContainerConfigParser(
+        path.join(__dirname, '../config/baseContainerConfig.yml'),
+        path.join(__dirname, '../../../container_installer/neurodesk.yml'),
+        '2026-09-23'
+      ),
+      platform: process.platform,
+      engineType,
+      cvmfsMode: 'false',
+      storageDirectory,
+      additionalDirectory,
+      osVersion: '2404',
+      tinyrangePath: '',
+      port: 18888,
+      token: 'test-token'
+    });
+    const file = isWin ? toBatchFile(launch) : { script: launch, env: {} };
+    fs.writeFileSync(script, file.script, { mode: 0o755 });
     const pathKey =
       Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
     const child = spawn(script, [], {
@@ -284,7 +282,8 @@ describe('launch script when the image is not on the machine', () => {
       env: {
         ...process.env,
         [pathKey]: directory + path.delimiter + process.env[pathKey],
-        ...engineEnv(mode)
+        ...engineEnv(mode),
+        ...file.env
       }
     });
     let output = '';
@@ -345,7 +344,7 @@ describe('launch script when the image is not on the machine', () => {
       if (engine === 'podman') {
         fs.symlinkSync(process.execPath, path.join(directory, 'podman'));
       }
-      const name = `a b'c$HOME & (1) %PATH% {port} $& !x! ^y${
+      const name = `é ß 日本 %ü% a b'c$HOME & (1) %PATH% {port} $& !x! ^y${
         isWin ? '' : '"\\`id`'
       }`;
       const [storage, additional] = ['storage ', 'extra '].map(folder =>

@@ -111,6 +111,23 @@ function createTempFile(
   return tmpFilePath;
 }
 
+/**
+ * cmd.exe reads a batch file in an older encoding, which would change folder
+ * names, and "chcp 65001" ends such a script. So the file gets variables for
+ * all other text, which keep it as it is.
+ */
+export function toBatchFile(
+  script: string
+): { script: string; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const ascii = script.replace(/[^\0-\x7f]+/g, text => {
+    const name = `SCIGET_TEXT_${Object.keys(env).length}`;
+    env[name] = text;
+    return `%${name}%`;
+  });
+  return { script: ascii, env };
+}
+
 export interface INfsMountInfo {
   server: string;
   exportPath: string;
@@ -1089,6 +1106,7 @@ export class JupyterServer {
         log.info(`ServerApp.port=${this._info.port}`);
 
         let launchScriptPath: string;
+        let scriptEnv: Record<string, string> = {};
         try {
           if (
             this._info.engine === EngineType.TinyRange &&
@@ -1109,9 +1127,13 @@ export class JupyterServer {
           );
           this._info.containerName = this._launch.containerName;
           this._info.mounts = this._launch.mounts;
+          let script = this._launch.script;
+          if (isWin) {
+            ({ script, env: scriptEnv } = toBatchFile(script));
+          }
           launchScriptPath = createTempFile(
             `launch.${isWin ? 'bat' : 'sh'}`,
-            this._launch.script
+            script
           );
           if (!isWin) {
             fs.chmodSync(launchScriptPath, 0o755);
@@ -1137,7 +1159,8 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...this._userEnv
+            ...this._userEnv,
+            ...scriptEnv
           },
           timeout: 500000000,
           // Its own process group, so that all of it can be stopped.
