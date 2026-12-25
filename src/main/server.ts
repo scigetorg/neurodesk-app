@@ -793,21 +793,23 @@ export function prepareStorageDirectory(options: {
 }
 
 /**
- * The storage folder that the user chose. "link/.." can mean two folders, before
- * or after the link, and the engines drop it before they follow the link.
+ * The storage folder that the user chose. "link/.." can mean two folders: the
+ * engines drop it before they follow the link, the system does so afterwards.
+ * Such a path is used only if both are the same folder.
  */
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
   if (!folder.split(/[\\/]/).includes('..')) {
     return folder;
   }
+  const normalized = path.normalize(folder);
   const found = findDirectory(folder);
-  if (!found) {
+  if (!found || found !== findDirectory(normalized)) {
     throw new Error(
       `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
     );
   }
-  return found;
+  return normalized;
 }
 
 /** Whether the launch script can hand a folder with this name to the engine. */
@@ -938,6 +940,8 @@ function createLaunchScript(
         process.platform,
         parser.getDefaultStorageMount()
       );
+  // Before the old container is removed.
+  validateHostPath(storageDirectory, process.platform, 'storage directory');
   const rootlessDocker =
     engineType === EngineType.Docker && detectRootlessDocker();
   if (!customStorageDirectory) {

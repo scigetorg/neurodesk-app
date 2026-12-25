@@ -359,7 +359,9 @@ export class WorkspaceSettings extends UserSettings {
       }
     } catch (error) {
       // A damaged file in a folder must not keep the desktop from starting.
-      log.warn(`Ignored the settings in ${wsSettingsPath}: ${error}`);
+      // The message of the error can hold text of the file, and the log can be
+      // part of an error report.
+      log.warn(`Ignored the settings in ${wsSettingsPath}: not readable`);
     }
   }
 

@@ -92,18 +92,20 @@ test('legacy native settings use the API and an explicit candidate image overrid
   );
 });
 
-test('a storage folder before a link is that folder, or nothing starts', async () => {
+test('a storage path with ".." is used only if its folder is clear', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cc-')));
   fs.mkdirSync.mockRestore();
   try {
     fs.mkdirSync(path.join(root, 'project/deep'), { recursive: true });
     fs.symlinkSync('project/deep', path.join(root, 'link'));
     const setting = SettingType.neurodesktopStorageDirectory;
-    settings[setting] = `${root}/link/..`;
+    settings[setting] = `${root}/project/deep/..`;
     await session().start();
     expect(start.mock.calls[0][0].storage).toBe(path.join(root, 'project'));
-    settings[setting] = `${root}/link/../gone`;
-    await expect(session().start()).rejects.toThrow("can't be used");
+    for (const refused of ['link/..', 'link/../gone']) {
+      settings[setting] = `${root}/${refused}`;
+      await expect(session().start()).rejects.toThrow("can't be used");
+    }
     expect(CrumbleCracker).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
   } finally {
