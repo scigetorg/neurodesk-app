@@ -712,7 +712,13 @@ describe('a session window', () => {
         [['--working-dir', '-', 'a.ipynb'], '-'],
         [['--workingDir', '--deep', 'a.ipynb'], '--deep'],
         [['a.ipynb', '--working-dir'], ''],
-        [['--working-dir=', 'a.ipynb'], '']
+        [['--working-dir=', 'a.ipynb'], ''],
+        [
+          ['--working-dir', 'deep', '--_=x', '-_=x', '--no-_', 'a.ipynb'],
+          'deep'
+        ],
+        [['--working-dir', 'deep', '--_.x=x', '--foo', 'a.ipynb'], 'deep'],
+        [['a.ipynb', '--working-dir', 'deep', '--log-level', 'info'], 'deep']
       ])('reads %j as typed', (args, workingDir) => {
         const parsed = parseArgs(args);
         expect(parsed.workingDir).toBe(workingDir);

@@ -60,6 +60,29 @@ describe('SessionConfig', () => {
     }
   });
 
+  it('does not guess the folder of a Windows path such as D:name', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'session-drive-'));
+    fs.writeFileSync(path.join(directory, 'D:same.ipynb'), '{}');
+    fs.mkdirSync(path.join(directory, 'd:folder'));
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const choose = (args: any) =>
+      SessionConfig.createFromArgs({ $0: '', _: [], cwd: directory, ...args });
+    try {
+      for (const config of [
+        choose({ _: ['D:same.ipynb'] }),
+        choose({ _: ['D:same.ipynb'], workingDir: directory })
+      ]) {
+        expect(config?.filesToOpen).toEqual([]);
+        expect(config?.missing).toEqual(['D:same.ipynb']);
+      }
+      expect(choose({ workingDir: 'd:folder' })?.missing).toEqual(['d:folder']);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+      fs.rmSync(directory, { recursive: true });
+    }
+  });
+
   // Other systems do not allow such names.
   (process.platform === 'linux' ? it : it.skip)(
     'opens no other file for a name that is not valid UTF-8',

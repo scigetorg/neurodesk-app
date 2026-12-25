@@ -1,35 +1,38 @@
 import yargs from 'yargs/yargs';
 
 /**
- * Takes out --working-dir with its value. yargs would remove quotes from the
- * folder name, or read a name such as "-" as a file or an option. An option
- * without a value gives "".
+ * Splits the command line, so that a file name reaches the app exactly as
+ * given. yargs gets the options only: it would read some names as options, or
+ * some options as names. --working-dir without a value gives "".
  */
-function takeWorkingDir(
-  argv: string[]
-): { workingDir: string | undefined; rest: string[] } {
+function splitArgs(argv: string[]) {
   let workingDir: string | undefined;
-  const rest: string[] = [];
+  const files: string[] = [];
+  const options: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--') {
+    const arg = argv[i];
+    const folder = /^--(?:working-dir|workingDir)(?:=([^]*))?$/.exec(arg);
+    if (arg === '--') {
       // After it, everything is a file name.
-      rest.push(...argv.slice(i));
+      files.push(...argv.slice(i + 1));
       break;
-    }
-    const option = /^--(?:working-dir|workingDir)(?:=([^]*))?$/.exec(argv[i]);
-    if (option) {
+    } else if (folder) {
       // The last one counts.
-      workingDir = option[1] ?? argv[++i] ?? '';
+      workingDir = folder[1] ?? argv[++i] ?? '';
+    } else if (/^--(?:log-level|logLevel)$/.test(arg)) {
+      options.push(arg, ...argv.slice(++i, i + 1));
+    } else if (arg.startsWith('-') && arg !== '-') {
+      options.push(arg);
     } else {
-      rest.push(argv[i]);
+      files.push(arg);
     }
   }
-  return { workingDir, rest };
+  return { files, options, workingDir };
 }
 
 export function parseArgs(argv: string[]) {
-  const { workingDir, rest } = takeWorkingDir(argv);
-  const parsed = yargs(rest)
+  const { files, options, workingDir } = splitArgs(argv);
+  const parsed = yargs(options)
     .usage('scigetapp [options] folder/file paths')
     .example('scigetapp', 'Launch in default working directory')
     .example('scigetapp .', 'Launch in current directory')
@@ -51,14 +54,10 @@ export function parseArgs(argv: string[]) {
       choices: ['error', 'warn', 'info', 'verbose', 'debug'],
       default: 'info'
     })
-    .parserConfiguration({
-      // Or the file name 1.0 would become 1.
-      'parse-positional-numbers': false
-    })
     .help('h')
     .alias({
       h: 'help'
     })
     .parseSync();
-  return Object.assign(parsed, { workingDir });
+  return Object.assign(parsed, { _: files, workingDir });
 }

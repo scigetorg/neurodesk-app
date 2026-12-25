@@ -37,7 +37,8 @@ function absolutePath(name: string, folder: string): string {
     }
   }
   if (process.platform === 'win32') {
-    return path.resolve(folder, name);
+    // "D:name" depends on the folder of another process, so it is not valid.
+    return /^[a-z]:(?![\\/])/i.test(name) ? name : path.resolve(folder, name);
   }
   return path.isAbsolute(name) ? name : `${folder}/${name}`;
 }
