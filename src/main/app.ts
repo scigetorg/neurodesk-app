@@ -21,6 +21,7 @@ import {
   expandHome,
   findDirectory,
   getUserDataDir,
+  hasParentStep,
   isAllowedHttpUrl,
   isDarkTheme,
   isSameServerOrigin
@@ -309,10 +310,7 @@ function createNeurodesktopStorage() {
   }
   const storagePath = getNeurodesktopStoragePath();
   // mkdirSync() drops "link/..", and so would create another folder.
-  if (
-    !storagePath.split(/[\\/]/).includes('..') &&
-    !fs.existsSync(storagePath)
-  ) {
+  if (!hasParentStep(storagePath) && !fs.existsSync(storagePath)) {
     try {
       fs.mkdirSync(storagePath, { recursive: true });
     } catch (error) {

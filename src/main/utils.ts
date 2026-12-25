@@ -39,6 +39,12 @@ export function expandHome(folder: string): string {
   return folder.replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
 }
 
+/** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */
+export function hasParentStep(folder: string): boolean {
+  const separator = process.platform === 'win32' ? /[\\/]/ : '/';
+  return folder.split(separator).includes('..');
+}
+
 /**
  * The folder that the setting names, without links. '' if there is none.
  * realpathSync() would drop "link/.." before it follows the link, and so find

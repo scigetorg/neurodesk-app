@@ -33,7 +33,7 @@ import {
 } from '../config/settings';
 import { showNotice } from '../noticedialog/noticedialog';
 import { JupyterServer } from '../server';
-import { createDirectory } from '../utils';
+import { createDirectory, hasParentStep } from '../utils';
 
 const getUserSetting = userSettings.getValue;
 const onLinux = process.platform === 'linux' ? describe : describe.skip;
@@ -341,4 +341,20 @@ describe('settings in an opened folder', () => {
     new WorkspaceSettings(folder).save();
     expect(fs.readFileSync(file(), 'utf8')).toBe(content);
   });
+});
+
+it.each([
+  ['/a/../b', true, true],
+  ['/a\\../b', false, true],
+  ['/a/..b', false, false]
+])('finds a ".." in %s', (folder, onUnix, onWindows) => {
+  const platform = process.platform;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    expect(hasParentStep(folder)).toBe(onUnix);
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(hasParentStep(folder)).toBe(onWindows);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });

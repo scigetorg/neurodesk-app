@@ -20,6 +20,7 @@ import {
   findDirectory,
   getFreePort,
   getUserDataDir,
+  hasParentStep,
   holdsHome,
   redactUrlForLog
 } from './utils';
@@ -799,7 +800,7 @@ export function prepareStorageDirectory(options: {
  */
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
-  if (!folder.split(/[\\/]/).includes('..')) {
+  if (!hasParentStep(folder)) {
     return folder;
   }
   const normalized = path.normalize(folder);
