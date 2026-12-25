@@ -544,8 +544,13 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        // The welcome page looks up a version before it sends this, so another
+        // desktop can already be starting here.
+        if (this._isLaunching) {
+          return;
+        }
+
         captureMiniAppSelection(miniAppId, 'local');
-        this._beginLaunch();
 
         this._showProgressView(
           'Creating new session',
@@ -553,16 +558,6 @@ export class SessionWindow implements IDisposable {
           `
         );
 
-        const sessionConfig = SessionConfig.createLocal(
-          undefined,
-          undefined,
-          containerConfigName,
-          imageVersion
-        );
-        this._sessionConfig = sessionConfig;
-        this._wsSettings = new WorkspaceSettings(
-          sessionConfig.workingDirectory
-        );
         let installEngineURL =
           this._engineType === 'docker'
             ? '<div class="message-row"><a href="https://docs.docker.com/engine/install/">Install Docker</a></div>'
@@ -572,8 +567,18 @@ export class SessionWindow implements IDisposable {
         let engineName =
           this._engineType.charAt(0).toUpperCase() + this._engineType.slice(1);
 
+        this._beginLaunch();
         try {
           try {
+            this._sessionConfig = SessionConfig.createLocal(
+              undefined,
+              undefined,
+              containerConfigName,
+              imageVersion
+            );
+            this._wsSettings = new WorkspaceSettings(
+              this._sessionConfig.workingDirectory
+            );
             await this._createServerForSession(this._progressView);
           } finally {
             this._isLaunching = false;
@@ -665,6 +670,10 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
+        if (this._isLaunching) {
+          return;
+        }
+
         captureMiniAppSelection(miniAppId, 'remote');
 
         this._selectRemoteServerUrl(remoteUrls);
@@ -682,6 +691,14 @@ export class SessionWindow implements IDisposable {
 
         this._remoteServerSelectDialog.window.close();
         this._remoteServerSelectDialog = null;
+
+        // A desktop can have started behind the dialog.
+        if (
+          this._isLaunching ||
+          this._contentViewType !== ContentViewType.Welcome
+        ) {
+          return;
+        }
 
         this._createSessionForRemoteUrl(
           remoteUrl,
@@ -1042,6 +1059,10 @@ export class SessionWindow implements IDisposable {
   }
 
   handleOpenFilesOrFolders(fileOrFolders?: string[]) {
+    if (this._isLaunching) {
+      return;
+    }
+
     const sessionConfig = SessionConfig.createLocalForFilesOrFolders(
       fileOrFolders
     );

@@ -318,6 +318,117 @@ describe('ending a launch', () => {
     expect(manager.getOrCreateEmptyWindow()).toBe(session);
   });
 
+  it('starts one desktop when two are chosen quickly', async () => {
+    const { launch, launchAgain, send, session } = await launchInWindow();
+    const { server } = session._server;
+    (spawn as jest.Mock).mockClear();
+    void launchAgain();
+    await settle();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(session._server.server).toBe(server);
+
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+    expect(server.stopped).toBe(true);
+    void launchAgain();
+    await settle();
+    expect(spawn).toHaveBeenCalled();
+  });
+
+  it('keeps the launch when a file is chosen', async () => {
+    const { launch, send, session } = await launchInWindow();
+    const { server } = session._server;
+    engine.mockClear();
+    const file = path.join(directory, 'chosen.ipynb');
+    fs.writeFileSync(file, '{}');
+    session.handleOpenFilesOrFolders([file]);
+    await settle();
+    // Nothing is stopped or removed.
+    expect(engine).not.toHaveBeenCalled();
+    expect(session._server.server).toBe(server);
+
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+  });
+
+  it('opens no remote server dialog during a launch', async () => {
+    const { handlers, session } = await launchInWindow();
+    session._selectRemoteServerUrl = jest.fn();
+    const click = () =>
+      handlers[EventTypeMain.CreateNewRemoteSession]({
+        sender: session._welcomeView.view.webContents
+      });
+    await click();
+    expect(session._selectRemoteServerUrl).not.toHaveBeenCalled();
+    session._isLaunching = false;
+    await click();
+    expect(session._selectRemoteServerUrl).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['during a launch', true, 'welcome', 0],
+    ['after a desktop has started', false, 'lab', 0],
+    ['on the welcome page', false, 'welcome', 1]
+  ])(
+    'handles a remote server that is chosen %s',
+    async (_when, isLaunching, content, connections) => {
+      const { send, session } = await launchInWindow();
+      session._isLaunching = isLaunching;
+      session._contentViewType = content;
+      session._createSessionForRemoteUrl = jest.fn();
+      const close = jest.fn();
+      const { webContents } = session._progressView.view.view;
+      session._remoteServerSelectDialog = { window: { webContents, close } };
+      await send(
+        EventTypeMain.SetRemoteServerOptions,
+        'https://example.org/lab'
+      );
+      expect(close).toHaveBeenCalled();
+      expect(session._createSessionForRemoteUrl).toHaveBeenCalledTimes(
+        connections
+      );
+    }
+  );
+
+  it('shows that the settings could not be read, and can launch again', async () => {
+    const {
+      launch,
+      launchAgain,
+      send,
+      session,
+      titles
+    } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval();
+    await Promise.all([cancelling, launch]);
+    const read = jest
+      .spyOn(WorkspaceSettings.prototype, 'read')
+      .mockImplementation(() => {
+        throw new Error('broken settings');
+      });
+    const showProgress = session._showProgressView;
+    const details: string[] = [];
+    session._showProgressView = (title: string, detail: string) => {
+      titles.push(title);
+      details.push(detail);
+    };
+    await launchAgain();
+    session._showProgressView = showProgress;
+    expect(titles[titles.length - 1]).toContain('Failed to create session');
+    expect(details[details.length - 1]).toContain('broken settings');
+    expect(details[details.length - 1]).toContain(
+      EventTypeMain.ShowWelcomeView
+    );
+    read.mockRestore();
+    expect(session.isLaunching).toBe(false);
+    (spawn as jest.Mock).mockClear();
+    void launchAgain();
+    await settle();
+    expect(spawn).toHaveBeenCalled();
+  });
+
   it('returns to one welcome page after each Cancel', async () => {
     const { launch, launchAgain, send, views } = await launchInWindow();
     const cancel = async (cancelled: Promise<void>) => {
