@@ -514,7 +514,7 @@ describe('ContainerConfigParser', () => {
           includeServerArgs: false
         })
         .join(' ');
-      expect(all).not.toContain('-E "chmod 777 /dev/fuse');
+      expect(all).not.toContain('-E "');
       expect(all).not.toContain('--FileContentsManager.delete_to_trash=False"');
     });
   });

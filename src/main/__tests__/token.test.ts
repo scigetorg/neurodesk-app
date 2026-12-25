@@ -110,6 +110,7 @@ onUnix('the token of a desktop', () => {
         });
     }
     const logged: string[] = [];
+    const shown: string[] = [];
     for (const level of ['debug', 'info', 'warn', 'error'] as const) {
       (log[level] as jest.Mock).mockImplementation((...parts: unknown[]) =>
         logged.push(parts.map(part => inspect(part)).join(' '))
@@ -121,9 +122,12 @@ onUnix('the token of a desktop', () => {
         containerConfigName: 'neurodesk',
         port: (jupyter.address() as AddressInfo).port
       } as any,
-      null
+      {
+        setChildProcessLog: (text: string) => shown.push(text),
+        setProgress: () => undefined
+      } as any
     );
-    return { server, logged };
+    return { server, logged, shown };
   }
 
   it.each(['docker', 'podman', 'tinyrange'])(
@@ -151,20 +155,63 @@ onUnix('the token of a desktop', () => {
     }
   );
 
-  it('is not in the messages of a failed start', async () => {
+  it('is handed over also if the temporary folder has a colon', async () => {
+    fs.mkdirSync(path.join(home, 'a:b'));
+    (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'a:b'));
+    await createServer('tinyrange').server.start();
+    const folder = path.dirname(launch.file);
+    expect(folder).not.toContain(':');
+    expect(launch.script).toContain(`--mount ${folder}:/run/sciget-launch `);
+    fs.rmdirSync(folder);
+  });
+
+  it('may stay behind without ending the desktop', async () => {
     isUp = false;
-    const { server, logged } = createServer('docker');
-    const failure = server.start().catch(error => String(error));
+    const { server, logged } = createServer('tinyrange');
+    const started = server.start();
     while (!launch) {
       await new Promise(resolve => setTimeout(resolve, 5));
     }
-    const link = `lab?token=${launch.env.JUPYTER_TOKEN}`;
-    child.stdout.emit('data', `out ${link}`);
-    child.stderr.emit('data', `err ${link}`);
-    child.emit('exit', 1, null);
-    const text = [await failure, ...logged].join('\n');
-    expect(text).toContain('out lab?token=<token>');
-    expect(text).toContain('err lab?token=<token>');
-    expect(text).not.toContain(launch.env.JUPYTER_TOKEN);
+    // A folder can't be deleted like a file.
+    const file = path.join(path.dirname(launch.file), 'token');
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    isUp = true;
+    await expect(started).resolves.toBeDefined();
+    expect(logged.join()).toContain('Could not delete');
   });
+
+  it('is deleted when a start fails', async () => {
+    isUp = false;
+    const failure = createServer('tinyrange').server.start();
+    failure.catch(() => undefined);
+    while (!launch) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    child.emit('exit', 1, null);
+    await expect(failure).rejects.toThrow();
+    expect(fs.readdirSync(path.dirname(launch.file))).toEqual(['launch.sh']);
+  });
+
+  it.each(['docker', 'tinyrange'])(
+    'is not in the messages of a failed start (%s)',
+    async engine => {
+      isUp = false;
+      const { server, logged, shown } = createServer(engine);
+      const failure = server.start().catch(error => String(error));
+      while (!launch) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      const link = `lab?token=${launch.env.JUPYTER_TOKEN}`;
+      child.stdout.emit('data', `out ${link}`);
+      child.stderr.emit('data', `panic: ${link}`);
+      child.emit('exit', 1, null);
+      const text = [await failure, ...logged, ...shown].join('\n');
+      expect(shown).toEqual([
+        'out lab?token=<token>',
+        'panic: lab?token=<token>'
+      ]);
+      expect(text).not.toContain(launch.env.JUPYTER_TOKEN);
+    }
+  );
 });

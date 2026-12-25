@@ -74,8 +74,21 @@ function waitForDeadline(deadline: { value: number }): Promise<boolean> {
 const TOKEN_FILE = 'token';
 
 /** Only this user can open the folder. */
-function createLaunchFolder(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'sciget_app'));
+function createLaunchFolder(isTinyRange: boolean): string {
+  const folder = os.tmpdir();
+  // TinyRange can't mount a path with a colon, except after a drive letter.
+  const isMountable =
+    !isTinyRange || process.platform === 'win32' || !folder.includes(':');
+  return fs.mkdtempSync(path.join(isMountable ? folder : '/tmp', 'sciget_app'));
+}
+
+/** A file that can't be deleted must not end a desktop that has started. */
+function removeLaunchFile(file: string): void {
+  try {
+    fs.rmSync(file, { force: true });
+  } catch (error) {
+    log.warn(`Could not delete ${file}: ${error}`);
+  }
 }
 
 /**
@@ -394,9 +407,12 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
+  // Only the default server arguments of TinyRange mount it.
+  const usedLaunchDirectory =
+    isTinyRange && !overrideDefaultServerArgs ? launchDirectory : '';
   const launchDir = isWin
-    ? launchDirectory.replace(/\\/g, '//')
-    : launchDirectory;
+    ? usedLaunchDirectory.replace(/\\/g, '//')
+    : usedLaunchDirectory;
   const hasDelayedExpansion =
     !isTinyRange ||
     `${tinyrangePath}${launchDir}${storageDir}${additionalDirectory}`.includes(
@@ -1000,7 +1016,7 @@ function createLaunchScript(
     `Additional directory diagnostics: raw="${serverInfo.serverArgs}" resolved="${additionalDirectory}" fsType="${additionalDirFsType}" isNfs=${isNfsAdditionalDirectory}`
   );
 
-  const launchDirectory = createLaunchFolder();
+  const launchDirectory = createLaunchFolder(isTinyRange);
   if (isTinyRange) {
     fs.writeFileSync(path.join(launchDirectory, TOKEN_FILE), `${token}\n`, {
       mode: 0o600
@@ -1229,6 +1245,7 @@ export class JupyterServer {
         //   )}`
         // );
 
+        const tokenPath = path.join(path.dirname(launchScriptPath), TOKEN_FILE);
         this._nbServer = execFile(launchScriptPath, execOptions);
 
         const deadline = { value: Date.now() + SERVER_LAUNCH_TIMEOUT };
@@ -1240,10 +1257,8 @@ export class JupyterServer {
           .then((up: boolean) => {
             if (up) {
               started = true;
-              fs.unlinkSync(launchScriptPath);
-              fs.rmSync(path.join(path.dirname(launchScriptPath), TOKEN_FILE), {
-                force: true
-              });
+              removeLaunchFile(launchScriptPath);
+              removeLaunchFile(tokenPath);
               log.debug('delete launchScriptPath', launchScriptPath);
               resolve(this._info);
             } else {
@@ -1266,9 +1281,10 @@ export class JupyterServer {
             reject(err);
           });
 
-        this._nbServer.stdout!.on('data', (data: string) => {
+        this._nbServer.stdout!.on('data', (output: string) => {
+          const data = hideToken(output);
           // console.debug(`stdout: ${data}`);
-          stdoutChunks = stdoutChunks.concat(hideToken(data));
+          stdoutChunks = stdoutChunks.concat(data);
           if (this._progressView) {
             this._progressView.setChildProcessLog(data);
           }
@@ -1287,14 +1303,15 @@ export class JupyterServer {
           }
         });
 
-        this._nbServer.stderr!.on('data', (data: string) => {
+        this._nbServer.stderr!.on('data', (output: string) => {
+          const data = hideToken(output);
           // console.debug(`stderr: ${data}`);
           if (data.includes('The input device is not a TTY.')) {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
           } else if (!data.includes('ERROR failed to dial vm port')) {
-            log.warn(`stderr: ${hideToken(data)}`);
-            stderrChunks = stderrChunks.concat(hideToken(data));
+            log.warn(`stderr: ${data}`);
+            stderrChunks = stderrChunks.concat(data);
             if (this._progressView) {
               this._progressView.setChildProcessLog(data);
             } else {
@@ -1308,7 +1325,7 @@ export class JupyterServer {
                 data.includes('FATAL') ||
                 data.includes('panic:'))
             ) {
-              log.error(`TinyRange fatal error detected: ${hideToken(data)}`);
+              log.error(`TinyRange fatal error detected: ${data}`);
               deadline.value = Date.now();
             }
           }
@@ -1327,6 +1344,7 @@ export class JupyterServer {
         });
 
         this._nbServer.on('exit', (code, signal) => {
+          removeLaunchFile(tokenPath);
           const _code: number | null = code;
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
