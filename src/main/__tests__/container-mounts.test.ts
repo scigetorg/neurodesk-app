@@ -46,7 +46,9 @@ describe('toJupyterPath', () => {
   });
 
   it.each([
-    ['c:\\Data\\sub folder\\a.ipynb', 'data/sub folder/a.ipynb'],
+    ['c:\\data\\sub folder\\a.ipynb', 'data/sub folder/a.ipynb'],
+    // Folders can differ by case only.
+    ['C:\\Data\\sub folder\\a.ipynb', undefined],
     ['D:\\data\\a.ipynb', undefined],
     ['C:\\a.ipynb', undefined]
   ])('maps the Windows path %s to %s', (file, expected) => {

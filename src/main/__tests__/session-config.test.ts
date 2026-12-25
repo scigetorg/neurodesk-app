@@ -74,17 +74,45 @@ describe('SessionConfig', () => {
         Buffer.from('.ipynb')
       ]);
       fs.writeFileSync(invalid, 'chosen');
-      fs.writeFileSync(at('\ufffd.ipynb'), 'other');
+      fs.writeFileSync(at('other.ipynb'), 'other');
+      fs.mkdirSync(at('folder'));
       fs.symlinkSync(invalid, at('via.ipynb'));
+      fs.symlinkSync(at('folder'), at('\ufffd'));
+      const choose = (args: any) =>
+        SessionConfig.createFromArgs({
+          $0: '',
+          _: [],
+          cwd: directory,
+          ...args
+        });
       try {
-        for (const name of ['via.ipynb', '\ufffd.ipynb']) {
-          const config = SessionConfig.createFromArgs({
-            _: [name],
-            $0: '',
-            cwd: directory
-          } as any);
-          expect(config?.filesToOpen).toEqual([]);
-          expect(config?.missing).toEqual([at(name)]);
+        // The name leads to another file, directly or through a link.
+        for (const add of [fs.writeFileSync, fs.symlinkSync] as any[]) {
+          const [from, to] = [at('other.ipynb'), at('\ufffd.ipynb')];
+          fs.rmSync(to, { force: true });
+          add === fs.symlinkSync ? add(from, to) : add(to, 'other');
+          for (const name of ['via.ipynb', '\ufffd.ipynb']) {
+            const config = choose({ _: [name] });
+            expect(config?.filesToOpen).toEqual([]);
+            expect(config?.missing).toEqual([at(name)]);
+          }
+        }
+        expect(choose({ workingDir: '\ufffd' })?.missing).toEqual([
+          at('\ufffd')
+        ]);
+        // An address that is not valid is no relative path.
+        const address = `file://${at('%FF.ipynb')}`;
+        fs.mkdirSync(path.dirname(`${directory}/${address}`), {
+          recursive: true
+        });
+        fs.writeFileSync(`${directory}/${address}`, 'other');
+        const cwd = process.cwd();
+        process.chdir(directory);
+        try {
+          expect(choose({ _: [address] })?.filesToOpen).toEqual([]);
+          expect(choose({ _: [address] })?.missing).toEqual([address]);
+        } finally {
+          process.chdir(cwd);
         }
       } finally {
         fs.rmSync(directory, { recursive: true });

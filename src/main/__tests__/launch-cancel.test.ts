@@ -356,6 +356,27 @@ describe('ending a launch', () => {
     await expect(other).resolves.toBeUndefined();
   });
 
+  it.each([EngineType.Docker, EngineType.Podman])(
+    'removes the container that the launch has marked (%s)',
+    async engineType => {
+      const server = createServer(engineType);
+      const started = expect(server.start()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      const [scriptPath] = (spawn as jest.Mock).mock.calls[0];
+      const labels = fs
+        .readFileSync(scriptPath, 'utf8')
+        .match(/--label sciget-launch-[0-9a-f]{32} /g);
+      expect(labels?.length).toBeGreaterThan(0);
+      const [label] = [...new Set(labels)].map(text => text.split(' ')[1]);
+      const stopped = server.stop();
+      expect(engine.mock.calls[0][0]).toContain(`"label=${label}"`);
+      finishRemoval();
+      await Promise.all([stopped, started]);
+    }
+  );
+
   it('stops only its own TinyRange processes', async () => {
     jest.spyOn(process, 'kill').mockReturnValue(true);
     mockChild.pid = 4242;

@@ -33,6 +33,10 @@ export function canonicalDirectory(
   }
 }
 
+function withUpperCaseDrive(filePath: string): string {
+  return filePath.replace(/^[a-z]:/, drive => drive.toUpperCase());
+}
+
 /**
  * The path under which Jupyter shows a host file or folder, or undefined when
  * the desktop cannot see it. Links are resolved first, because a link that
@@ -44,23 +48,31 @@ export function canonicalDirectory(
 export function toJupyterPath(
   hostPath: string,
   mounts: IContainerMount[],
-  hostPlatform: Pick<typeof path, 'isAbsolute' | 'relative' | 'sep'> = path,
+  hostPlatform: Pick<
+    typeof path,
+    'isAbsolute' | 'join' | 'relative' | 'sep'
+  > = path,
   realPath: (path: string) => string = fs.realpathSync.native
 ): string | undefined {
   for (const { hostDirectory, jupyterFolder, realDirectory } of mounts) {
     let relative: string;
+    let isInside: boolean;
     try {
       if (realDirectory && realPath(hostPath) !== hostPath) {
         return undefined;
       }
-      relative = realDirectory
-        ? hostPlatform.relative(realDirectory, hostPath)
-        : hostPlatform.relative(realPath(hostDirectory), realPath(hostPath));
+      const directory = realDirectory ?? realPath(hostDirectory);
+      const file = realDirectory ? hostPath : realPath(hostPath);
+      relative = hostPlatform.relative(directory, file);
+      // On Windows, relative() ignores case, but folders can differ by it.
+      isInside =
+        withUpperCaseDrive(hostPlatform.join(directory, relative)) ===
+        withUpperCaseDrive(file);
     } catch {
       continue;
     }
     const parts = relative.split(hostPlatform.sep).filter(Boolean);
-    if (parts[0] !== '..' && !hostPlatform.isAbsolute(relative)) {
+    if (isInside && parts[0] !== '..' && !hostPlatform.isAbsolute(relative)) {
       return [jupyterFolder, ...parts].join('/');
     }
   }

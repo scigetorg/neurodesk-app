@@ -134,6 +134,42 @@ describe('stopping when the app is killed', () => {
   }, 15000);
 });
 
+describe('removing the container', () => {
+  it.each([
+    ['cannot list it', 'ps', 'may still be running. engine is gone'],
+    ['cannot remove it', 'rm', 'may still be running. engine is gone'],
+    ['has none', 'none', undefined]
+  ])(
+    'reports when the engine %s',
+    async (_what, failing, message) => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'removal-'));
+      const engine = path.join(directory, 'engine.js');
+      fs.writeFileSync(
+        engine,
+        `if (process.argv[2] === '${failing}') {
+           console.error('engine is gone');
+           process.exit(1);
+         }
+         if (process.argv[2] === 'ps' && '${failing}' === 'rm') console.log('mine');`
+      );
+      const server = Object.create(JupyterServer.prototype);
+      server._info = { engine: `node "${engine}"`, containerName: 'test' };
+      server._launch = { label: 'this-launch' };
+      server._nbServer = {};
+      try {
+        if (message) {
+          await expect(server.stop()).rejects.toThrow(message);
+        } else {
+          await server.stop();
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true });
+      }
+    },
+    15000
+  );
+});
+
 (isWin ? describe.skip : describe)(
   'stopping after the script has ended',
   () => {

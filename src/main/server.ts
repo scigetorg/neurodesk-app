@@ -1510,9 +1510,12 @@ export class JupyterServer {
   private _removeContainer(endLauncher = ''): Promise<void> {
     const { engine } = this._info;
     const list = `${engine} ps -aq --filter "label=${this._launch?.label}"`;
+    // "for" does not pass on a failure of its command, and leaves the exit code
+    // of taskkill as it is when there is no container.
     const remove =
       process.platform === 'win32'
-        ? `${list} >NUL && (for /f %i in ('${list}') do ${engine} rm -f %i)`
+        ? `ver >NUL & for /f %i in ('${list} ^|^| echo failed') do ` +
+          `(if %i==failed (exit 1) else ${engine} rm -f %i)`
         : `ids=$(${list}) && { [ -z "$ids" ] || ${engine} rm -f $ids; }`;
     return new Promise<void>((resolve, reject) => {
       execFile(
@@ -1582,9 +1585,10 @@ export class JupyterServer {
     }
     const signal = (name: string) => `kill -${name} -- -${pid} 2>/dev/null`;
     // SIGKILL after 5 seconds, and one more second for its effect.
+    // Without LC_ALL, macOS can expect a decimal comma.
     return (
       `${signal('TERM')}; for i in {1..120}; do ${signal('0')} || break; ` +
-      `[ $i != 100 ] || ${signal('KILL')}; sleep 0.05; done; `
+      `[ $i != 100 ] || ${signal('KILL')}; LC_ALL=C sleep 0.05; done; `
     );
   }
 
