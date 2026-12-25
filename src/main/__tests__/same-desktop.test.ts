@@ -1,0 +1,131 @@
+/** A launch must not end a desktop that runs in another window. */
+import { EngineType, SettingType, userSettings } from '../config/settings';
+import { JupyterServer, JupyterServerFactory } from '../server';
+
+jest.mock('child_process', () => ({
+  ...jest.requireActual('child_process'),
+  execFile: jest.fn()
+}));
+import { execFile } from 'child_process';
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const options = { workingDirectory: '/', containerConfigName: 'neurodesk' };
+
+describe('two launches of one desktop', () => {
+  let removals: ((error?: Error) => void)[];
+  let factory: JupyterServerFactory;
+  let start: jest.SpyInstance;
+
+  beforeEach(() => {
+    removals = [];
+    (execFile as any).mockImplementation(
+      (_command: string, _options: any, callback: any) => {
+        removals.push(error => callback(error ?? null, '', ''));
+      }
+    );
+    start = jest
+      .spyOn(JupyterServer.prototype, 'start')
+      .mockImplementation(function (this: any) {
+        this._nbServer = {
+          kill: jest.fn(),
+          removeAllListeners: jest.fn()
+        };
+        this._info.containerName = 'neurodeskapp-1';
+        return new Promise(() => undefined);
+      });
+    factory = new JupyterServerFactory();
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('leaves a desktop alone that another window uses', async () => {
+    await factory.createServer(options);
+    await expect(factory.createServer(options)).rejects.toThrow(
+      'already running in another window'
+    );
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(removals).toHaveLength(0);
+  });
+
+  it('starts again only after the old container is removed', async () => {
+    const first = await factory.createServer(options);
+    first.server.stop();
+    const second = factory.createServer(options);
+    await flush();
+    expect(start).toHaveBeenCalledTimes(1);
+    removals[0]();
+    await second;
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets only one of two waiting launches go on', async () => {
+    const first = await factory.createServer(options);
+    first.server.stop();
+    const results = Promise.allSettled([
+      factory.createServer(options),
+      factory.createServer(options)
+    ]);
+    await flush();
+    removals[0]();
+    expect((await results).map(result => result.status).sort()).toEqual([
+      'fulfilled',
+      'rejected'
+    ]);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('repeats a failed removal, and says so when it fails again', async () => {
+    const first = await factory.createServer(options);
+    const stopped = first.server.stop();
+    removals[0](new Error('engine unavailable'));
+    await expect(stopped).rejects.toThrow('engine unavailable');
+
+    const second = factory.createServer(options);
+    await flush();
+    removals[1](new Error('still unavailable'));
+    await expect(second).rejects.toThrow('could not be removed');
+
+    const third = factory.createServer(options);
+    await flush();
+    removals[2]();
+    await third;
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the removal after a failed launch', async () => {
+    let fail: (error: Error) => void;
+    start.mockImplementationOnce(function (this: any) {
+      this._nbServer = { kill: jest.fn(), removeAllListeners: jest.fn() };
+      this._info.containerName = 'neurodeskapp-1';
+      return new Promise((_resolve, reject) => {
+        fail = error => {
+          this._serverStartFailed();
+          reject(error);
+        };
+      });
+    });
+    await factory.createServer(options);
+    fail(new Error('failed'));
+    const second = factory.createServer(options);
+    await flush();
+    expect(removals).toHaveLength(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    removals[0]();
+    await second;
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts all TinyRange desktops as one', async () => {
+    jest
+      .spyOn(userSettings, 'getValue')
+      .mockImplementation((key: SettingType) =>
+        key === SettingType.engineType ? EngineType.TinyRange : ''
+      );
+    const first = await factory.createServer(options);
+    first.server.info.engine = EngineType.TinyRange;
+    first.server.info.containerConfigName = 'other';
+    await expect(factory.createServer(options)).rejects.toThrow(
+      'already running in another window'
+    );
+  });
+});

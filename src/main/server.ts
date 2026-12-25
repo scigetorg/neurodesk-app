@@ -1165,71 +1165,98 @@ export class JupyterServer {
     }
     this._stopping = true;
 
-    this._stopServer = new Promise<void>((resolve, reject) => {
-      if (this._nbServer !== undefined) {
-        const removeContainer = (shell: string) => {
-          // Removing the container also stops Jupyter. An HTTP shutdown request
-          // here races with rm -f and can fail with "socket hang up".
-          execFile(
-            `${this._info.engine} rm -f ${this._info.containerName}`,
-            { shell, timeout: 10000 },
-            (error, _stdout, stderr) => {
-              if (
-                error &&
-                !/no such container|no container with name or ID/i.test(stderr)
-              ) {
-                reject(error);
-              } else {
-                resolve();
-              }
+    this._setStopServer(
+      new Promise<void>((resolve, reject) => {
+        if (this._nbServer !== undefined) {
+          const removeContainer = () => {
+            this._removeContainer().then(resolve, reject);
+          };
+          if (process.platform === 'win32') {
+            if (this._info.engine === EngineType.TinyRange) {
+              execFile('taskkill', ['/IM', 'tinyrange.exe', '/T', '/F'], {
+                shell: 'cmd.exe'
+              });
+              execFile(
+                'taskkill',
+                ['/IM', 'qemu-system-x86_64.exe', '/T', '/F'],
+                {
+                  shell: 'cmd.exe'
+                }
+              );
             }
-          );
-        };
-        if (process.platform === 'win32') {
-          if (this._info.engine === EngineType.TinyRange) {
-            execFile('taskkill', ['/IM', 'tinyrange.exe', '/T', '/F'], {
-              shell: 'cmd.exe'
-            });
             execFile(
               'taskkill',
-              ['/IM', 'qemu-system-x86_64.exe', '/T', '/F'],
+              ['/PID', String(this._nbServer.pid), '/T', '/F'],
               {
                 shell: 'cmd.exe'
               }
             );
-          }
-          execFile(
-            'taskkill',
-            ['/PID', String(this._nbServer.pid), '/T', '/F'],
-            {
-              shell: 'cmd.exe'
+            if (this._info.engine === EngineType.TinyRange) {
+              resolve();
+            } else {
+              removeContainer();
             }
-          );
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
           } else {
-            removeContainer('cmd.exe');
+            if (this._info.engine === EngineType.TinyRange) {
+              // Kill tinyrange and any QEMU processes it spawned
+              execFile(
+                `killall tinyrange 2>/dev/null; killall tinyrange_qemu 2>/dev/null; killall qemu-system-x86_64 2>/dev/null; killall qemu-system-aarch64 2>/dev/null`,
+                { shell: '/bin/bash' }
+              );
+            }
+            this._nbServer.kill();
+            if (this._info.engine === EngineType.TinyRange) {
+              resolve();
+            } else {
+              removeContainer();
+            }
           }
         } else {
-          if (this._info.engine === EngineType.TinyRange) {
-            // Kill tinyrange and any QEMU processes it spawned
-            execFile(
-              `killall tinyrange 2>/dev/null; killall tinyrange_qemu 2>/dev/null; killall qemu-system-x86_64 2>/dev/null; killall qemu-system-aarch64 2>/dev/null`,
-              { shell: '/bin/bash' }
-            );
-          }
-          this._nbServer.kill();
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
+          resolve();
+        }
+      })
+    );
+    return this._stopServer;
+  }
+
+  /** Whether the server is to end, because of stop() or a failed launch. */
+  get stopping(): boolean {
+    return this._stopping;
+  }
+
+  /** After a failure, the next stop() tries again. */
+  private _setStopServer(stopServer: Promise<void>): void {
+    this._stopServer = stopServer;
+    stopServer.catch(error => {
+      log.error('Failed to stop the desktop:', error);
+      this._stopServer = null;
+    });
+  }
+
+  /**
+   * Removing the container also stops Jupyter. An HTTP shutdown request here
+   * races with rm -f and can fail with "socket hang up".
+   */
+  private _removeContainer(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      execFile(
+        `${this._info.engine} rm -f ${this._info.containerName}`,
+        {
+          shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash',
+          timeout: 10000
+        },
+        (error, _stdout, stderr) => {
+          if (
+            error &&
+            !/no such container|no container with name or ID/i.test(stderr)
+          ) {
+            reject(error);
           } else {
-            removeContainer('/bin/bash');
+            resolve();
           }
         }
-      } else {
-        resolve();
-      }
+      );
     });
-    return this._stopServer;
   }
 
   get started(): Promise<boolean> {
@@ -1258,22 +1285,16 @@ export class JupyterServer {
     if (this._nbServer && !this._nbServer.killed) {
       this._nbServer.kill();
     }
-    // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
-      const engine = this._info.engine;
-      const container = this._info.containerName;
-      const rmCmd =
-        process.platform === 'win32'
-          ? `${engine} rm -f ${container}`
-          : `${
-              process.platform === 'linux' ? 'timeout 30 ' : ''
-            }${engine} rm -f ${container}`;
-      execFile(rmCmd, {
-        shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
-      });
+    // Remove the orphaned container without holding up the error message. The
+    // next launch waits for it, because its container gets the same name.
+    this._stopping = true;
+    if (!this._stopServer) {
+      this._setStopServer(
+        this._info.containerName && this._info.engine !== EngineType.TinyRange
+          ? this._removeContainer()
+          : Promise.resolve()
+      );
     }
-    // Server didn't start, resolve stop promise
-    this._stopServer = Promise.resolve();
   }
 
   private _cleanupListeners(): void {
@@ -1541,9 +1562,18 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
 
+    const unused = await this._findUnusedServer(opts);
+    // Nothing may wait between the last check and "used", or two launches that
+    // waited for the same desktop would both go on.
+    for (
+      let same = this._findSameDesktop(opts);
+      same;
+      same = this._findSameDesktop(opts)
+    ) {
+      await this._waitForEnd(same);
+    }
     item =
-      (await this._findUnusedServer(opts)) ||
-      this._createServer(opts, progressView);
+      unused && !unused.used ? unused : this._createServer(opts, progressView);
     item.used = true;
 
     item.server.start().catch(error => {
@@ -1592,13 +1622,15 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    *
    * @return a promise that is fulfilled when all servers are killed.
    */
-  killAllServers(): Promise<void[]> {
+  async killAllServers(): Promise<void[]> {
     // Get stop promises from all servers
     let stopPromises = this._servers.map(server => {
       return server.server.stop();
     });
     // Empty the server array.
     this._servers = [];
+    // One that fails must not end the wait for the others.
+    await Promise.allSettled(stopPromises);
     return Promise.all(stopPromises);
   }
 
@@ -1668,12 +1700,52 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     return count;
   }
 
+  /** A failed server stays in the list until its container is removed. */
   private _removeFailedServer(factoryId: number): void {
-    let idx = this._getServerIdx(factoryId);
-    if (idx < 0) {
-      return;
+    const item = this._servers.find(server => server.factoryId === factoryId);
+    item?.server.stop().then(
+      () => ArrayExt.removeFirstOf(this._servers, item),
+      () => undefined
+    );
+  }
+
+  /**
+   * A desktop that a launch would end: the launch removes the container that
+   * has its name, and TinyRange desktops share one disk.
+   */
+  private _findSameDesktop(
+    opts?: JupyterServer.IOptions
+  ): JupyterServerFactory.IFactoryItem | undefined {
+    const engine = userSettings.getValue(SettingType.engineType);
+    const nameOf = (configName?: string) =>
+      configName && requireContainerEntry(configName).containerName;
+    return this._servers.find(
+      ({ used, server: { info } }) =>
+        used &&
+        info.engine === engine &&
+        (engine === EngineType.TinyRange ||
+          nameOf(info.containerConfigName) ===
+            nameOf(opts?.containerConfigName))
+    );
+  }
+
+  /** Wait for a desktop that is ending. One that runs is left alone. */
+  private async _waitForEnd(
+    item: JupyterServerFactory.IFactoryItem
+  ): Promise<void> {
+    if (!item.server.stopping) {
+      throw new Error(
+        'This desktop is already running in another window. Close it there before you start it here.'
+      );
     }
-    ArrayExt.removeAt(this._servers, idx);
+    try {
+      await item.server.stop();
+    } catch (error) {
+      throw new Error(
+        `The previous desktop could not be removed, so it may still be running. ${error}`
+      );
+    }
+    ArrayExt.removeFirstOf(this._servers, item);
   }
 
   private _getServerIdx(factoryId: number): number {

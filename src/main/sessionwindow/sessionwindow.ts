@@ -226,6 +226,15 @@ export class SessionWindow implements IDisposable {
 
       try {
         await this._server.server.stop();
+      } catch (error) {
+        // The next launch of this desktop tries again.
+        if (!this._window.isDestroyed()) {
+          dialog.showMessageBox({
+            type: 'error',
+            message: 'The desktop could not be stopped',
+            detail: `It may still be running. ${error}`
+          });
+        }
       } finally {
         this._server = null;
         if (this._labView) {
