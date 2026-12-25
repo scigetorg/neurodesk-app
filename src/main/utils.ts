@@ -34,7 +34,12 @@ export function getUserHomeDir(): string {
   return app.getPath('home');
 }
 
-const QUOTED = /^(["'])(.+)\1$/;
+// Spaces before the path were left to the shell too.
+const QUOTED = /^[ \t]*(["'])(.+)\1$/;
+
+function withoutQuotes(setting: string): string {
+  return setting.replace(QUOTED, '$2').replace(/^[ \t]+/, '');
+}
 
 function homeAtStart(): RegExp {
   return process.platform === 'win32'
@@ -47,9 +52,7 @@ function homeAtStart(): RegExp {
  * Version 2.2.3 left both to the shell.
  */
 export function expandHome(setting: string): string {
-  return setting
-    .replace(QUOTED, '$2')
-    .replace(homeAtStart(), () => getUserHomeDir());
+  return withoutQuotes(setting).replace(homeAtStart(), () => getUserHomeDir());
 }
 
 /**
@@ -65,10 +68,13 @@ export function hasOtherHome(
     .filter(name => (isWin ? /^USERPROFILE$/i : /^HOME$/).test(name))
     .map(name => variables[name]);
   return (
-    homeAtStart().test(setting.replace(QUOTED, '$2')) &&
-    homes.some(home => path.resolve(home || '/') !== getUserHomeDir())
+    homeAtStart().test(withoutQuotes(setting)) &&
+    homes.some(home => home !== getUserHomeDir())
   );
 }
+
+/** Names that earlier versions replaced in a storage setting too. */
+const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
 
 /**
  * A sign in a storage setting for which the shell of version 2.2.3 may have
@@ -77,11 +83,11 @@ export function hasOtherHome(
  */
 export function findShellSign(setting: string): string {
   const quote = QUOTED.exec(setting)?.[1];
-  const path = setting.replace(QUOTED, '$2');
+  const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
   let signs: RegExp;
   if (process.platform === 'win32') {
-    signs = quote === '"' ? /["%!\r\n]/ : /["%!^\r\n]/;
+    signs = /["%!^\r\n]|\$(?=[$&`'])/;
   } else if (quote === "'") {
     signs = /['\r\n]|\$(?=[$&`])/;
   } else if (quote === '"') {
@@ -93,7 +99,7 @@ export function findShellSign(setting: string): string {
       return '~';
     }
   }
-  return signs.exec(name)?.[0] ?? '';
+  return (signs.exec(name) ?? PLACEHOLDER.exec(name))?.[0] ?? '';
 }
 
 /** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */
@@ -123,6 +129,49 @@ export function findDirectory(setting: string): string {
     return isSame && fs.statSync(found).isDirectory() ? found : '';
   } catch {
     return '';
+  }
+}
+
+/**
+ * The folder without "..", or '' if it isn't clear which one is meant: for
+ * "link/.." the engines drop both, the system follows the link first. A step
+ * that doesn't exist yet can be no link.
+ */
+export function dropParentSteps(folder: string): string {
+  if (!hasParentStep(folder)) {
+    return folder;
+  }
+  if (!path.isAbsolute(folder)) {
+    return '';
+  }
+  if (process.platform === 'win32') {
+    return path.normalize(folder);
+  }
+  let clean = '/';
+  for (const step of folder.split('/')) {
+    if (step !== '..') {
+      clean = path.join(clean, step);
+      continue;
+    }
+    const parent = path.dirname(clean);
+    const found = findDirectory(parent);
+    if (
+      !isMissing(clean) &&
+      (!found || findDirectory(`${clean}/..`) !== found)
+    ) {
+      return '';
+    }
+    clean = parent;
+  }
+  return clean;
+}
+
+function isMissing(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
 }
 

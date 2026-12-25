@@ -18,11 +18,11 @@ import * as fs from 'fs';
 import {
   clearSession,
   customRelaunch,
+  dropParentSteps,
   expandHome,
   findDirectory,
   findShellSign,
   hasOtherHome,
-  hasParentStep,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -273,10 +273,10 @@ function createNeurodesktopStorage() {
   if (!setting) {
     return;
   }
-  const storagePath = getNeurodesktopStoragePath();
+  const storagePath = dropParentSteps(getNeurodesktopStoragePath());
   // The launch refuses settings that can mean two folders.
   const isClear =
-    !hasParentStep(storagePath) &&
+    storagePath &&
     !findShellSign(setting) &&
     !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
   if (isClear && !fs.existsSync(storagePath)) {

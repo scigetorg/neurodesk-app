@@ -12,14 +12,13 @@ import { IDisposable } from './tokens';
 import {
   createDirectory,
   describeRefusedDirectory,
+  dropParentSteps,
   expandHome,
   findAdditionalDirectory,
-  findDirectory,
   findShellSign,
   getFreePort,
   getUserDataDir,
   hasOtherHome,
-  hasParentStep,
   holdsHome
 } from './utils';
 
@@ -677,6 +676,9 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
   return variables;
 }
 
+const DISK_MARKER =
+  'SciGet App empties the "persist" folder next to this file at each start.\n';
+
 /**
  * The disk with the desktop's home folder starts empty at each launch, unless
  * version 2.2.3 kept it for this setting. A disk is deleted only if the launch
@@ -690,12 +692,23 @@ function prepareTinyRangeDisk(
   const buildDir = path.join(storageDirectory, 'build');
   const disk = path.join(buildDir, 'persist');
   const marker = path.join(buildDir, 'persist-starts-empty');
+  let keptDisk = '';
+  let foundText = '';
+  if (fs.existsSync(marker)) {
+    try {
+      foundText = fs.readFileSync(marker, 'utf8');
+    } catch {
+      foundText = 'unknown';
+    }
+  }
+  const isOwnMarker = foundText === DISK_MARKER;
   if (!startsEmpty) {
-    fs.rmSync(marker, { force: true });
+    if (isOwnMarker) {
+      fs.rmSync(marker);
+    }
     return '';
   }
-  let keptDisk = '';
-  if (fs.existsSync(marker)) {
+  if (isOwnMarker) {
     fs.rmSync(disk, { recursive: true, force: true });
     log.info(`Removed the TinyRange disk: ${disk}`);
   } else if (fs.existsSync(disk)) {
@@ -703,7 +716,9 @@ function prepareTinyRangeDisk(
     fs.renameSync(disk, keptDisk);
   }
   fs.mkdirSync(buildDir, { recursive: true });
-  fs.writeFileSync(marker, '');
+  if (!fs.existsSync(marker)) {
+    fs.writeFileSync(marker, DISK_MARKER);
+  }
   return keptDisk;
 }
 
@@ -733,11 +748,7 @@ function checkStorageSigns(
   }
 }
 
-/**
- * The storage folder that the user chose. "link/.." can mean two folders: the
- * engines drop it before they follow the link, the system does so afterwards.
- * Such a path is used only if both are the same folder.
- */
+/** The storage folder that the user chose. Its path must be clear. */
 function findStorageDirectory(
   setting: string,
   defaultFolder: string,
@@ -745,17 +756,13 @@ function findStorageDirectory(
 ): string {
   const folder = expandHome(setting);
   checkStorageSigns(setting, defaultFolder, serverEnvVars);
-  if (!hasParentStep(folder)) {
-    return folder;
-  }
-  const normalized = path.normalize(folder);
-  const found = findDirectory(folder);
-  if (!found || found !== findDirectory(normalized)) {
+  const clear = folder && dropParentSteps(folder);
+  if (folder && !clear) {
     throw new Error(
       `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
     );
   }
-  return normalized;
+  return clear;
 }
 
 /** Docker and Podman read a ":" in a folder name as the end of the name. */

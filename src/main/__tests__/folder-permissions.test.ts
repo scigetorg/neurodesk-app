@@ -260,6 +260,10 @@ onLinux('folders of a launch', () => {
           'name another home folder'
         );
         expect(execSync).not.toHaveBeenCalled();
+        env.HOME = `${at('deep')}/..`;
+        await expect(launch(engine, { storage, env })).rejects.toThrow(
+          'name another home folder'
+        );
         await launch(engine, { storage: at('project'), env });
         script = '';
         await launch(engine, { storage: '~/project', env: { HOME: home } });
@@ -297,25 +301,43 @@ onLinux('folders of a launch', () => {
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
 
+    it('leaves a file alone that only has the name of the marker', async () => {
+      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+      fs.writeFileSync(at('project/build/persist/old'), '');
+      const notes = at('project/build/persist-starts-empty');
+      fs.writeFileSync(notes, 'existing notes');
+      await launch(engine, { storage: at('project') });
+      await launch(engine, { storage: '~/project' });
+      expect(fs.readFileSync(notes, 'utf8')).toBe('existing notes');
+      const disks = fs
+        .readdirSync(at('project/build'))
+        .filter(name => fs.existsSync(at(`project/build/${name}/old`)));
+      expect(disks).toHaveLength(1);
+    });
+
     it.each(['""', "''"])('refuses %s as a folder', async storage => {
       await expect(launch(engine, { storage })).rejects.toThrow(
         "can't be used"
       );
     });
 
-    it.each(['my\\ data', '"my data"/project', '$MY_FOLDER', '`id`', "a'b'c"])(
-      'refuses %s, which older versions read differently',
-      async name => {
-        const folder = at(name);
-        fs.mkdirSync(`${folder}/build/persist`, { recursive: true });
-        (execSync as jest.Mock).mockClear();
-        await expect(launch(engine, { storage: folder })).rejects.toThrow(
-          "can't be used"
-        );
-        expect(execSync).not.toHaveBeenCalled();
-        expect(fs.existsSync(`${folder}/build/persist`)).toBe(true);
-      }
-    );
+    it.each([
+      '{storageMount}',
+      'my\\ data',
+      '"my data"/project',
+      '$MY_FOLDER',
+      '`id`',
+      "a'b'c"
+    ])('refuses %s, which older versions read differently', async name => {
+      const folder = at(name);
+      fs.mkdirSync(`${folder}/build/persist`, { recursive: true });
+      (execSync as jest.Mock).mockClear();
+      await expect(launch(engine, { storage: folder })).rejects.toThrow(
+        "can't be used"
+      );
+      expect(execSync).not.toHaveBeenCalled();
+      expect(fs.existsSync(`${folder}/build/persist`)).toBe(true);
+    });
 
     it('refuses the home folder of another user', async () => {
       await expect(launch(engine, { storage: '~root' })).rejects.toThrow(
@@ -352,12 +374,26 @@ onLinux('folders of a launch', () => {
       }
     );
 
+    it.each(['project/../new', 'gone/../new', 'project/private/../../new'])(
+      'uses the new storage folder %s',
+      async storage => {
+        await launch(engine, { storage: `${home}/${storage}` });
+        expect(script.replace(/"/g, '')).toContain(
+          `${at('new')}:/neurodesktop-storage`
+        );
+      }
+    );
+
     it('uses a storage path with ".." only if its folder is clear', async () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
       }
       (execSync as jest.Mock).mockClear();
-      for (const storage of [`${at('deep')}/..`, `${at('gone')}/../gone`]) {
+      for (const storage of [
+        `${at('deep')}/..`,
+        `${at('gone')}/../deep/../new`,
+        `${at('project/notes.txt')}/../new`
+      ]) {
         await expect(launch(engine, { storage })).rejects.toThrow(
           "can't be used"
         );
@@ -566,7 +602,9 @@ describe('an old storage setting on Windows', () => {
     ["C:\\Anna's data", "C:\\Anna's data", ''],
     ['%UserProfile%\\data', 'C:\\Users\\me\\data', ''],
     ['C:\\$x `y', 'C:\\$x `y', ''],
-    ['"C:\\a^b"', 'C:\\a^b', ''],
+    ['"C:\\a^b"', 'C:\\a^b', '^'],
+    ['C:\\a$$b', 'C:\\a$$b', '$'],
+    [' "C:\\data"', 'C:\\data', ''],
     ['C:\\a"&calc&"b', 'C:\\a"&calc&"b', '"'],
     ['%DATA%\\x', '%DATA%\\x', '%'],
     ['C:\\a^b', 'C:\\a^b', '^'],
@@ -625,6 +663,9 @@ onLinux('an old storage setting', () => {
     ['/d/a!b', '/d/a!b'],
     ['/d/a%b', '/d/a%b'],
     ['/d/a^b', '/d/a^b'],
+    [' \t/d/ab', '/d/ab'],
+    [' "/d/a b"', '/d/a b'],
+    ['/d/{port}', '/d/{port}'],
     ['/d/a{b,c}', null],
     ['"/d/Anna\'s data"', "/d/Anna's data"],
     ['"/d/a\\b"', '/d/a\\b'],
