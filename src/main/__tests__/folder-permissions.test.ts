@@ -15,6 +15,7 @@ jest.mock('os', () => ({
   homedir: jest.fn(() => '/nonexistent')
 }));
 
+jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
 
 import { execFile, execFileSync, execSync } from 'child_process';
@@ -30,13 +31,16 @@ import {
   WorkspaceSettings
 } from '../config/settings';
 import * as containerCatalog from '../config/catalogInstance';
+import { ContainerConfigParser } from '../config/containerConfigParser';
 import { showNotice } from '../noticedialog/noticedialog';
-import { JupyterServer } from '../server';
+import { generateLaunchScript, JupyterServer } from '../server';
+import { buildScrubList, scrubString } from '../telemetry';
 import {
   createDirectory,
   expandHome,
   findShellSign,
-  hasParentStep
+  hasParentStep,
+  writtenForms
 } from '../utils';
 
 const getUserSetting = userSettings.getValue;
@@ -135,6 +139,29 @@ onLinux('folders of a launch', () => {
     ['', '.ssh', 'project', 'project/private', 'project/notes.txt'].map(name =>
       mode(name)
     );
+
+  it.each(engines)(
+    'leaves no folder name in an error report (%s)',
+    async engine => {
+      const names = [`Smith $pay \`x\` \\y "z" O'Brien`, 'Smith $cost \\y "z"'];
+      names.forEach(name => fs.mkdirSync(at(name), { mode: 0o700 }));
+      const lines: string[] = [];
+      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+        jest
+          .spyOn(log, level)
+          .mockImplementation((...args) => lines.push(args.join(' ')) as any);
+      }
+      await launch(engine, {
+        additional: at(names[0]),
+        storage: `'${at(names[1])}'`
+      });
+      const report = [script, ...lines].join('\n');
+      expect(report).toContain('Smith');
+      const list = buildScrubList();
+      // The part inside the home folder is private too.
+      expect(scrubString(report, list)).not.toMatch(/Smith|Brien|cost/);
+    }
+  );
 
   describe.each(engines)('with %s', engine => {
     it.each([
@@ -624,6 +651,47 @@ describe('an old storage setting on Windows', () => {
     expect(findShellSign(setting, 'docker')).toBe(sign);
   });
 
+  it.each([
+    ['tinyrange', '"C:\\a^b"', '', ''],
+    ['tinyrange', '"C:\\a^b"', 'C:\\data', ''],
+    ['tinyrange', '"C:\\a^b"', 'C:\\data!', '^'],
+    ['tinyrange', 'C:\\a^b', '', '^'],
+    ['docker', '"C:\\a^b"', '', '^'],
+    ['podman', '"C:\\a^b"', '', '^']
+  ])(
+    'keeps a quoted "^" where cmd did (%s, %s, %s)',
+    (engine, setting, additional, sign) => {
+      expect(findShellSign(setting, engine, additional)).toBe(sign);
+    }
+  );
+
+  it.each(['docker', 'tinyrange'])(
+    'is found in each form that a script has (%s)',
+    engine => {
+      const folders = ['D:\\Smith 50%!^x', 'D:\\Smith\\pay^%'];
+      const script = generateLaunchScript({
+        parser: new ContainerConfigParser(
+          path.join(__dirname, '../config/baseContainerConfig.yml'),
+          containerCatalog.requireContainerEntry('neurodesk')
+        ),
+        engineType: engine as any,
+        platform: 'win32',
+        port: 1,
+        token: 't',
+        cvmfsMode: 'false',
+        osVersion: '',
+        tinyrangePath: 'tinyrange',
+        containerName: 'n',
+        storageDirectory: folders[0],
+        additionalDirectory: folders[1]
+      });
+      expect(script).toContain('Smith');
+      expect(scrubString(script, folders.flatMap(writtenForms))).not.toContain(
+        'Smith'
+      );
+    }
+  );
+
   it('may be in a home folder with any name', () => {
     jest.spyOn(app, 'getPath').mockReturnValue('C:\\Users\\50% me!^');
     expect(findShellSign('~\\data', 'docker')).toBe('');
@@ -714,6 +782,22 @@ onLinux('an old storage setting', () => {
     const isSame = before === null || expandHome(setting) === before;
     expect(findShellSign(setting, 'docker') === '').toBe(isSame);
     jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['/d/a{1..1}', '{1..1}'],
+    ['/d/a{0..4294967296}', '{0..4294967296}'],
+    ['/d/a{0..4294967295}', ''],
+    ['/d/a{1..2..5}', ''],
+    ['/d/a{99999999999999999999..99999999999999999999}', '']
+  ])('is read as by bash 3.2 on macOS (%s)', (setting, sign) => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      expect(findShellSign(setting, 'docker')).toBe(sign);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
   });
 
   it('is refused only with TinyRange if that used another build folder', () => {

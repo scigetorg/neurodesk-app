@@ -100,7 +100,12 @@ function findOneWordRange(name: string): string {
       value => BigInt.asIntN(64, value) === value
     );
     const size = (value: bigint) => (value < 0 ? -value : value);
-    if (isShort && (from === to || size(by) > size(to - from))) {
+    // The bash of macOS then goes on with 32 bits.
+    const isOne =
+      process.platform === 'darwin'
+        ? BigInt.asIntN(32, from) === BigInt.asIntN(32, to)
+        : from === to || size(by) > size(to - from);
+    if (isShort && isOne) {
       return range;
     }
   }
@@ -114,14 +119,26 @@ const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|ma
  * A sign in a storage setting for which the shell of version 2.2.3 may have
  * found another folder. '' if that version used the name as it is, or could not
  * start with it at all. The name of the home folder was never read.
+ *
+ * @param additionalDirectory the setting that was in the same line of the script
  */
-export function findShellSign(setting: string, engine: string): string {
+export function findShellSign(
+  setting: string,
+  engine: string,
+  additionalDirectory = ''
+): string {
   const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
   let signs: RegExp;
   if (process.platform === 'win32') {
-    signs = /["%!^\r\n]|\$(?=[$&`'])/;
+    // cmd keeps a quoted "^", but reads it again in a line with a "!". For
+    // Docker and Podman, that line always had one.
+    const isKept =
+      quote === '"' &&
+      engine === 'tinyrange' &&
+      !additionalDirectory?.includes('!');
+    signs = isKept ? /["%!\r\n]|\$(?=[$&`'])/ : /["%!^\r\n]|\$(?=[$&`'])/;
   } else if (quote === "'") {
     signs = /'|\$(?=[$&`])/;
   } else if (quote === '"') {
@@ -142,6 +159,39 @@ export function findShellSign(setting: string, engine: string): string {
   return !sign && engine === 'tinyrange' && name.includes('{storageDir}')
     ? '{storageDir}'
     : sign;
+}
+
+/** Text for between double quotes in the launch script. */
+export function escapeForScript(
+  text: string,
+  isWin: boolean,
+  hasDelayedExpansion: boolean
+): string {
+  if (!isWin) {
+    return text.replace(/[\\"$`]/g, '\\$&');
+  }
+  const escaped = text.replace(/%/g, '%%');
+  // cmd reads "!" and "^" a second time, but only in a command with a "!".
+  return hasDelayedExpansion ? escaped.replace(/[\^!]/g, '^$&') : escaped;
+}
+
+/** Text as one word of bash. */
+export function quoteForShell(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+/** The path as it is, and each way in which a launch writes it. */
+export function writtenForms(folder: string): string[] {
+  const isWin = process.platform === 'win32';
+  const paths = isWin
+    ? [folder, folder.replace(/\\/g, '/'), folder.replace(/\\/g, '//')]
+    : [folder];
+  return paths.flatMap(text => [
+    text,
+    escapeForScript(text, isWin, false),
+    escapeForScript(text, isWin, true),
+    quoteForShell(text).slice(1, -1)
+  ]);
 }
 
 /** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */

@@ -9,7 +9,8 @@ import {
   findAdditionalDirectory,
   findDirectory,
   getLogFilePath,
-  getUserHomeDir
+  getUserHomeDir,
+  writtenForms
 } from './utils';
 import { SettingType, TelemetryConsent, userSettings } from './config/settings';
 import { getNeurodesktopStoragePath } from './app';
@@ -386,7 +387,7 @@ export function buildScrubList(): string[] {
 
   // Replace nested paths before the folder that holds them.
   // Without "/", which is in every path.
-  return scrubList
+  return [...new Set(scrubList.flatMap(writtenForms))]
     .filter(folder => folder.length > 1)
     .sort((a, b) => b.length - a.length);
 }

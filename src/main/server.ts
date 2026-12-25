@@ -13,13 +13,15 @@ import {
   createDirectory,
   describeRefusedDirectory,
   dropParentSteps,
+  escapeForScript,
   expandHome,
   findAdditionalDirectory,
   findShellSign,
   getFreePort,
   getUserDataDir,
   hasOtherHome,
-  holdsHome
+  holdsHome,
+  quoteForShell
 } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
@@ -342,20 +344,6 @@ export function formatContainerError(
     .filter(Boolean)
     .join('\n');
   return details ? `${prefix}:\n${details}` : prefix;
-}
-
-/** Text for between double quotes in the launch script. */
-function escapeForScript(
-  text: string,
-  isWin: boolean,
-  hasDelayedExpansion: boolean
-): string {
-  if (!isWin) {
-    return text.replace(/[\\"$`]/g, '\\$&');
-  }
-  const escaped = text.replace(/%/g, '%%');
-  // cmd reads "!" and "^" a second time, but only in a command with a "!".
-  return hasDelayedExpansion ? escaped.replace(/[\^!]/g, '^$&') : escaped;
 }
 
 /**
@@ -748,10 +736,10 @@ function engineEnv(serverEnvVars: KeyValueMap): NodeJS.ProcessEnv {
 function checkStorageSigns(
   setting: string,
   defaultFolder: string,
-  serverEnvVars: KeyValueMap,
+  serverInfo: JupyterServer.IInfo,
   engine: EngineType
 ): void {
-  if (hasOtherHome(setting, serverEnvVars)) {
+  if (hasOtherHome(setting, serverInfo.serverEnvVars)) {
     throw new Error(
       `The storage directory "${setting}" can't be used, because the environment variables in the settings name another home folder. Open the settings and enter the full path of the folder.`
     );
@@ -761,7 +749,7 @@ function checkStorageSigns(
       `The storage directory "${setting}" can't be used, because it names no folder. Open the settings and enter the full path of a folder, or leave the field empty for the default folder.`
     );
   }
-  const sign = findShellSign(setting, engine);
+  const sign = findShellSign(setting, engine, serverInfo.serverArgs);
   if (sign && expandHome(setting) !== defaultFolder) {
     throw new Error(
       `The storage directory "${setting}" can't be used because of the sign ${
@@ -775,11 +763,11 @@ function checkStorageSigns(
 function findStorageDirectory(
   setting: string,
   defaultFolder: string,
-  serverEnvVars: KeyValueMap,
+  serverInfo: JupyterServer.IInfo,
   engine: EngineType
 ): string {
   const folder = expandHome(setting);
-  checkStorageSigns(setting, defaultFolder, serverEnvVars, engine);
+  checkStorageSigns(setting, defaultFolder, serverInfo, engine);
   const clear = folder && dropParentSteps(folder);
   if (folder && !clear) {
     throw new Error(
@@ -840,10 +828,6 @@ function describeClosedFolder(folder: string, engineType: EngineType): string {
   return `${problem} The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
-}
-
-function quoteForShell(text: string): string {
-  return `'${text.replace(/'/g, "'\\''")}'`;
 }
 
 const shownNotices = new Set<string>();
@@ -912,7 +896,7 @@ function createLaunchScript(
     ? findStorageDirectory(
         customStorageDirectory,
         defaultFolder,
-        serverInfo.serverEnvVars,
+        serverInfo,
         engineType
       )
     : defaultFolder;
