@@ -1925,7 +1925,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   private _findSameDesktop(
     opts?: JupyterServer.IOptions
   ): JupyterServerFactory.IFactoryItem | undefined {
-    const engine = userSettings.getValue(SettingType.engineType);
+    // Read as the launch reads it: the file can change while the app runs.
+    const engine = new WorkspaceSettings(
+      opts?.workingDirectory || userSettings.resolvedWorkingDirectory
+    ).getValue(SettingType.engineType);
     const name = this._getDesktopName(opts);
     return this._servers.find(
       ({ desktopName, used, server: { info } }) =>

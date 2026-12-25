@@ -1,5 +1,13 @@
 /** A launch must not end a desktop that runs in another window. */
-import { EngineType, SettingType, userSettings } from '../config/settings';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  EngineType,
+  SettingType,
+  UserSettings,
+  userSettings
+} from '../config/settings';
 import * as containerCatalog from '../config/catalogInstance';
 import { JupyterServer, JupyterServerFactory } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
@@ -18,8 +26,18 @@ describe('two launches of one desktop', () => {
   let removals: ((error?: Error) => void)[];
   let factory: JupyterServerFactory;
   let start: jest.SpyInstance;
+  let folder: string;
+  const writeSettings = (settings: any) =>
+    fs.writeFileSync(
+      path.join(folder, 'settings.json'),
+      JSON.stringify(settings)
+    );
 
   beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'same-desktop-'));
+    jest
+      .spyOn(UserSettings.prototype as any, '_getUserSettingsPath')
+      .mockImplementation(() => path.join(folder, 'settings.json'));
     removals = [];
     (execFile as any).mockImplementation(
       (_command: string, _options: any, callback: any) => {
@@ -39,7 +57,10 @@ describe('two launches of one desktop', () => {
     factory = new JupyterServerFactory();
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(folder, { recursive: true });
+  });
 
   it('leaves a desktop alone that another window uses', async () => {
     await factory.createServer(options);
@@ -147,6 +168,21 @@ describe('two launches of one desktop', () => {
     ).rejects.toThrow('already running in another window');
   });
 
+  it('goes by the engine in the settings file, as the launch does', async () => {
+    await factory.createServer(options);
+    writeSettings({ engineType: EngineType.Podman });
+    expect(userSettings.getValue(SettingType.engineType)).toBe(
+      EngineType.Docker
+    );
+
+    const other = await factory.createServer(options);
+    expect(other.server.info.engine).toBe(EngineType.Podman);
+    await expect(factory.createServer(options)).rejects.toThrow(
+      'already running in another window'
+    );
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('lets only one of two waiting launches go on', async () => {
     const first = await factory.createServer(options);
     first.server.stop();
@@ -205,13 +241,8 @@ describe('two launches of one desktop', () => {
   });
 
   it('counts all TinyRange desktops as one', async () => {
-    jest
-      .spyOn(userSettings, 'getValue')
-      .mockImplementation((key: SettingType) =>
-        key === SettingType.engineType ? EngineType.TinyRange : ''
-      );
+    writeSettings({ engineType: EngineType.TinyRange });
     const first = await factory.createServer(options);
-    first.server.info.engine = EngineType.TinyRange;
     first.server.info.containerConfigName = 'other';
     await expect(factory.createServer(options)).rejects.toThrow(
       'already running in another window'
