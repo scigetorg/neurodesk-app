@@ -2,7 +2,8 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 
 const mockChild = Object.assign(new EventEmitter(), {
-  pid: 4242,
+  // No real process group may get a signal from a test.
+  pid: undefined as number | undefined,
   stdin: new PassThrough(),
   stdout: new PassThrough(),
   stderr: new PassThrough(),
@@ -356,7 +357,8 @@ describe('ending a launch', () => {
   });
 
   it('stops only its own TinyRange processes', async () => {
-    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(false as any);
+    mockChild.pid = 4242;
     const server = createServer(EngineType.TinyRange);
     const started = expect(server.start()).rejects.toThrow(
       LaunchCancelledError
@@ -365,7 +367,8 @@ describe('ending a launch', () => {
     await server.stop();
     await started;
     expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(true);
-    expect(kill.mock.calls).toEqual([[-mockChild.pid]]);
+    mockChild.pid = undefined;
+    expect(kill.mock.calls).toEqual([[-4242, 'SIGTERM']]);
     expect(engine).not.toHaveBeenCalled();
   });
 });

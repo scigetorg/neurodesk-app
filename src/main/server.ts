@@ -39,6 +39,7 @@ export { getDefaultStorageDirectory } from './config/storageMount';
 
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds, excludes the image download
 const PULL_STALL_TIMEOUT = 10 * 60000; // milliseconds without any new data
+const LAUNCHER_KILL_TIMEOUT = 5000; // milliseconds to wait for the launch script to end
 const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
@@ -334,6 +335,20 @@ export function resolveContainerName(
   return containerName;
 }
 
+/** Text for between double quotes in the launch script. */
+function escapeForScript(
+  text: string,
+  isWin: boolean,
+  hasDelayedExpansion: boolean
+): string {
+  if (!isWin) {
+    return text.replace(/[\\"$`]/g, '\\$&');
+  }
+  const escaped = text.replace(/%/g, '%%');
+  // cmd reads "!" and "^" a second time, but only in a command with a "!".
+  return hasDelayedExpansion ? escaped.replace(/[\^!]/g, '^$&') : escaped;
+}
+
 /**
  * Pure function that generates the launch script content.
  *
@@ -385,10 +400,16 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  const buildDir = `${storageDir}/build`;
-  const additionalDir = isWin
-    ? additionalDirectory.replace(/\\/g, '/')
-    : additionalDirectory;
+  const hasDelayedExpansion =
+    !isTinyRange || `${storageDir}${additionalDirectory}`.includes('!');
+  const escape = (text: string) =>
+    escapeForScript(text, isWin, hasDelayedExpansion);
+  const quoteIfNeeded = (text: string) =>
+    /^[\w@+=:,./~-]*$/.test(text) ? text : `"${escape(text)}"`;
+  // Already escaped, for between double quotes.
+  const additionalDir = escape(
+    isWin ? additionalDirectory.replace(/\\/g, '/') : additionalDirectory
+  );
 
   // Docker and Podman publish the host port onto the container's fixed
   // Jupyter port; TinyRange forwards the host port and serves on it directly.
@@ -412,8 +433,8 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     cvmfsDisable: cvmfsMode,
     tinyrangePath,
     containerName,
-    buildDir,
-    storageDir,
+    buildDir: quoteIfNeeded(`${storageDir}/build`),
+    storageDir: quoteIfNeeded(storageDir),
     additionalDir,
     volumeMount,
     macAddress,
@@ -449,7 +470,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const removeCmd = isWin
     ? `${engineType} container exists ${containerName} >NUL 2>&1 && ${engineType} rm -f ${containerName} >NUL 2>&1`
     : `${engineType} container exists ${containerName} &> /dev/null && ${
-        isLinux ? 'timeout 30 ' : ''
+        isLinux ? 'timeout --foreground 30 ' : ''
       }${engineType} rm -f ${containerName} &> /dev/null`;
   const stopCmd = isPodman
     ? removeCmd
@@ -458,7 +479,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     : isWin
     ? `${engineType} rm -f ${containerName} >NUL 2>&1`
     : `${
-        isLinux ? 'timeout 30 ' : ''
+        isLinux ? 'timeout --foreground 30 ' : ''
       }${engineType} rm -f ${containerName} &> /dev/null`;
 
   const pullCmd = `${engineType} pull ${imageName}`;
@@ -543,7 +564,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         ${hostGatewayResolveWin}
         where ${engineType} >nul 2>nul
           if %ERRORLEVEL% neq 0 (
-              echo "${engineType} command not found, running ${launchCmd}"
+              echo "${engineType} command not found"
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
@@ -592,21 +613,21 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         echo "[neurodesk-app] Port: ${strPort}"
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep '${additionalDir
+            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep "${additionalDir
                 .split('/')
                 .slice(0, 3)
-                .join('/')}' 2>/dev/null || echo 'no mount found')"`
+                .join('/')}" 2>/dev/null || echo 'no mount found')"`
             : ''
         }
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld '${additionalDir}' 2>&1)"`
+            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld "${additionalDir}" 2>&1)"`
             : ''
         }
         ${
           isNfsAdditionalDirectory && additionalDir
             ? `
-        if ! timeout 5 ls -ld '${additionalDir}' &>/dev/null; then
+        if ! timeout 5 ls -ld "${additionalDir}" &>/dev/null; then
           echo "[neurodesk-app] ERROR: Additional directory not accessible (NFS mount may be stale)" >&2
           exit 1
         fi
@@ -618,14 +639,18 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
           ${stopCmd}
           ${volumeCreate}
           ${fixPermissionsCmd}
-          CONTAINER_ID=$(${isLinux ? 'timeout 300 ' : ''}${launchCmd})
+          CONTAINER_ID=$(${
+            isLinux ? 'timeout --foreground 300 ' : ''
+          }${launchCmd})
           LAUNCH_EXIT=$?
         else
           ${stopCmd}
           ${volumeCreate}
           ${pullUnix}
           ${fixPermissionsCmd}
-          CONTAINER_ID=$(${isLinux ? 'timeout 300 ' : ''}${launchCmd})
+          CONTAINER_ID=$(${
+            isLinux ? 'timeout --foreground 300 ' : ''
+          }${launchCmd})
           LAUNCH_EXIT=$?
         fi
         ${
@@ -1025,8 +1050,8 @@ export class JupyterServer {
             ...serverEnvVars
           },
           timeout: 500000000,
-          // Its own process group, so that stopping it also stops the VM.
-          detached: !isWin && this._info.engine === EngineType.TinyRange
+          // Its own process group, so that all of it can be stopped.
+          detached: !isWin
         };
 
         // console.debug(
@@ -1321,20 +1346,16 @@ export class JupyterServer {
             }
           );
         };
-        if (process.platform === 'win32') {
+        if (this._info.engine === EngineType.TinyRange) {
           this._killLauncher();
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
-          } else {
-            removeContainer('cmd.exe');
-          }
+          resolve();
         } else {
-          this._killLauncher();
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
-          } else {
-            removeContainer('/bin/bash');
-          }
+          // A script that still runs could start the container again.
+          this._killLauncher(() =>
+            removeContainer(
+              process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
+            )
+          );
         }
       } else {
         resolve();
@@ -1393,27 +1414,43 @@ export class JupyterServer {
   }
 
   /** Stop the launch script and everything that it started. */
-  private _killLauncher(): void {
+  private _killLauncher(ended: () => void = () => undefined): void {
+    // A script that has ended is left alone, as another program may have its
+    // process ID by now.
+    const { pid, exitCode, signalCode } = this._nbServer;
+    if (!pid || (exitCode ?? signalCode ?? null) !== null) {
+      ended();
+      return;
+    }
     if (process.platform === 'win32') {
-      // kill() would only end cmd.exe. A script that has ended is left alone,
-      // as another program may have its process ID by now.
-      const { pid, exitCode, signalCode } = this._nbServer;
-      if (pid && (exitCode ?? signalCode ?? null) === null) {
-        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], {
-          shell: 'cmd.exe'
-        });
-      }
+      // kill() would only end cmd.exe.
+      execFile(
+        'taskkill',
+        ['/PID', String(pid), '/T', '/F'],
+        { shell: 'cmd.exe', timeout: LAUNCHER_KILL_TIMEOUT },
+        ended
+      );
       return;
     }
-    if (this._info.engine === EngineType.TinyRange && this._nbServer.pid) {
+    const signalGroup = (signal: NodeJS.Signals | 0) => {
       try {
-        process.kill(-this._nbServer.pid);
-      } catch (error) {
-        log.debug('The launch script had already ended:', error);
+        return process.kill(-pid, signal);
+      } catch {
+        return false;
       }
-      return;
-    }
-    this._nbServer.kill();
+    };
+    const deadline = Date.now() + LAUNCHER_KILL_TIMEOUT;
+    const check = (isRunning: boolean) => {
+      if (!isRunning) {
+        ended();
+      } else if (Date.now() < deadline) {
+        setTimeout(() => check(signalGroup(0)), 50);
+      } else {
+        signalGroup('SIGKILL');
+        setTimeout(ended, 200);
+      }
+    };
+    check(signalGroup('SIGTERM'));
   }
 
   private _cleanupListeners(): void {

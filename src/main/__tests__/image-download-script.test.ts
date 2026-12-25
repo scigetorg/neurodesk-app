@@ -27,9 +27,17 @@ if (args[0] === 'pull') {
 } else if (args[0] === 'version' && mode === 'stopped') {
   console.error('Cannot connect to the Docker daemon');
   process.exit(1);
+} else if (args[0] === 'rm' && mode === 'slow run') {
+  record('container removed');
 } else if (args[0] === 'run' && args.includes('-d')) {
+  record('arguments ' + JSON.stringify(args));
+  if (mode === 'slow run') {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  }
   record('container started');
   console.log('test-container');
+} else if (args[0] === 'image' && mode === 'slow run') {
+  console.log('exists');
 } else if (args[0] === 'image') {
   process.exit(1);
 }
@@ -87,7 +95,7 @@ describe('launch script when the image is not on the machine', () => {
       // Every time limit in the script expires after one second.
       fs.writeFileSync(
         path.join(directory, 'timeout'),
-        '#!/bin/bash\nshift\n"$@" & p=$!\n(sleep 1; kill $p) &>/dev/null &\nwait $p\n',
+        '#!/bin/bash\n[ "$1" = --foreground ] && shift\nshift\n"$@" & p=$!\n(sleep 1; kill $p) &>/dev/null &\nwait $p\n',
         { mode: 0o755 }
       );
     }
@@ -99,7 +107,20 @@ describe('launch script when the image is not on the machine', () => {
 
   const calls = () => fs.readFileSync(callsFile, 'utf8');
 
-  function run(mode: string) {
+  const engineEnv = (mode: string) => ({
+    NODE_OPTIONS: `--require "${path
+      .join(directory, 'engine.js')
+      .replace(/\\/g, '/')}"`,
+    ENGINE_CALLS: callsFile,
+    ENGINE_MODE: mode
+  });
+
+  function run(
+    mode: string,
+    storageDirectory = directory,
+    additionalDirectory = '',
+    engineType = EngineType.Docker
+  ) {
     const script = path.join(directory, isWin ? 'launch.bat' : 'launch.sh');
     fs.writeFileSync(
       script,
@@ -110,9 +131,10 @@ describe('launch script when the image is not on the machine', () => {
           '2026-09-23'
         ),
         platform: process.platform,
-        engineType: EngineType.Docker,
+        engineType,
         cvmfsMode: 'false',
-        storageDirectory: directory,
+        storageDirectory,
+        additionalDirectory,
         osVersion: '2404',
         tinyrangePath: '',
         port: 18888,
@@ -124,14 +146,11 @@ describe('launch script when the image is not on the machine', () => {
       Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
     const child = spawn(script, [], {
       shell: isWin ? 'cmd.exe' : '/bin/bash',
+      detached: !isWin,
       env: {
         ...process.env,
         [pathKey]: directory + path.delimiter + process.env[pathKey],
-        NODE_OPTIONS: `--require "${path
-          .join(directory, 'engine.js')
-          .replace(/\\/g, '/')}"`,
-        ENGINE_CALLS: callsFile,
-        ENGINE_MODE: mode
+        ...engineEnv(mode)
       }
     });
     let output = '';
@@ -185,4 +204,54 @@ describe('launch script when the image is not on the machine', () => {
     },
     30000
   );
+
+  it.each(isWin ? ['docker'] : ['docker', 'podman'])(
+    'passes on folders with unusual names exactly (%s)',
+    async engine => {
+      if (engine === 'podman') {
+        fs.symlinkSync(process.execPath, path.join(directory, 'podman'));
+      }
+      const name = `a b'c$HOME & (1) %PATH% {port} $& !x! ^y${
+        isWin ? '' : '"\\`id`'
+      }`;
+      const [storage, additional] = ['storage ', 'extra '].map(folder =>
+        path.join(directory, folder + name)
+      );
+      await run('slow', storage, additional, engine as EngineType).exited;
+      const args = JSON.parse(/^arguments (.*)$/m.exec(calls())![1]);
+      expect(args).toContain(
+        `${storage.replace(isWin ? /\\/g : /$^/, '//')}:/neurodesktop-storage`
+      );
+      expect(args).toContain(
+        `${additional.replace(isWin ? /\\/g : /$^/, '/')}:/data`
+      );
+    },
+    30000
+  );
+
+  it('starts no container after stop() has removed it', async () => {
+    if (!isWin) {
+      // The real one, as it can leave the process group of the script.
+      fs.rmSync(path.join(directory, 'timeout'));
+    }
+    const { child } = run('slow run');
+    while (!calls().includes('arguments')) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const server = Object.create(JupyterServer.prototype);
+    // The engine command with the settings of the fake engine.
+    const settings = Object.entries(engineEnv('slow run'));
+    const engine = path.join(directory, 'docker');
+    server._info = {
+      engine: isWin
+        ? `${settings.map(([k, v]) => `set "${k}=${v}"&& `).join('')}${engine}`
+        : `${settings.map(([k, v]) => `${k}='${v}' `).join('')}${engine}`,
+      containerName: 'test-container'
+    };
+    server._nbServer = child;
+    await server.stop();
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    expect(calls()).toMatch(/container removed\s*$/);
+    expect(calls()).not.toContain('container started');
+  }, 30000);
 });

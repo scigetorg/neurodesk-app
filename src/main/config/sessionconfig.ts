@@ -91,7 +91,7 @@ export class SessionConfig {
     sessionConfig.workingDirectory =
       workingDirectory ||
       userSettings.getValue(SettingType.defaultWorkingDirectory);
-    sessionConfig.filesToOpen = (filesToOpen ?? []).filter(isFile);
+    sessionConfig.filesToOpen = [...(filesToOpen ?? [])];
     sessionConfig.containerConfigName = containerConfigName || '';
     sessionConfig.imageVersion = imageVersion || '';
 
@@ -222,9 +222,8 @@ export class SessionConfig {
       const folder = this.workingDirectory || this.resolvedWorkingDirectory;
       this.filesToOpen = jsonData.filesToOpen
         .filter(Boolean)
-        .map(
-          (file: string) => realPath(file, folder) ?? absolutePath(file, folder)
-        );
+        .map((file: string) => realPath(file, folder))
+        .filter((file?: string) => file && isFile(file));
     }
     if ('imageVersion' in jsonData) {
       this.imageVersion = jsonData.imageVersion;

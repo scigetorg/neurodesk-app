@@ -20,14 +20,13 @@ describe('JupyterServer.stop', () => {
       finishRemoval = callback;
     });
 
-    const kill = jest.fn();
     const server = Object.create(JupyterServer.prototype) as JupyterServer;
     (server as any)._info = {
       engine: EngineType.Docker,
       containerName: 'neurodeskapp',
       url: new URL('http://127.0.0.1:57023/lab')
     };
-    (server as any)._nbServer = { kill };
+    (server as any)._nbServer = {};
 
     const stopped = server.stop();
     let settled = false;
@@ -36,7 +35,6 @@ describe('JupyterServer.stop', () => {
     });
 
     expect(server.stop()).toBe(stopped);
-    expect(kill).toHaveBeenCalledTimes(1);
     expect(execFileMock).toHaveBeenCalledTimes(1);
     expect(execFileMock.mock.calls[0][0]).toBe('docker rm -f neurodeskapp');
     await Promise.resolve();
@@ -58,7 +56,7 @@ describe('JupyterServer.stop', () => {
       engine: EngineType.Podman,
       containerName: 'neurodeskapp'
     };
-    (server as any)._nbServer = { kill: jest.fn() };
+    (server as any)._nbServer = {};
 
     await expect(server.stop()).rejects.toThrow(
       'may still be running. Cannot connect to daemon'
@@ -76,7 +74,7 @@ describe('JupyterServer.stop', () => {
       engine: EngineType.Docker,
       containerName: 'neurodeskapp'
     };
-    (server as any)._nbServer = { kill: jest.fn() };
+    (server as any)._nbServer = {};
 
     await expect(server.stop()).resolves.toBeUndefined();
   });
@@ -85,8 +83,14 @@ describe('JupyterServer.stop', () => {
     execFileMock.mockImplementation((command, _options, callback) => {
       if (command === 'podman rm -f neurodeskapp') {
         callback(null, '', '');
+      } else {
+        setTimeout(() => {
+          ended = execFileMock.mock.calls.length === 1;
+          (execFileMock.mock.calls[0] as any)[3]();
+        });
       }
     });
+    let ended = false;
 
     const server = Object.create(JupyterServer.prototype) as JupyterServer;
     (server as any)._info = {
@@ -105,6 +109,7 @@ describe('JupyterServer.stop', () => {
       }
     }
 
+    expect(ended).toBe(true);
     expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
       'taskkill',
       'podman rm -f neurodeskapp'

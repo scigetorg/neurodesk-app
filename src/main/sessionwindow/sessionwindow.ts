@@ -953,9 +953,19 @@ export class SessionWindow implements IDisposable {
     ) {
       return TINYRANGE_NEEDS_CARD;
     }
-    if (config.missing.length > 0) {
+    // A choice can also disappear before its launch.
+    const missing = config.isChosen
+      ? [
+          ...config.missing,
+          ...(config.filesToOpen.length > 0
+            ? config.filesToOpen
+            : [config.workingDirectory]
+          ).filter(file => file && !fs.existsSync(file))
+        ]
+      : [];
+    if (missing.length > 0) {
       return (
-        `${config.missing.join('\n')}\n\n` +
+        `${missing.join('\n')}\n\n` +
         'This does not exist, or the app cannot read it.'
       );
     }

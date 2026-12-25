@@ -2,7 +2,8 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 
 const mockChild = Object.assign(new EventEmitter(), {
-  pid: 4242,
+  // No real process group may get a signal from a test.
+  pid: undefined as number | undefined,
   stdout: new PassThrough(),
   stderr: new PassThrough(),
   kill: jest.fn()
@@ -577,12 +578,36 @@ describe('a session window', () => {
         workingDirectory: at('gone'),
         filesToOpen: ['a.ipynb']
       });
-      expect(saved.filesToOpen).toEqual([at('gone/a.ipynb')]);
-      const { filesToOpen } = SessionConfig.createLocal(
-        saved.resolvedWorkingDirectory,
-        saved.filesToOpen
-      );
-      expect(filesToOpen).toEqual([]);
+      expect(saved.filesToOpen).toEqual([]);
+    });
+
+    it.each(['a file', 'a folder'])(
+      'names %s that is gone before its launch, and starts nothing',
+      async what => {
+        fs.mkdirSync(at('storage/short'), { recursive: true });
+        fs.writeFileSync(at('storage/short/b.ipynb'), '{}');
+        const chosen = at(
+          what === 'a file' ? 'storage/short/b.ipynb' : 'storage/short'
+        );
+        const config = SessionConfig.createLocalForFilesOrFolders([chosen])!;
+        fs.rmSync(at('storage/short'), { recursive: true });
+        await createSession().openSession(config);
+        expect(showMessage.mock.calls[0]?.[1].detail).toContain(chosen);
+        expect(spawn).not.toHaveBeenCalled();
+      }
+    );
+
+    it('names a file that is gone when the lab is ready', async () => {
+      const { attach, opened } = createLab(lab);
+      const session = createSession();
+      attach(session);
+      fs.writeFileSync(at('storage/b.ipynb'), '{}');
+      session._disposeSession = async () =>
+        fs.rmSync(at('storage/b.ipynb'), { force: true });
+      session.handleOpenFilesOrFolders([at('storage/b.ipynb')]);
+      await waitFor(() => showMessage.mock.calls.length > 0);
+      expect(showMessage.mock.calls[0]?.[1].detail).toContain('b.ipynb');
+      expect(opened).toEqual([]);
     });
 
     it.each(['other', 'home'])(
