@@ -46,7 +46,7 @@ describe('JupyterServer.stop', () => {
     expect(execFileMock).toHaveBeenCalledTimes(1);
     expect(execFileMock.mock.calls[0][0]).toBe('docker');
     expect(execFileMock.mock.calls[0][1]).toEqual(['rm', '-f', 'neurodeskapp']);
-    expect(execFileMock.mock.calls[0][2]).toEqual({ timeout: 10000 });
+    expect(execFileMock.mock.calls[0][2]).toMatchObject({ timeout: 10000 });
     await Promise.resolve();
     expect(settled).toBe(false);
 

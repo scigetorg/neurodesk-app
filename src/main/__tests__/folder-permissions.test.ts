@@ -18,7 +18,7 @@ jest.mock('os', () => ({
 
 jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
 
-import { execFileSync, execSync, spawn } from 'child_process';
+import { execFile, execFileSync, execSync, spawn } from 'child_process';
 import { app } from 'electron';
 import log from 'electron-log';
 import { EventEmitter } from 'events';
@@ -87,12 +87,13 @@ onLinux('folders of a launch', () => {
 
   async function launch(
     engine: string,
-    settings: { additional?: string; storage?: string } = {}
+    settings: { additional?: string; storage?: string; env?: any } = {}
   ) {
     const values: { [key: string]: any } = {
       [SettingType.engineType]: engine.replace('rootless ', ''),
       [SettingType.serverArgs]: settings.additional ?? '',
-      [SettingType.neurodesktopStorageDirectory]: settings.storage ?? ''
+      [SettingType.neurodesktopStorageDirectory]: settings.storage ?? '',
+      [SettingType.serverEnvVars]: settings.env ?? {}
     };
     for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
       jest
@@ -123,6 +124,7 @@ onLinux('folders of a launch', () => {
       throw failure;
     }
     expect(script).not.toBe('');
+    return server;
   }
 
   const engines = ['docker', 'rootless docker', 'podman'];
@@ -132,6 +134,27 @@ onLinux('folders of a launch', () => {
     );
 
   describe.each(engines)('with %s', engine => {
+    it('runs every engine command with the variables of the user', async () => {
+      const calls: any[][] = [];
+      (execFileSync as jest.Mock).mockClear();
+      const env = { DOCKER_HOST: 'tcp://other', PATH: '/engine:{PATH}' };
+      const server = await launch(engine, { env });
+      (execFile as any).mockImplementation((...args: any[]) => {
+        calls.push(args);
+        args[args.length - 1](null, '', '');
+      });
+      await server.stop();
+      calls.push(...(execFileSync as jest.Mock).mock.calls);
+      const engineCalls = calls.filter(([file, args]) =>
+        /docker|podman/.test([file, ...args].join())
+      );
+      expect(engineCalls.length).toBeGreaterThan(2);
+      for (const [, , options] of engineCalls) {
+        expect(options.env.DOCKER_HOST).toBe('tcp://other');
+        expect(options.env.PATH).toBe(`/engine:${process.env.PATH}`);
+      }
+    });
+
     it.each([
       ['a folder', () => at('project'), 'project'],
       ['a link', () => at('link'), 'project'],
@@ -215,6 +238,19 @@ onLinux('folders of a launch', () => {
       expect(script).toContain(`"${at('project')}":/neurodesktop-storage`);
     });
 
+    it('says how to go on if the home folder has a sign it cannot use', async () => {
+      const other = at("o'brien");
+      fs.mkdirSync(other);
+      (os.homedir as jest.Mock).mockReturnValue(other);
+      (execSync as jest.Mock).mockClear();
+      await expect(launch(engine)).rejects.toThrow(
+        /o'brien.*characters \('\)\. Open the settings and enter the full path/
+      );
+      expect(execSync).not.toHaveBeenCalled();
+      await launch(engine, { storage: at('project') });
+      expect(script).toContain(`"${at('project')}":/neurodesktop-storage`);
+    });
+
     it('uses a storage path with ".." only if its folder is clear', async () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
@@ -230,9 +266,7 @@ onLinux('folders of a launch', () => {
       expect(fs.existsSync(at('build/persist'))).toBe(true);
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
       await launch(engine, { storage: `${at('link')}/private/..` });
-      expect(script).toMatch(
-        /\/(link|project|private\/\.\.)"?:\/neurodesktop-storage/
-      );
+      expect(script).toContain(`"${at('link')}":/neurodesktop-storage`);
     });
 
     it.each(['700', '777'])(

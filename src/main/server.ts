@@ -258,9 +258,12 @@ export function validateHostPath(
   }
   const pattern =
     platform === 'win32' ? UNSAFE_WIN_PATH_CHARS : UNSAFE_UNIX_PATH_CHARS;
-  if (pattern.test(dirPath)) {
+  const sign = pattern.exec(dirPath)?.[0];
+  if (sign) {
     throw new Error(
-      `Invalid ${label} path: contains unsupported shell characters`
+      `The ${label} "${dirPath}" can't be used, because it contains unsupported shell characters (${
+        /[\r\n\0]/.test(sign) ? 'a line break' : sign
+      }). Open the settings and enter the full path of a folder without them.`
     );
   }
 }
@@ -283,7 +286,8 @@ export function redactLaunchScriptForLog(
  * maps to a host subuid just like rootless Podman.
  */
 export function detectRootlessDocker(
-  platform: string = process.platform
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (platform !== 'linux') {
     return false;
@@ -291,6 +295,7 @@ export function detectRootlessDocker(
   try {
     const out = execFileSync('docker', ['info', '-f', '{{.SecurityOptions}}'], {
       encoding: 'utf-8',
+      env,
       timeout: 5000
     });
     return out.toLowerCase().includes('rootless');
@@ -348,7 +353,8 @@ export function parseSharedHostProbe(
  */
 export function detectSharedHost(
   engineType: EngineType,
-  ownContainerName: string
+  ownContainerName: string,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (engineType !== EngineType.Docker && engineType !== EngineType.Podman) {
     return false;
@@ -356,6 +362,7 @@ export function detectSharedHost(
   try {
     const idsOutput = execFileSync(engineType, ['ps', '-q'], {
       encoding: 'utf-8',
+      env,
       timeout: 5000
     });
     const ids = idsOutput
@@ -370,6 +377,7 @@ export function detectSharedHost(
       ['inspect', '-f', SHARED_HOST_INSPECT_FORMAT, ...ids],
       {
         encoding: 'utf-8',
+        env,
         timeout: 5000
       }
     );
@@ -384,7 +392,8 @@ export function detectSharedHost(
 export function resolveContainerName(
   engineType: EngineType,
   name: string,
-  userId?: string | number
+  userId?: string | number,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const containerName = getUserScopedContainerName(name, userId);
   if (engineType !== EngineType.Docker && engineType !== EngineType.Podman) {
@@ -400,6 +409,7 @@ export function resolveContainerName(
   try {
     execFileSync(cmd, args, {
       encoding: 'utf-8',
+      env,
       timeout: 35000,
       stdio: 'ignore'
     });
@@ -872,6 +882,26 @@ function showNotices(notices: string[]): void {
   showNotice('Folders', message);
 }
 
+/** The user's variables, in which PATH can use the inherited one: {PATH}. */
+function withPath(
+  serverEnvVars: KeyValueMap | undefined,
+  baseEnv: NodeJS.ProcessEnv
+): KeyValueMap {
+  const userEnv = { ...serverEnvVars };
+  if (baseEnv.PATH && 'PATH' in userEnv) {
+    userEnv.PATH = userEnv.PATH.replace('{PATH}', () => baseEnv.PATH);
+  }
+  return userEnv;
+}
+
+/**
+ * What the app's own engine commands run with, so that they reach the same
+ * engine as the launch script.
+ */
+function engineEnv(serverEnvVars: KeyValueMap | undefined): NodeJS.ProcessEnv {
+  return { ...process.env, ...withPath(serverEnvVars, process.env) };
+}
+
 /**
  * Environment for the launch script process. The session token travels here
  * (the script passes it on with `-e JUPYTER_TOKEN`) so it never appears in the
@@ -885,17 +915,12 @@ export function buildLaunchEnv(
   workspacesDir: string,
   baseEnv: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
-  const userEnv = { ...serverEnvVars };
-  // allow modifying PATH without replacing by using {PATH} variable
-  if (baseEnv.PATH && 'PATH' in userEnv) {
-    userEnv.PATH = userEnv.PATH.replace('{PATH}', baseEnv.PATH);
-  }
   return {
     ...baseEnv,
     JUPYTER_CONFIG_DIR: baseEnv.JLAB_DESKTOP_CONFIG_DIR || configDir,
     JUPYTERLAB_WORKSPACES_DIR:
       baseEnv.JLAB_DESKTOP_WORKSPACES_DIR || workspacesDir,
-    ...userEnv,
+    ...withPath(serverEnvVars, baseEnv),
     JUPYTER_TOKEN: token
   };
 }
@@ -943,8 +968,10 @@ function createLaunchScript(
       );
   // Before the old container is removed.
   validateHostPath(storageDirectory, process.platform, 'storage directory');
+  const env = engineEnv(serverInfo.serverEnvVars);
   const rootlessDocker =
-    engineType === EngineType.Docker && detectRootlessDocker();
+    engineType === EngineType.Docker &&
+    detectRootlessDocker(process.platform, env);
   if (!customStorageDirectory) {
     prepareStorageDirectory({
       platform: process.platform,
@@ -983,11 +1010,13 @@ function createLaunchScript(
 
   const containerName = resolveContainerName(
     engineType,
-    parser.getContainerName()
+    parser.getContainerName(),
+    undefined,
+    env
   );
   // Runs after resolveContainerName removed this user's own previous
   // container, which may still carry the legacy MAC.
-  const sharedHost = detectSharedHost(engineType, containerName);
+  const sharedHost = detectSharedHost(engineType, containerName, env);
   log.info(
     `Shared-host detection: ${
       sharedHost
@@ -1109,7 +1138,9 @@ export class JupyterServer {
     this._info.overrideDefaultServerArgs = wsSettings.getValue(
       SettingType.overrideDefaultServerArgs
     );
-    this._info.serverEnvVars = wsSettings.getValue(SettingType.serverEnvVars);
+    this._info.serverEnvVars = {
+      ...wsSettings.getValue(SettingType.serverEnvVars)
+    };
   }
 
   private _crumble?: CrumbleCracker;
@@ -1591,7 +1622,7 @@ export class JupyterServer {
       execFile(
         this._info.engine,
         ['rm', '-f', this._info.containerName],
-        { timeout: 10000 },
+        { env: engineEnv(this._info.serverEnvVars), timeout: 10000 },
         (error, _stdout, stderr) => {
           if (
             error &&
@@ -1670,12 +1701,18 @@ export class JupyterServer {
     ) {
       const engine = this._info.engine;
       const container = this._info.containerName;
+      const env = engineEnv(this._info.serverEnvVars);
       if (process.platform === 'linux') {
-        execFile('timeout', ['30', engine, 'rm', '-f', container], () => {
-          // Best-effort orphan cleanup
-        });
+        execFile(
+          'timeout',
+          ['30', engine, 'rm', '-f', container],
+          { env },
+          () => {
+            // Best-effort orphan cleanup
+          }
+        );
       } else {
-        execFile(engine, ['rm', '-f', container], () => {
+        execFile(engine, ['rm', '-f', container], { env }, () => {
           // Best-effort orphan cleanup
         });
       }
