@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { SessionConfig } from '../config/sessionconfig';
 
 describe('SessionConfig', () => {
@@ -36,6 +39,25 @@ describe('SessionConfig', () => {
       );
       expect(config.imageVersion).toBe('');
     });
+  });
+
+  it('finds a relative working directory from where the command ran', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'session-args-'));
+    const file = path.join(directory, 'nb', 'same.ipynb');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, '{}');
+    try {
+      const config = SessionConfig.createFromArgs({
+        _: ['same.ipynb'],
+        $0: '',
+        cwd: directory,
+        workingDir: 'nb'
+      });
+      expect(config?.workingDirectory).toBe(path.dirname(file));
+      expect(config?.filesToOpen).toEqual([file]);
+    } finally {
+      fs.rmSync(directory, { recursive: true });
+    }
   });
 
   describe('serialize / deserialize imageVersion', () => {

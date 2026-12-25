@@ -31,7 +31,7 @@ jest.mock('../titlebarview/titlebarview', () => ({
 jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 
 import { execFile, execFileSync, execSync, spawn } from 'child_process';
-import { dialog } from 'electron';
+import { BrowserWindow, dialog } from 'electron';
 import { SessionWindowManager } from '../app';
 import { ContainerCatalog } from '../config/containerCatalog';
 import {
@@ -286,6 +286,20 @@ describe('a session window', () => {
       }
     );
 
+    it('does not open a file that the launch would delete', async () => {
+      const file = at('storage/build/persist/a.ipynb');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      const session = createSession();
+      session._createSessionForLocal = jest.fn(async () => undefined);
+      for (const chosen of [file, path.dirname(file)]) {
+        showMessage.mockClear();
+        await session.handleOpenFilesOrFolders([chosen]);
+        expect(showMessage.mock.calls[0]?.[1].detail).toContain(chosen);
+      }
+      expect(session._createSessionForLocal).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['a linked folder', 'shortcut/a.ipynb', 'extra/deep/a.ipynb'],
       ['a link to the file', 'link.ipynb', 'extra/deep/a.ipynb'],
@@ -453,6 +467,30 @@ describe('a session window', () => {
       const other = await factory.createServer(card);
       await expect(other.server.started).resolves.toBe(true);
       expect(server.stopped).toBe(false);
+    });
+
+    it('restarts its own container after the catalog changed', async () => {
+      const catalog = createCatalog('restart.json');
+      setContainerCatalog(catalog);
+      const scripts: string[] = [];
+      (spawn as jest.Mock).mockImplementation((script: string) => {
+        scripts.push(fs.readFileSync(script, 'utf-8'));
+        return mockChild;
+      });
+      const { server } = await new JupyterServerFactory().createServer(file);
+      await server.started;
+      const { containerName } = server.info;
+      await catalog.refresh();
+      (execSync as jest.Mock).mockClear();
+
+      mockChild.emit('exit', 1, null);
+      mockChild.emit('close', 1, null);
+      await waitFor(() => scripts.length === 2);
+      await server.started;
+
+      expect(scripts[1]).toBe(scripts[0]);
+      expect(server.info.containerName).toBe(containerName);
+      expect(execSync).not.toHaveBeenCalled();
     });
 
     it('starts a desktop that has a container of its own', async () => {
@@ -765,6 +803,59 @@ describe('a session window', () => {
     await catalog.refresh();
     expect(catalog.getIds()).toEqual(['neuroimaging']);
     await expect(server.started).resolves.toBe(true);
+  });
+
+  it('opens a window while others are still closing', async () => {
+    const createWindow = () => {
+      let destroyed = false;
+      const window = Object.assign(new EventEmitter(), {
+        isDestroyed: () => destroyed,
+        getBounds: () => {
+          if (destroyed) {
+            throw new TypeError('Object has been destroyed');
+          }
+          return { x: 0, y: 0, width: 1, height: 1 };
+        },
+        setMenuBarVisibility: jest.fn(),
+        show: jest.fn(),
+        close: () => {
+          window.emit('close');
+          destroyed = true;
+        }
+      });
+      return window;
+    };
+    (BrowserWindow as any).mockImplementation(createWindow);
+    jest.spyOn(SessionWindow.prototype, 'load').mockReturnValue(undefined);
+    jest
+      .spyOn(SessionWindow.prototype as any, '_createProgressView')
+      .mockReturnValue(undefined);
+    const closing: Array<() => void> = [];
+    jest
+      .spyOn(SessionWindow.prototype as any, '_disposeSession')
+      .mockImplementation(
+        () => new Promise<void>(resolve => closing.push(resolve))
+      );
+    const app = {
+      closeSettingsDialog: jest.fn(),
+      closeAboutDialog: jest.fn()
+    };
+    const manager = new SessionWindowManager({ app } as any);
+    jest
+      .spyOn(manager as any, '_getNewWindowRect')
+      .mockImplementation(() => ({ x: 0, y: 0, width: 1, height: 1 }));
+    const first = manager.createNewEmptyWindow();
+    const second = manager.createNewEmptyWindow();
+    first.window.close();
+    second.window.close();
+
+    const third = manager.getOrCreateEmptyWindow();
+    expect([first, second]).not.toContain(third);
+
+    closing.forEach(finish => finish());
+    await waitFor(() => manager.windows.length === 1);
+    expect(manager.windows).toEqual([third]);
+    expect(app.closeSettingsDialog).not.toHaveBeenCalled();
   });
 
   it('stays closed when it is closed right after its session', async () => {

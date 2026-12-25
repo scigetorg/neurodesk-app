@@ -706,9 +706,15 @@ export function getContainerMounts(
   return mounts;
 }
 
+interface ILaunch {
+  script: string;
+  containerName: string;
+  mounts: IContainerMount[];
+}
+
 /**
- * Resolve the host-side inputs (settings, paths, OS probing), hand them to
- * generateLaunchScript and write the result to a temp file.
+ * Resolve the host-side inputs (settings, paths, OS probing) and hand them to
+ * generateLaunchScript.
  */
 function createLaunchScript(
   serverInfo: JupyterServer.IInfo,
@@ -717,7 +723,7 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string; mounts: IContainerMount[] } {
+): ILaunch {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
@@ -815,16 +821,9 @@ function createLaunchScript(
     overrideDefaultServerArgs: serverInfo.overrideDefaultServerArgs
   });
 
-  const ext = isWin ? 'bat' : 'sh';
-  const scriptPath = createTempFile(`launch.${ext}`, script);
-
   log.info(`Server launch script:\n${script}`);
 
-  if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
-  }
-
-  return { scriptPath, containerName, mounts };
+  return { script, containerName, mounts };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -958,7 +957,9 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         try {
-          const launch = createLaunchScript(
+          // A restart repeats the first launch. With a refreshed catalog, a new
+          // script could replace the container of another window.
+          this._launch ??= createLaunchScript(
             this._info,
             this._info.engine,
             this._info.port,
@@ -966,9 +967,15 @@ export class JupyterServer {
             this._info.containerConfigName,
             this._info.imageVersion
           );
-          launchScriptPath = launch.scriptPath;
-          this._info.containerName = launch.containerName;
-          this._info.mounts = launch.mounts;
+          this._info.containerName = this._launch.containerName;
+          this._info.mounts = this._launch.mounts;
+          launchScriptPath = createTempFile(
+            `launch.${isWin ? 'bat' : 'sh'}`,
+            this._launch.script
+          );
+          if (!isWin) {
+            fs.chmodSync(launchScriptPath, 0o755);
+          }
         } catch (error) {
           this._stopAfterFailure();
           reject(error);
@@ -1411,6 +1418,7 @@ export class JupyterServer {
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;
+  private _launch?: ILaunch;
   private _info: JupyterServer.IInfo = {
     type: 'local',
     engine: null,

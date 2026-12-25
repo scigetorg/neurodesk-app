@@ -150,8 +150,9 @@ export class SessionWindow implements IDisposable {
 
     console.debug('serverOptions ', serverOptions);
 
+    let server: JupyterServerFactory.IFactoryItem | undefined;
     try {
-      const server = await this.serverFactory.createServer(
+      server = await this.serverFactory.createServer(
         serverOptions,
         progressView
       );
@@ -166,6 +167,10 @@ export class SessionWindow implements IDisposable {
       this._sessionConfig.token = serverInfo.token;
       this._sessionConfig.url = serverInfo.url;
     } catch (error) {
+      // The factory finishes the removal, so there is no session to close here.
+      if (server && this._server === server) {
+        this._server = null;
+      }
       if (!(error instanceof LaunchCancelledError)) {
         captureLocalSessionStartup(engineType, true);
       }
@@ -962,7 +967,12 @@ export class SessionWindow implements IDisposable {
       desktop,
       userSettings.getValue(SettingType.serverArgs)
     );
-    const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
+    // TinyRange keeps its disks there, and a launch clears the folder.
+    const cleared = `${mounts[0].jupyterFolder}/build/persist/`;
+    const unreachable = chosen.filter(file => {
+      const jupyterPath = toJupyterPath(file, mounts);
+      return !jupyterPath || `${jupyterPath}/`.startsWith(cleared);
+    });
     if (unreachable.length === 0) {
       return undefined;
     }

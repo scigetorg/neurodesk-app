@@ -187,6 +187,7 @@ describe('ending a launch', () => {
   });
 
   afterEach(() => {
+    engine.mockImplementation(() => mockChild);
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
@@ -238,6 +239,23 @@ describe('ending a launch', () => {
       );
     }
   );
+
+  it('leaves a failed launch on the first click', async () => {
+    const { launch, send, session, titles } = await launchInWindow();
+    engine.mockImplementation((_command, _options, done) => {
+      done?.(new Error('no engine'), '', '');
+      return mockChild;
+    });
+    mockChild.emit('exit', 1, null);
+    mockChild.emit('close', 1, null);
+    await launch;
+    expect(titles[titles.length - 1]).toContain('Failed to create session');
+    session._progressViewVisible = true;
+    await send(EventTypeMain.ShowWelcomeView);
+    await settle();
+    expect(session._progressViewVisible).toBe(false);
+    expect(titles).not.toContain('The session could not be closed');
+  });
 
   it('says so when Cancel could not remove the container', async () => {
     const { launch, send, titles } = await launchInWindow();

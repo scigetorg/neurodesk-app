@@ -92,7 +92,8 @@ export class SessionWindowManager implements IDisposable {
     const emptySessionWindow = this._windows.find(sessionWindow => {
       return (
         sessionWindow.contentViewType === ContentViewType.Welcome &&
-        !sessionWindow.isLaunching
+        !sessionWindow.isLaunching &&
+        !sessionWindow.window.isDestroyed()
       );
     });
 
@@ -136,6 +137,10 @@ export class SessionWindowManager implements IDisposable {
 
   private _isRectTooCloseToExistingWindows(rect: IRect): boolean {
     for (const sessionWindow of this._windows) {
+      // A closed window stays in the list until its container is removed.
+      if (sessionWindow.window.isDestroyed()) {
+        continue;
+      }
       const winBounds = sessionWindow.window.getBounds();
       if (
         Math.abs(winBounds.x - rect.x) < minimumWindowSpacing ||
@@ -180,15 +185,15 @@ export class SessionWindowManager implements IDisposable {
     window.sessionConfigChanged.connect(this.syncSessionData, this);
 
     window.window.on('close', async () => {
-      const index = this._windows.indexOf(window);
-      if (index !== -1) {
+      if (this._windows.includes(window)) {
         window.sessionConfigChanged.disconnect(this.syncSessionData, this);
         try {
           await window.dispose();
         } catch (error) {
           log.error('Failed to dispose session window:', error);
         } finally {
-          this._windows.splice(index, 1);
+          // Another window may have left the list in the meantime.
+          this._windows = this._windows.filter(other => other !== window);
           this.syncSessionData();
 
           if (this._windows.length === 0) {

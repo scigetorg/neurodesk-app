@@ -104,7 +104,7 @@ export class SessionConfig {
     try {
       let skipFilePaths = false;
       if (workingDir) {
-        workingDir = path.resolve(workingDir as string);
+        workingDir = path.resolve(cliArgs.cwd, workingDir as string);
         if (!fs.existsSync(workingDir as string)) {
           workingDir = null;
           skipFilePaths = true;
