@@ -120,6 +120,23 @@ function createTempFile(
   return tmpFilePath;
 }
 
+/**
+ * cmd.exe reads a batch file in an older encoding, which would change folder
+ * names, and "chcp 65001" ends such a script. So the file gets variables for
+ * all other text, which keep it as it is.
+ */
+export function toBatchFile(
+  script: string
+): { script: string; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const ascii = script.replace(/[^\0-\x7f]+/g, text => {
+    const name = `SCIGET_TEXT_${Object.keys(env).length}`;
+    env[name] = text;
+    return `%${name}%`;
+  });
+  return { script: ascii, env };
+}
+
 export interface INfsMountInfo {
   server: string;
   exportPath: string;
@@ -940,7 +957,12 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string; notices: string[] } {
+): {
+  scriptPath: string;
+  scriptEnv: Record<string, string>;
+  containerName: string;
+  notices: string[];
+} {
   const isWin = process.platform === 'win32';
 
   const baseContainerConfigPath = path.join(
@@ -1059,7 +1081,8 @@ function createLaunchScript(
   });
 
   const ext = isWin ? 'bat' : 'sh';
-  const scriptPath = createTempFile(`launch.${ext}`, script);
+  const file = isWin ? toBatchFile(script) : { script, env: {} };
+  const scriptPath = createTempFile(`launch.${ext}`, file.script);
 
   log.info(`Server launch script created for ${engineType}`);
 
@@ -1067,7 +1090,7 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o700);
   }
 
-  return { scriptPath, containerName, notices };
+  return { scriptPath, scriptEnv: file.env, containerName, notices };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -1334,10 +1357,12 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         let containerName: string;
+        let scriptEnv: Record<string, string>;
         let notices: string[];
         try {
           ({
             scriptPath: launchScriptPath,
+            scriptEnv,
             containerName,
             notices
           } = createLaunchScript(
@@ -1365,12 +1390,15 @@ export class JupyterServer {
         const execOptions = {
           cwd: ENGINE_DIR,
           shell: isWin ? 'cmd.exe' : '/bin/bash',
-          env: buildLaunchEnv(
-            this._info.serverEnvVars,
-            this._info.token,
-            getUserDataDir(),
-            jlabWorkspacesDir
-          ),
+          env: {
+            ...buildLaunchEnv(
+              this._info.serverEnvVars,
+              this._info.token,
+              getUserDataDir(),
+              jlabWorkspacesDir
+            ),
+            ...scriptEnv
+          },
           timeout: 500000000
         };
 

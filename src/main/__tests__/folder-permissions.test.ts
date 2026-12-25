@@ -34,7 +34,7 @@ import {
 } from '../config/settings';
 import { createNeurodesktopStorage } from '../app';
 import { showNotice } from '../noticedialog/noticedialog';
-import { JupyterServer } from '../server';
+import { JupyterServer, toBatchFile } from '../server';
 import { createDirectory, hasParentStep } from '../utils';
 
 const getUserSetting = userSettings.getValue;
@@ -441,4 +441,14 @@ it.each([
   } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }
+});
+
+describe('a batch file', () => {
+  it('holds only ASCII and gets other text from variables', () => {
+    const { script, env } = toBatchFile('docker -v "C://Users//Jürgen//日本"');
+    expect(script).toBe(
+      'docker -v "C://Users//J%SCIGET_TEXT_0%rgen//%SCIGET_TEXT_1%"'
+    );
+    expect(env).toEqual({ SCIGET_TEXT_0: 'ü', SCIGET_TEXT_1: '日本' });
+  });
 });

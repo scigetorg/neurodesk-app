@@ -44,7 +44,7 @@ import { JupyterServer } from '../server';
 import { dropParentSteps, findAdditionalDirectory } from '../utils';
 
 const isWin = process.platform === 'win32';
-const FOLDER_NAME = 'my data';
+const FOLDER_NAME = 'my data é';
 const getUserSetting = userSettings.getValue;
 
 // Runs inside a copy of Node named "docker", which works on every platform.
@@ -259,17 +259,31 @@ describe('a launch on this system', () => {
     }
   }, 60000);
 
-  it('mounts the folders that the user chose', async () => {
-    const storage = path.join(home, 'other', FOLDER_NAME);
-    fs.mkdirSync(storage, { recursive: true });
-    const before = modes();
-    const { mounted } = await launch({
-      [SettingType.neurodesktopStorageDirectory]: storage,
-      [SettingType.serverArgs]: folder
-    });
-    expect(mounted('/neurodesktop-storage')).toBe(storage);
-    expect(mounted('/data')).toBe(folder);
-    expect(showNotice).not.toHaveBeenCalled();
-    expect(modes()).toEqual(before);
-  }, 60000);
+  it.each([
+    ['by their paths', () => folder],
+    [
+      'over a link',
+      () => {
+        const link = path.join(base, 'link');
+        fs.symlinkSync(folder, link, 'junction');
+        return link;
+      }
+    ]
+  ])(
+    'mounts the folders that the user chose %s',
+    async (_how, choose) => {
+      const storage = path.join(home, 'other', FOLDER_NAME);
+      fs.mkdirSync(storage, { recursive: true });
+      const before = modes();
+      const { mounted } = await launch({
+        [SettingType.neurodesktopStorageDirectory]: storage,
+        [SettingType.serverArgs]: choose()
+      });
+      expect(mounted('/neurodesktop-storage')).toBe(storage);
+      expect(mounted('/data')).toBe(folder);
+      expect(showNotice).not.toHaveBeenCalled();
+      expect(modes()).toEqual(before);
+    },
+    60000
+  );
 });
