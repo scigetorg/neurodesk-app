@@ -782,9 +782,14 @@ describe('generateLaunchScript', () => {
       );
       expect(script).toContain('"/tmp":/data');
       expect(script).toContain('chmod 777 /dev/fuse');
-      expect(script.replace('chmod 777 /dev/fuse', '')).not.toMatch(
-        /chmod|chown|umask/
-      );
+      // Both are on the disk of the VM, and "-h" follows no link from there.
+      const onHost = script
+        .replace('chmod 777 /dev/fuse', '')
+        .replace(
+          'chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;',
+          ''
+        );
+      expect(onHost).not.toMatch(/chmod|chown|umask/);
     }
   );
 

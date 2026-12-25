@@ -54,7 +54,10 @@ export function findDirectory(setting: string): string {
       process.platform === 'win32'
         ? fs.realpathSync(folder)
         : fs.realpathSync.native(folder);
-    return fs.statSync(found).isDirectory() ? found : '';
+    // A name that isn't valid UTF-8 comes back changed, and can then be the name
+    // of another folder.
+    const isSame = folderId(found) === folderId(folder);
+    return isSame && fs.statSync(found).isDirectory() ? found : '';
   } catch {
     return '';
   }
@@ -71,7 +74,7 @@ function folderId(folder: string): string {
 }
 
 /** Whether the folder is the home folder or holds it, under any name. */
-function holdsHome(folder: string): boolean {
+export function holdsHome(folder: string): boolean {
   const id = folderId(folder);
   const home = getUserHomeDir();
   let parent = findDirectory(home) || home;
@@ -107,23 +110,21 @@ export function describeRefusedDirectory(setting: string): string {
 
 /**
  * Create a folder with the given mode. One that exists stays as it is, also if
- * something else creates it at the same moment.
+ * something else creates it at the same moment. So no chmod() afterwards: it
+ * could reach a folder that has taken the place of the new one.
  */
 export function createDirectory(directory: string, mode?: number): void {
   fs.mkdirSync(path.dirname(directory), { recursive: true });
+  const umask = mode === undefined ? undefined : process.umask(0);
   try {
-    fs.mkdirSync(directory);
+    fs.mkdirSync(directory, mode);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      return;
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error;
     }
-    throw error;
-  }
-  if (mode !== undefined) {
-    try {
-      fs.chmodSync(directory, mode);
-    } catch (error) {
-      log.warn(`Could not set the permissions of ${directory}: ${error}`);
+  } finally {
+    if (umask !== undefined) {
+      process.umask(umask);
     }
   }
 }

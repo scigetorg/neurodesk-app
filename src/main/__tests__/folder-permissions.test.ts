@@ -170,6 +170,27 @@ onLinux('folders of a launch', () => {
       expect(told()).toContain('would share your whole home folder');
     });
 
+    it('never takes another folder for a name that is not valid UTF-8', async () => {
+      const raw = Buffer.concat([Buffer.from(at('raw')), Buffer.from([0xff])]);
+      fs.mkdirSync(raw);
+      fs.mkdirSync(at('raw\ufffd'));
+      fs.symlinkSync(raw, at('to-raw'));
+      await launch(engine, { additional: at('to-raw') });
+      expect(script).not.toContain('/data');
+      expect(script).not.toContain('\ufffd');
+    });
+
+    it('does not advise to open the home folder', async () => {
+      await launch(engine, { storage: at('home-link') });
+      expect(mode('')).toBe('700');
+      const isTold = ['rootless docker', 'podman'].includes(engine);
+      expect(showNotice).toHaveBeenCalledTimes(isTold ? 1 : 0);
+      if (isTold) {
+        expect(told()).toContain('should stay private');
+        expect(told()).not.toContain('chmod');
+      }
+    });
+
     it('keeps all permissions of a storage folder that the user chose', async () => {
       await launch(engine, { storage: at('project') });
       expect(allModes()).toEqual(['700', '700', '700', '700', '600']);
@@ -183,6 +204,13 @@ onLinux('folders of a launch', () => {
       expect(fs.existsSync(at('project/build/persist'))).toBe(
         engine !== 'tinyrange'
       );
+    });
+
+    it('keeps a TinyRange disk that older versions kept', async () => {
+      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+      await launch(engine, { storage: '~/project' });
+      expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
+      expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
 
     it('uses the storage folder before a link, or none', async () => {
@@ -256,6 +284,19 @@ onLinux('a new folder', () => {
     expect(fs.statSync(folder).mode & 0o777).toBe(0o700);
     fs.rmdirSync(folder);
   });
+
+  it('has its mode from the start, whatever the umask is', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-new-'));
+    const umask = process.umask(0o077);
+    try {
+      createDirectory(path.join(parent, 'new'), 0o777);
+      expect(process.umask()).toBe(0o077);
+    } finally {
+      process.umask(umask);
+    }
+    expect(fs.statSync(path.join(parent, 'new')).mode & 0o777).toBe(0o777);
+    fs.rmSync(parent, { recursive: true });
+  });
 });
 
 describe('settings in an opened folder', () => {
@@ -275,6 +316,14 @@ describe('settings in an opened folder', () => {
   });
 
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
+
+  it.each(['{', 'null', '3', ''])('are ignored if damaged (%j)', text => {
+    fs.writeFileSync(file(), text);
+    const settings = new WorkspaceSettings(folder);
+    expect(settings.getValue(SettingType.serverArgs)).toBe(
+      userSettings.getValue(SettingType.serverArgs)
+    );
+  });
 
   it('do not change the launch', () => {
     const settings = new WorkspaceSettings(folder);

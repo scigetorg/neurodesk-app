@@ -134,9 +134,10 @@ conditionalRunArgs:
 # The desktop user gets the IDs of the host user, as with Docker. Commands that
 # change permissions must not run on the mounted folders: they change the
 # folders on the host, and TinyRange follows links there.
+# /home is a disk of the VM. An older version may have left files of user 1000.
 tinyrangePrelude:
   windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse;'
-  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "chmod 777 /dev/fuse;'
+  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "chmod 777 /dev/fuse; chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;'
 
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # For Docker/Podman, {serverPort} resolves to {containerPort} (8888).

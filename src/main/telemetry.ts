@@ -369,6 +369,7 @@ export function buildScrubList(): string[] {
   // lead to.
   for (const folder of [
     findDirectory(storagePath),
+    userSettings.getValue(SettingType.neurodesktopStorageDirectory),
     userSettings.getValue(SettingType.serverArgs),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
   ]) {
@@ -379,7 +380,10 @@ export function buildScrubList(): string[] {
   }
 
   // Replace nested paths before the folder that holds them.
-  return scrubList.sort((a, b) => b.length - a.length);
+  // Without "/", which is in every path.
+  return scrubList
+    .filter(folder => folder.length > 1)
+    .sort((a, b) => b.length - a.length);
 }
 
 /**

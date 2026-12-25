@@ -273,7 +273,12 @@ function createNeurodesktopStorage() {
     !storagePath.split(/[\\/]/).includes('..') &&
     !fs.existsSync(storagePath)
   ) {
-    fs.mkdirSync(storagePath, { recursive: true });
+    try {
+      fs.mkdirSync(storagePath, { recursive: true });
+    } catch (error) {
+      // The user must still be able to open the settings.
+      log.error(`Failed to create the storage directory: ${error}`);
+    }
   }
 }
 
@@ -679,7 +684,15 @@ export class JupyterApplication implements IApplication, IDisposable {
       (event, path: string) => {
         try {
           const found = findDirectory(path);
-          if (found || !path) {
+          // The dialog sends its text also if the user changed something else.
+          const isUnchanged =
+            path === userSettings.getValue(SettingType.serverArgs);
+          if (isUnchanged) {
+            event.sender.send(
+              EventTypeRenderer.SetDefaultWorkingDirectoryResult,
+              'SUCCESS'
+            );
+          } else if (found || !path) {
             userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,

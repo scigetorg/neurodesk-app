@@ -4,6 +4,7 @@ const mockWindows: any[] = [];
 jest.mock('../dialog/themedwindow', () => ({
   ThemedWindow: jest.fn(() => {
     const window: any = new EventEmitter();
+    window.isDestroyed = jest.fn(() => false);
     window.close = jest.fn(() => window.emit('closed'));
     mockWindows.push(window);
     return { loadDialogContent: jest.fn(), window };

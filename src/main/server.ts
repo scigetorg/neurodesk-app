@@ -16,7 +16,8 @@ import {
   findAdditionalDirectory,
   findDirectory,
   getFreePort,
-  getUserDataDir
+  getUserDataDir,
+  holdsHome
 } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
@@ -733,7 +734,11 @@ function isOpenToEveryone(folder: string): boolean {
 }
 
 function describeClosedFolder(folder: string, engineType: EngineType): string {
-  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
+  const problem = `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user.`;
+  if (holdsHome(folder)) {
+    return `${problem} Your home folder should stay private, so please choose another storage directory in the settings, or leave it empty for the default one.`;
+  }
+  return `${problem} The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
 }
@@ -809,7 +814,9 @@ function createLaunchScript(
     createDirectory(storageDirectory, isOtherUser ? 0o777 : undefined);
   }
 
-  if (isTinyRange) {
+  // Version 2.2.3 found no folder to clear if the setting began with "~". So
+  // the desktop's home folder was kept there, and it must stay.
+  if (isTinyRange && !customStorageDirectory?.startsWith('~')) {
     const buildDir = path.join(storageDirectory, 'build');
     if (fs.existsSync(buildDir)) {
       fs.rmSync(path.join(buildDir, 'persist'), {

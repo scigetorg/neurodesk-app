@@ -204,6 +204,16 @@ describe('buildScrubList', () => {
     expect(buildScrubList()).toContain('/mnt/project-name');
     find.mockRestore();
   });
+
+  it('leaves out the "/" of the disk, which is in every path', () => {
+    const { userSettings } = require('../config/settings');
+    const getValue = userSettings.getValue as jest.Mock;
+    const settings = getValue.getMockImplementation();
+    getValue.mockImplementation(() => '/');
+    const list = buildScrubList();
+    getValue.mockImplementation(settings);
+    expect(list).not.toContain('/');
+  });
 });
 
 describe('mini app selection telemetry', () => {
