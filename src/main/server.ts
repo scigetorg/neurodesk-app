@@ -726,13 +726,13 @@ function isDirectory(directory: string): boolean {
 }
 
 /**
- * Whether a path leads to a directory that has another name or place itself,
- * also when it ends with "/". Links further up do not count.
+ * Whether a path can end at a link. Without "..", path.resolve() only removes
+ * what does not matter, such as a "/" at the end, which would hide the link.
  */
-function isLink(directory: string): boolean {
-  const { dir, base } = path.parse(path.resolve(directory));
+function canBeLink(directory: string): boolean {
   return (
-    path.join(canonicalDirectory(dir), base) !== canonicalDirectory(directory)
+    directory.split(path.sep).includes('..') ||
+    fs.lstatSync(path.resolve(directory)).isSymbolicLink()
   );
 }
 
@@ -850,7 +850,7 @@ function createLaunchScript(
   if (
     additionalDirectory &&
     process.platform === 'linux' &&
-    !isLink(configuredMounts[1].hostDirectory) &&
+    !canBeLink(configuredMounts[1].hostDirectory) &&
     // Other users must not get access to everything in the home directory.
     canonicalDirectory(additionalDirectory) !==
       canonicalDirectory(getUserHomeDir())

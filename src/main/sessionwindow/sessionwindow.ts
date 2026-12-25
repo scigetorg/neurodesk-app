@@ -980,10 +980,12 @@ export class SessionWindow implements IDisposable {
     let missing = config.missing;
     if (config.isChosen && missing.length === 0) {
       // A choice can also disappear before its launch.
-      missing = (config.filesToOpen.length > 0
-        ? config.filesToOpen
-        : [config.workingDirectory]
-      ).filter(file => file && !fs.existsSync(file));
+      const gone = (names: string[]) =>
+        names.filter(name => name && !fs.existsSync(name));
+      missing = gone(config.filesToOpen);
+      if (missing.length === 0) {
+        missing = gone([config.workingDirectory]);
+      }
     }
     if (missing.length > 0) {
       return (

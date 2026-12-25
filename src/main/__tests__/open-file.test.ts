@@ -469,12 +469,17 @@ describe('a session window', () => {
       ['shortcut/', 0o700],
       ['shortcut/.', 0o700],
       ['shortcut/sub/..', 0o700],
+      ['shortcut/../private', 0o700],
+      ['shortcut/../private/', 0o700],
       ['.', 0o777]
     ])(
       'opens the additional directory %s to all users only if it is no link',
       async (additional, mode) => {
         fs.mkdirSync(at('extra/deep/sub'), { recursive: true });
-        for (const folder of ['.', 'extra', 'extra/deep']) {
+        fs.mkdirSync(at('private'), { recursive: true });
+        fs.rmSync(at('extra/private'), { force: true });
+        fs.symlinkSync(at('private'), at('extra/private'));
+        for (const folder of ['.', 'extra', 'extra/deep', 'private']) {
           fs.chmodSync(at(folder), 0o700);
         }
         useFolders(at('storage'), `${at()}/${additional}`);
@@ -1164,7 +1169,7 @@ describe('a session window', () => {
       }
     );
 
-    it.each(['a file', 'a folder'])(
+    it.each(['a file', 'a folder', 'a working directory'])(
       'starts nothing for %s that disappears while the launch waits',
       async what => {
         const factory = new JupyterServerFactory();
@@ -1184,7 +1189,18 @@ describe('a session window', () => {
         }
         const session = createSession(factory);
         const showWelcome = jest.spyOn(session, '_showWelcomeView');
-        session.handleOpenFilesOrFolders([name]);
+        if (what === 'a working directory') {
+          const beside = path.join(directory, 'beside.ipynb');
+          fs.writeFileSync(beside, '{}');
+          void session.openSession(
+            SessionConfig.createFromArgs({
+              ...parseArgs(['--working-dir', name, beside]),
+              cwd: directory
+            } as any)
+          );
+        } else {
+          session.handleOpenFilesOrFolders([name]);
+        }
         await settle();
         expect(session.isLaunching).toBe(true);
         expect(showMessage).not.toHaveBeenCalled();
