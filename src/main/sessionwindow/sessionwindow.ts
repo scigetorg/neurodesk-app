@@ -139,6 +139,15 @@ export class SessionWindow implements IDisposable {
     return this._window;
   }
 
+  private _beginLaunch() {
+    this._isLaunching = true;
+    this._closeRequested = false;
+  }
+
+  private get _launchUnwanted(): boolean {
+    return this._disposed || this._closeRequested;
+  }
+
   private async _createServerForSession(progressView?: ProgressView) {
     const engineType = this._wsSettings
       .getValue(SettingType.engineType)
@@ -158,16 +167,20 @@ export class SessionWindow implements IDisposable {
         progressView
       );
       this._server = server;
-      if (this._disposed) {
-        // The window was closed while the launch waited for its turn.
+      if (this._launchUnwanted) {
+        // It was closed while the launch waited for its turn.
         await server.server.stop();
-        throw new LaunchCancelledError('The window was closed');
+        throw new LaunchCancelledError('The session was closed');
       }
       await server.server.started;
       const serverInfo = server.server.info;
       this._sessionConfig.token = serverInfo.token;
       this._sessionConfig.url = serverInfo.url;
     } catch (error) {
+      if (!server && this._launchUnwanted) {
+        // Nothing started, so the reason no longer matters.
+        throw new LaunchCancelledError('The session was closed');
+      }
       // The factory finishes the removal, so there is no session to close here.
       if (server && this._server === server) {
         this._server = null;
@@ -215,6 +228,7 @@ export class SessionWindow implements IDisposable {
           this._showUnreachable(problem);
         } else {
           // Local Lab session - start it
+          this._beginLaunch();
           this._createSessionForLocal(
             this._sessionConfig.workingDirectory,
             this._sessionConfig.filesToOpen
@@ -520,7 +534,7 @@ export class SessionWindow implements IDisposable {
         }
 
         captureMiniAppSelection(miniAppId, 'local');
-        this._isLaunching = true;
+        this._beginLaunch();
 
         this._showProgressView(
           'Creating new session',
@@ -1028,7 +1042,7 @@ export class SessionWindow implements IDisposable {
       }
     }
 
-    this._isLaunching = true;
+    this._beginLaunch();
     this._disposeSession()
       .then(() => {
         this._createSessionForLocal(
@@ -1070,7 +1084,7 @@ export class SessionWindow implements IDisposable {
         }
       }
 
-      this._isLaunching = true;
+      this._beginLaunch();
       this._disposeSession()
         .then(() => {
           this._createSessionForLocal(
@@ -1208,6 +1222,16 @@ export class SessionWindow implements IDisposable {
   }
 
   private _closeSession() {
+    if (this._isLaunching) {
+      this._closeRequested = true;
+      if (!this._server) {
+        // The launch waits for its turn. It ends by itself after that and
+        // shows the welcome page, so that no other launch overlaps with it.
+        this._setProgress('Closing the session', '', true);
+        return;
+      }
+    }
+
     const showWelcome = (error?: Error) => {
       if (!this._window.isDestroyed()) {
         this._showWelcomeView();
@@ -1271,6 +1295,7 @@ export class SessionWindow implements IDisposable {
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _isLaunching = false;
+  private _closeRequested = false;
   private _engineType: EngineType;
 }
 
