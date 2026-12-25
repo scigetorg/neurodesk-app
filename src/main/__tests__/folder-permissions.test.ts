@@ -375,6 +375,19 @@ onLinux('a catalog that changes during a launch', () => {
   });
 });
 
+it('launches nothing if the session is closed before it has a port', async () => {
+  (execFile as any).mockClear();
+  const server = new JupyterServer(
+    { workingDirectory: '/', containerConfigName: 'neurodesk' } as any,
+    null
+  );
+  const started = server.start();
+  await server.stop();
+  await expect(started).rejects.toThrow('cancelled');
+  expect(server.info.containerName).toBeFalsy();
+  expect(execFile).not.toHaveBeenCalled();
+});
+
 describe('settings in an opened folder', () => {
   let folder: string;
   const file = () => path.join(folder, '.jupyter', 'desktop-settings.json');

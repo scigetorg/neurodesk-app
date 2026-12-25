@@ -1040,6 +1040,11 @@ export class JupyterServer {
           return;
         }
         this._info.port = port || this._options.port || (await getFreePort());
+        if (this._stopping) {
+          // Another window may run this desktop by now.
+          reject(new Error('The launch was cancelled'));
+          return;
+        }
         this._info.token =
           token || this._options.token || this._generateToken();
 
