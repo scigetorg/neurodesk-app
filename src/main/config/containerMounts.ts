@@ -6,15 +6,23 @@ export interface IContainerMount {
   hostDirectory: string;
   /** Its folder in Jupyter. The desktop links each mount into its home. */
   jupyterFolder: string;
+  /**
+   * The real path of the host directory when the desktop started. The desktop
+   * keeps that directory, whatever happens to its path later.
+   */
+  realDirectory?: string;
 }
 
 /**
  * The directory that a path leads to now, so that a link that changes later
  * does not matter. A mapped Windows drive keeps its letter.
  */
-export function canonicalDirectory(directory: string): string {
+export function canonicalDirectory(
+  directory: string,
+  keepDrive = process.platform === 'win32'
+): string {
   try {
-    return process.platform === 'win32'
+    return keepDrive
       ? fs.realpathSync(directory)
       : fs.realpathSync.native(directory);
   } catch {
@@ -26,7 +34,8 @@ export function canonicalDirectory(directory: string): string {
 /**
  * The path under which Jupyter shows a host file or folder, or undefined when
  * the desktop cannot see it. Links are resolved first, because a link that
- * leads out of a mount leads nowhere, or somewhere else, in the container.
+ * leads out of a mount leads nowhere, or somewhere else, in the container. For
+ * a desktop that has started, the host path must be a real path already.
  */
 export function toJupyterPath(
   hostPath: string,
@@ -34,13 +43,12 @@ export function toJupyterPath(
   hostPlatform: Pick<typeof path, 'isAbsolute' | 'relative' | 'sep'> = path,
   realPath: (path: string) => string = fs.realpathSync.native
 ): string | undefined {
-  for (const { hostDirectory, jupyterFolder } of mounts) {
+  for (const { hostDirectory, jupyterFolder, realDirectory } of mounts) {
     let relative: string;
     try {
-      relative = hostPlatform.relative(
-        realPath(hostDirectory),
-        realPath(hostPath)
-      );
+      relative = realDirectory
+        ? hostPlatform.relative(realDirectory, hostPath)
+        : hostPlatform.relative(realPath(hostDirectory), realPath(hostPath));
     } catch {
       continue;
     }

@@ -416,9 +416,10 @@ export class JupyterApplication implements IApplication, IDisposable {
       installUpdatesAutomatically: settings.getValue(
         SettingType.installUpdatesAutomatically
       ),
-      defaultWorkingDirectory: userSettings.getValue(
-        SettingType.defaultWorkingDirectory
-      ),
+      // Show the folder that a desktop gets, or the user could not remove it.
+      defaultWorkingDirectory:
+        userSettings.getValue(SettingType.serverArgs) ||
+        userSettings.getValue(SettingType.defaultWorkingDirectory),
       neurodesktopStorageDirectory: userSettings.getValue(
         SettingType.neurodesktopStorageDirectory
       ),
@@ -813,10 +814,12 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.SetServerLaunchArgs,
       (_event, serverArgs: string, overrideDefaultServerArgs?: boolean) => {
         userSettings.setValue(SettingType.serverArgs, serverArgs || '');
-        userSettings.setValue(
-          SettingType.overrideDefaultServerArgs,
-          overrideDefaultServerArgs || false
-        );
+        if (overrideDefaultServerArgs !== undefined) {
+          userSettings.setValue(
+            SettingType.overrideDefaultServerArgs,
+            overrideDefaultServerArgs
+          );
+        }
       }
     );
 

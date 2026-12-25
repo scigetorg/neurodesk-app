@@ -75,7 +75,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send(
       EventTypeMain.SetServerLaunchArgs,
       serverArgs,
-      overrideDefaultServerArgs || false
+      overrideDefaultServerArgs
     );
   },
   setServerEnvVars: (serverEnvVars: any) => {

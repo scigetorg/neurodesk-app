@@ -363,6 +363,26 @@ describe('a session window', () => {
       );
     });
 
+    it('opens the file that was chosen when the storage folder is replaced', async () => {
+      const { attach, opened } = createLab(lab);
+      const session = createSession();
+      attach(session);
+      const show = session._updateContentView;
+      session._updateContentView = () => {
+        fs.renameSync(at('storage'), at('moved'));
+        fs.symlinkSync(at('extra'), at('storage'));
+        show();
+      };
+      try {
+        session.handleOpenFilesOrFolders([at('extra/a.ipynb')]);
+        await waitFor(() => opened.length > 0);
+        expect(opened).toEqual(['extra/a.ipynb']);
+      } finally {
+        fs.unlinkSync(at('storage'));
+        fs.renameSync(at('moved'), at('storage'));
+      }
+    });
+
     it.each([
       ['is missing', 'gone', undefined],
       ['is the home folder', 'home', 'home'],
@@ -451,6 +471,17 @@ describe('a session window', () => {
           ] = 'the wrong file';
         }
         fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
+        for (const [folder, what] of [
+          ['abc', 'the wrong file'],
+          ['"abc"', 'a quoted folder'],
+          ['abc,deep', 'the wrong file']
+        ]) {
+          fs.mkdirSync(at('storage', folder));
+          fs.writeFileSync(at('storage', folder, 'a.ipynb'), '{}');
+          lab[`neurodesktop-storage/${folder}/a.ipynb`] = what;
+        }
+        fs.writeFileSync(at('storage/deep/a.ipynb'), '{}');
+        lab['neurodesktop-storage/deep/a.ipynb'] = 'the last folder';
         for (const name of ['1', '1.0', '16', '0x10']) {
           fs.writeFileSync(at('storage', name), '{}');
           lab[`neurodesktop-storage/${name}`] = name;
@@ -524,6 +555,7 @@ describe('a session window', () => {
         [undefined, 'a.ipynb', 'storage/a.ipynb'],
         [undefined, './deep/../a.ipynb', 'storage/a.ipynb'],
         [undefined, '1.0', '1.0'],
+        ['"abc"', 'a.ipynb', 'a quoted folder'],
         [undefined, '0x10', '0x10'],
         [undefined, '../extra/a.ipynb', 'extra/a.ipynb'],
         [undefined, 'via/a.ipynb', 'extra/deep/a.ipynb'],
@@ -564,6 +596,18 @@ describe('a session window', () => {
           expect(opened).toEqual(['storage/a.ipynb']);
         });
       }
+
+      it.each([
+        [['--working-dir="abc"', 'a.ipynb'], '"abc"'],
+        [['--working-dir', "'abc'", 'a.ipynb'], "'abc'"],
+        [['--working-dir', 'abc', '--working-dir', 'deep', 'a.ipynb'], 'deep'],
+        [['"abc"', '--log-level="info"'], undefined]
+      ])('reads %j as typed', (args, workingDir) => {
+        const parsed = parseArgs(args);
+        expect(parsed.workingDir).toBe(workingDir);
+        expect(parsed._).toEqual([workingDir ? 'a.ipynb' : '"abc"']);
+        expect(parsed.logLevel).toBe('info');
+      });
 
       it('opens nothing when one of two files is missing', async () => {
         expect(
@@ -706,6 +750,39 @@ describe('a session window', () => {
       serverArgs: '',
       overrideDefaultServerArgs: false
     });
+  });
+
+  it('uses one engine environment for a launch and its removal', async () => {
+    const env = { DOCKER_HOST: 'unix:///other.sock', PATH: '/engine:{PATH}' };
+    jest
+      .spyOn(WorkspaceSettings.prototype, 'getValue')
+      .mockImplementation(key =>
+        key === SettingType.engineType
+          ? EngineType.Docker
+          : key === SettingType.serverEnvVars
+          ? env
+          : ''
+      );
+    for (const run of [execFile, execSync, spawn]) {
+      ((run as unknown) as jest.Mock).mockClear();
+    }
+    const { server } = await new JupyterServerFactory().createServer({
+      workingDirectory: directory
+    });
+    await server.started;
+    env.DOCKER_HOST = 'unix:///changed-later.sock';
+    void server.stop();
+    const used = [spawn, execSync, execFile]
+      .flatMap(run => ((run as unknown) as jest.Mock).mock.calls)
+      .filter(([command]) => !command.includes('lsb_release'))
+      .map(args => args.find((arg: any) => arg?.env)?.env);
+    expect(used.length).toBeGreaterThan(2);
+    for (const each of used) {
+      expect(each).toMatchObject({
+        DOCKER_HOST: 'unix:///other.sock',
+        PATH: `/engine:${process.env.PATH}`
+      });
+    }
   });
 
   it('opens a file with the hosted catalog and after a restart', async () => {

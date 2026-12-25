@@ -288,7 +288,8 @@ export function parseSharedHostProbe(
 export function detectSharedHost(
   engineType: EngineType,
   ownContainerName: string,
-  platform: string = process.platform
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (engineType === EngineType.TinyRange) {
     return false;
@@ -296,6 +297,7 @@ export function detectSharedHost(
   try {
     const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
       encoding: 'utf-8',
+      env,
       timeout: 5000
     });
     return parseSharedHostProbe(output, ownContainerName);
@@ -309,7 +311,8 @@ export function detectSharedHost(
 export function resolveContainerName(
   engineType: EngineType,
   name: string,
-  userId?: string | number
+  userId?: string | number,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
@@ -326,7 +329,7 @@ export function resolveContainerName(
           isLinux ? 'timeout 30 ' : ''
         }${engineType} rm -f ${containerName} &>/dev/null`;
   try {
-    execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
+    execSync(rmCmd, { encoding: 'utf-8', env, timeout: 35000 });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.error(
@@ -764,6 +767,7 @@ function createLaunchScript(
   port: number,
   token: string,
   containerEntry: IContainerCatalogEntry,
+  env: NodeJS.ProcessEnv,
   imageVersion?: string
 ): ILaunch {
   const isWin = process.platform === 'win32';
@@ -806,7 +810,8 @@ function createLaunchScript(
   // The launch and the later search for a file use exactly these.
   const mounts = configuredMounts.map(mount => ({
     ...mount,
-    hostDirectory: canonicalDirectory(mount.hostDirectory)
+    hostDirectory: canonicalDirectory(mount.hostDirectory),
+    realDirectory: canonicalDirectory(mount.hostDirectory, false)
   }));
   const storageDirectory = mounts[0].hostDirectory;
 
@@ -845,11 +850,18 @@ function createLaunchScript(
 
   const containerName = resolveContainerName(
     engineType,
-    parser.getContainerName()
+    parser.getContainerName(),
+    undefined,
+    env
   );
   // Runs after resolveContainerName removed this user's own previous
   // container, which may still carry the legacy MAC.
-  const sharedHost = detectSharedHost(engineType, containerName);
+  const sharedHost = detectSharedHost(
+    engineType,
+    containerName,
+    process.platform,
+    env
+  );
   log.info(
     `Shared-host detection: ${
       sharedHost
@@ -977,6 +989,14 @@ export class JupyterServer {
       SettingType.overrideDefaultServerArgs
     );
     this._info.serverEnvVars = wsSettings.getValue(SettingType.serverEnvVars);
+    this._userEnv = { ...this._info.serverEnvVars };
+    // allow modifying PATH without replacing by using {PATH} variable
+    if (process.env.PATH && this._userEnv.PATH) {
+      this._userEnv.PATH = this._userEnv.PATH.replace(
+        '{PATH}',
+        () => process.env.PATH!
+      );
+    }
   }
 
   get info(): JupyterServer.IInfo {
@@ -1058,6 +1078,7 @@ export class JupyterServer {
             this._info.port,
             this._info.token,
             this.containerEntry,
+            this._engineEnv,
             this._info.imageVersion
           );
           this._info.containerName = this._launch.containerName;
@@ -1081,16 +1102,6 @@ export class JupyterServer {
           'desktop-workspaces'
         );
 
-        const serverEnvVars = { ...this._info.serverEnvVars };
-
-        // allow modifying PATH without replacing by using {PATH} variable
-        if (process.env.PATH && 'PATH' in serverEnvVars) {
-          serverEnvVars.PATH = serverEnvVars.PATH.replace(
-            '{PATH}',
-            process.env.PATH
-          );
-        }
-
         const execOptions = {
           cwd: os.tmpdir(),
           shell: isWin ? 'cmd.exe' : '/bin/bash',
@@ -1100,7 +1111,7 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
+            ...this._userEnv
           },
           timeout: 500000000,
           // Its own process group, so that all of it can be stopped.
@@ -1382,7 +1393,7 @@ export class JupyterServer {
           // here races with rm -f and can fail with "socket hang up".
           execFile(
             `${this._info.engine} rm -f ${this._info.containerName}`,
-            { shell, timeout: 10000 },
+            { shell, env: this._engineEnv, timeout: 10000 },
             (error, _stdout, stderr) => {
               if (
                 error &&
@@ -1462,6 +1473,14 @@ export class JupyterServer {
 
       checkStartServerPromise();
     });
+  }
+
+  /**
+   * The environment of every engine command. The user can choose another engine
+   * endpoint with it, so a launch and its removal need the same one.
+   */
+  private get _engineEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, ...this._userEnv };
   }
 
   /** Remove what a failed launch left behind, without holding up its error. */
@@ -1554,6 +1573,7 @@ export class JupyterServer {
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;
   private _launch?: ILaunch;
+  private _userEnv: NodeJS.ProcessEnv = {};
   private _containerEntry?: IContainerCatalogEntry;
   /** Whether nothing that the launch script started runs any more. */
   private _launcherEnded = false;
