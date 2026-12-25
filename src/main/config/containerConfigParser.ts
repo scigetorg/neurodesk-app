@@ -14,6 +14,8 @@ export interface VariableContext {
   cvmfsDisable: string;
   tinyrangePath: string;
   containerName?: string;
+  /** Tells the container of this launch from others with its name. */
+  launchLabel?: string;
   buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
@@ -197,6 +199,7 @@ export class ContainerConfigParser {
       '{volume_mount}': context.volumeMount || '',
       '{macAddress}': context.macAddress || '',
       '{podmanNetworkOpts}': context.podmanNetworkOpts || '',
+      '{launchLabel}': context.launchLabel || '',
       '{containerName}':
         context.containerName || this.containerConfig.containerName || ''
     };

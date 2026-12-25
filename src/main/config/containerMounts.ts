@@ -22,9 +22,11 @@ export function canonicalDirectory(
   keepDrive = process.platform === 'win32'
 ): string {
   try {
-    return keepDrive
+    const found = keepDrive
       ? fs.realpathSync(directory)
       : fs.realpathSync.native(directory);
+    // Node cannot read a name that is not valid UTF-8, but the engine can.
+    return found.includes('\ufffd') ? directory : found;
   } catch {
     // The engine creates it.
     return directory;

@@ -27,6 +27,8 @@ if (args[0] === 'pull') {
 } else if (args[0] === 'version' && mode === 'stopped') {
   console.error('Cannot connect to the Docker daemon');
   process.exit(1);
+} else if (args[0] === 'ps' && mode === 'slow run') {
+  console.log('test-container');
 } else if (args[0] === 'rm' && mode === 'slow run') {
   record('container removed');
 } else if (args[0] === 'run' && args.includes('-d')) {
@@ -95,18 +97,27 @@ describe('stopping when the app is killed', () => {
             `set -m; "${process.execPath}" -e ${pause} >/dev/null 2>&1 & echo $!`
           ])
     );
+    // Two containers with the same name. The other one belongs to an app that
+    // was started in the meantime.
     fs.writeFileSync(
       engine,
-      `let state = 'after the script';
-       try { process.kill(${pid}, 0); state = 'during the script'; } catch {}
-       require('fs').writeFileSync(${JSON.stringify(removal)},
-         process.argv.slice(2).join(' ') + ' ' + state);`
+      `const args = process.argv.slice(2).join(' ');
+       if (args === 'ps -aq --filter label=this-launch') console.log('mine');
+       if (args === 'ps -aq --filter name=test-container') console.log('mine\\nother');
+       if (args.startsWith('rm ')) {
+         let state = 'after the script';
+         try { process.kill(${pid}, 0); state = 'during the script'; } catch {}
+         require('fs').writeFileSync(${JSON.stringify(
+           removal
+         )}, args + ' ' + state);
+       }`
     );
     const server = Object.create(JupyterServer.prototype);
     server._info = {
-      engine: `"${process.execPath}" "${engine}"`,
+      engine: `node "${engine}"`,
       containerName: 'test-container'
     };
+    server._launch = { label: 'this-launch' };
     server._nbServer = { pid };
     server.stop().catch(() => undefined);
     // From here on, the app does nothing any more.
@@ -117,7 +128,7 @@ describe('stopping when the app is killed', () => {
     Atomics.wait(block, 0, 0, 100);
     expect(fs.existsSync(removal)).toBe(true);
     expect(fs.readFileSync(removal, 'utf8')).toBe(
-      'rm -f test-container after the script'
+      'rm -f mine after the script'
     );
     fs.rmSync(directory, { recursive: true });
   }, 15000);
@@ -323,15 +334,12 @@ describe('launch script when the image is not on the machine', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     const server = Object.create(JupyterServer.prototype);
-    // The engine command with the settings of the fake engine.
-    const settings = Object.entries(engineEnv('slow run'));
-    const engine = path.join(directory, 'docker');
     server._info = {
-      engine: isWin
-        ? `${settings.map(([k, v]) => `set "${k}=${v}"&& `).join('')}${engine}`
-        : `${settings.map(([k, v]) => `${k}='${v}' `).join('')}${engine}`,
+      engine: path.join(directory, 'docker'),
       containerName: 'test-container'
     };
+    server._userEnv = engineEnv('slow run');
+    server._launch = { label: 'this-launch' };
     server._nbServer = child;
     await server.stop();
     await new Promise(resolve => setTimeout(resolve, 2500));

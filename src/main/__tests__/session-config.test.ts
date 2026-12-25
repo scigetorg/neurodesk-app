@@ -60,6 +60,38 @@ describe('SessionConfig', () => {
     }
   });
 
+  // Other systems do not allow such names.
+  (process.platform === 'linux' ? it : it.skip)(
+    'opens no other file for a name that is not valid UTF-8',
+    () => {
+      const directory = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'session-name-'))
+      );
+      const at = (name: string) => path.join(directory, name);
+      const invalid = Buffer.concat([
+        Buffer.from(at('')),
+        Buffer.from([0x2f, 0xff]),
+        Buffer.from('.ipynb')
+      ]);
+      fs.writeFileSync(invalid, 'chosen');
+      fs.writeFileSync(at('\ufffd.ipynb'), 'other');
+      fs.symlinkSync(invalid, at('via.ipynb'));
+      try {
+        for (const name of ['via.ipynb', '\ufffd.ipynb']) {
+          const config = SessionConfig.createFromArgs({
+            _: [name],
+            $0: '',
+            cwd: directory
+          } as any);
+          expect(config?.filesToOpen).toEqual([]);
+          expect(config?.missing).toEqual([at(name)]);
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true });
+      }
+    }
+  );
+
   describe('serialize / deserialize imageVersion', () => {
     it('serializes imageVersion when set', () => {
       const config = SessionConfig.createLocal(

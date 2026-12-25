@@ -37,10 +37,15 @@ function absolutePath(name: string, folder: string): string {
   return path.isAbsolute(name) ? name : `${folder}/${name}`;
 }
 
-/** The real path of a name as given, or undefined when there is none. */
+/**
+ * The real path of a name as given, or undefined when there is none. A name
+ * that is not valid UTF-8 counts as none: Node reads it with U+FFFD in it, which
+ * can be the name of another file.
+ */
 function realPath(name: string, folder: string): string | undefined {
   try {
-    return fs.realpathSync.native(absolutePath(name, folder));
+    const found = fs.realpathSync.native(absolutePath(name, folder));
+    return found.includes('\ufffd') ? undefined : found;
   } catch {
     return undefined;
   }

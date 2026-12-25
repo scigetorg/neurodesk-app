@@ -41,6 +41,7 @@ export { getDefaultStorageDirectory } from './config/storageMount';
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds, excludes the image download
 const PULL_STALL_TIMEOUT = 10 * 60000; // milliseconds without any new data
 const LAUNCHER_KILL_TIMEOUT = 6000; // milliseconds to wait for the launch script to end
+const SHELL = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash';
 const REMOVAL_TIMEOUT = 10000; // milliseconds to wait for the container's removal
 const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
@@ -157,6 +158,8 @@ export interface ILaunchScriptParams {
   tinyrangePath: string;
   /** Name already scoped to the host user, when resolved by createLaunchScript. */
   containerName?: string;
+  /** Tells the container of this launch from others with its name. */
+  launchLabel?: string;
   /**
    * Several host users share this container engine. Switches the container
    * from the legacy fixed MAC (and Podman IP) to a per-user MAC.
@@ -375,6 +378,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     osVersion,
     tinyrangePath,
     containerName: resolvedContainerName,
+    launchLabel = 'sciget-launch',
     sharedHost = false,
     macAddress: requestedMacAddress,
     storageDirectory,
@@ -438,6 +442,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     cvmfsDisable: cvmfsMode,
     tinyrangePath,
     containerName,
+    launchLabel,
     buildDir: quoteIfNeeded(`${storageDir}/build`),
     storageDir: quoteIfNeeded(storageDir),
     additionalDir,
@@ -766,6 +771,7 @@ export function getContainerMounts(
 interface ILaunch {
   script: string;
   containerName: string;
+  label: string;
   mounts: IContainerMount[];
 }
 
@@ -895,6 +901,7 @@ function createLaunchScript(
     `Additional directory diagnostics: raw="${serverInfo.serverArgs}" resolved="${additionalDirectory}" fsType="${additionalDirFsType}" isNfs=${isNfsAdditionalDirectory}`
   );
 
+  const label = `sciget-launch-${randomBytes(16).toString('hex')}`;
   const script = generateLaunchScript({
     parser,
     engineType,
@@ -905,6 +912,7 @@ function createLaunchScript(
     osVersion: getHostOsVersion(),
     tinyrangePath: resolveTinyrangePath(isWin),
     containerName,
+    launchLabel: label,
     sharedHost,
     storageDirectory,
     additionalDirectory,
@@ -914,7 +922,7 @@ function createLaunchScript(
 
   log.info(`Server launch script:\n${script}`);
 
-  return { script, containerName, mounts };
+  return { script, containerName, label, mounts };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -1404,60 +1412,7 @@ export class JupyterServer {
       this._deadline.ended = true;
     }
 
-    this._stopServer = new Promise<void>((resolve, reject) => {
-      if (this._nbServer !== undefined) {
-        const endLauncher = this._endLauncherCommand;
-        const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash';
-        if (this._info.engine === EngineType.TinyRange) {
-          if (endLauncher) {
-            execFile(endLauncher, { shell });
-          }
-          resolve();
-          return;
-        }
-        // The removal comes last, as a script that still runs could start the
-        // container again. One command does both, because the app may be gone
-        // before the script has ended, such as when the user logs out.
-        // Removing the container also stops Jupyter. An HTTP shutdown request
-        // here races with rm -f and can fail with "socket hang up".
-        execFile(
-          `${endLauncher}${this._info.engine} rm -f ${this._info.containerName}`,
-          {
-            shell,
-            env: this._engineEnv,
-            timeout: REMOVAL_TIMEOUT + (endLauncher ? LAUNCHER_KILL_TIMEOUT : 0)
-          },
-          (error, _stdout, stderr) => {
-            if (
-              error &&
-              !/no such container|no container with name or ID/i.test(stderr)
-            ) {
-              reject(
-                new DesktopRunningError(
-                  `The desktop could not be removed, so it may still be running. ${
-                    stderr.trim() || error.message
-                  }`
-                )
-              );
-              return;
-            }
-            this._waitForLauncher(1000).then(isEnded => {
-              if (isEnded) {
-                resolve();
-              } else {
-                reject(
-                  new DesktopRunningError(
-                    'The launch could not be stopped, so the desktop may still start. Try again.'
-                  )
-                );
-              }
-            });
-          }
-        );
-      } else {
-        resolve();
-      }
-    });
+    this._stopServer = this._endServer();
     this._stopServer.then(
       () => {
         this._stopped = true;
@@ -1518,6 +1473,78 @@ export class JupyterServer {
     });
   }
 
+  private async _endServer(): Promise<void> {
+    if (this._nbServer === undefined) {
+      return;
+    }
+    const endLauncher = this._endLauncherCommand;
+    if (this._info.engine === EngineType.TinyRange) {
+      if (endLauncher) {
+        execFile(endLauncher, { shell: SHELL });
+      }
+      return;
+    }
+    // The removal comes last, as a script that still runs could start the
+    // container again. One command does both, because the app may be gone
+    // before the script has ended, such as when the user logs out.
+    // Removing the container also stops Jupyter. An HTTP shutdown request
+    // here races with rm -f and can fail with "socket hang up".
+    await this._removeContainer(endLauncher);
+    if (!endLauncher) {
+      return;
+    }
+    if (!(await this._waitForLauncher(1000))) {
+      throw new DesktopRunningError(
+        'The launch could not be stopped, so the desktop may still start. Try again.'
+      );
+    }
+    // taskkill can fail, and the script can then end by itself after it has
+    // started the container. Nothing can start one any more from here on.
+    await this._removeContainer();
+  }
+
+  /**
+   * Remove the container of this launch. A later launch gives its container the
+   * same name, and can be the one of another app when this app was killed.
+   */
+  private _removeContainer(endLauncher = ''): Promise<void> {
+    const { engine } = this._info;
+    const list = `${engine} ps -aq --filter "label=${this._launch?.label}"`;
+    const remove =
+      process.platform === 'win32'
+        ? `${list} >NUL && (for /f %i in ('${list}') do ${engine} rm -f %i)`
+        : `ids=$(${list}) && { [ -z "$ids" ] || ${engine} rm -f $ids; }`;
+    return new Promise<void>((resolve, reject) => {
+      execFile(
+        `${endLauncher}${remove}`,
+        {
+          shell: SHELL,
+          env: this._engineEnv,
+          timeout: REMOVAL_TIMEOUT + (endLauncher ? LAUNCHER_KILL_TIMEOUT : 0)
+        },
+        (error, _stdout, stderr) => {
+          // Also when the removal failed, so that the next try leaves the
+          // process ID alone.
+          this._hasLauncherEnded();
+          if (
+            error &&
+            !/no such container|no container with name or ID/i.test(stderr)
+          ) {
+            reject(
+              new DesktopRunningError(
+                `The desktop could not be removed, so it may still be running. ${
+                  stderr.trim() || error.message
+                }`
+              )
+            );
+          } else {
+            resolve();
+          }
+        }
+      );
+    });
+  }
+
   /** Whether the launch script and everything that it started has ended. */
   private _hasLauncherEnded(): boolean {
     const { exitCode, pid, signalCode } = this._nbServer;
@@ -1554,11 +1581,11 @@ export class JupyterServer {
       return `taskkill /PID ${pid} /T /F >NUL 2>&1 & `;
     }
     const signal = (name: string) => `kill -${name} -- -${pid} 2>/dev/null`;
-    const wait = (seconds: number) =>
-      `for i in {1..${seconds * 20}}; do ${signal(
-        '0'
-      )} || break; sleep 0.05; done; `;
-    return `${signal('TERM')}; ${wait(5)}${signal('KILL')} && ${wait(1)}`;
+    // SIGKILL after 5 seconds, and one more second for its effect.
+    return (
+      `${signal('TERM')}; for i in {1..120}; do ${signal('0')} || break; ` +
+      `[ $i != 100 ] || ${signal('KILL')}; sleep 0.05; done; `
+    );
   }
 
   private _cleanupListeners(): void {
