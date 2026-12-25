@@ -377,16 +377,16 @@ export function buildScrubList(): string[] {
     findDirectory(storagePath),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
   ]) {
-    // Without the "/" of the disk, which is in every path.
-    if (folder.length > 1 && !scrubList.includes(folder)) {
+    if (folder && !scrubList.includes(folder)) {
       scrubList.push(folder);
     }
   }
 
-  // Scrub longest paths first so nested paths are replaced cleanly.
-  scrubList.sort((a, b) => b.length - a.length);
-
-  return scrubList;
+  // Longest first, so that nested paths are replaced cleanly. Without "/",
+  // which is in every path.
+  return scrubList
+    .filter(folder => folder.length > 1)
+    .sort((a, b) => b.length - a.length);
 }
 
 /**
