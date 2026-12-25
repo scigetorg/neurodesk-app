@@ -164,14 +164,10 @@ export class SessionWindow implements IDisposable {
     try {
       server = await this.serverFactory.createServer(
         serverOptions,
-        progressView
+        progressView,
+        () => this._launchUnwanted
       );
       this._server = server;
-      if (this._launchUnwanted) {
-        // It was closed while the launch waited for its turn.
-        await server.server.stop();
-        throw new LaunchCancelledError('The session was closed');
-      }
       await server.server.started;
       const serverInfo = server.server.info;
       this._sessionConfig.token = serverInfo.token;

@@ -839,6 +839,8 @@ function createLaunchScript(
   if (
     additionalDirectory &&
     process.platform === 'linux' &&
+    // The folder behind a link keeps its permissions.
+    fs.lstatSync(configuredMounts[1].hostDirectory).isDirectory() &&
     // Other users must not get access to everything in the home directory.
     canonicalDirectory(additionalDirectory) !==
       canonicalDirectory(getUserHomeDir())
@@ -1759,7 +1761,8 @@ export interface IServerFactory {
    */
   createServer: (
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    isUnwanted?: () => boolean
   ) => Promise<JupyterServerFactory.IFactoryItem>;
 
   /**
@@ -1829,10 +1832,12 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    * server creation.
    *
    * @param opts the Jupyter server options.
+   * @param isUnwanted whether the launch was cancelled while it waited.
    */
   async createServer(
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    isUnwanted = () => false
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
@@ -1841,11 +1846,18 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item = unused || this._createServer(opts, progressView);
     // Another launch that arrives during a wait below must not take this one.
     item.used = true;
+    const findConflict = () => {
+      // Before it takes the desktop, or another launch would be refused.
+      if (isUnwanted()) {
+        throw new LaunchCancelledError('The session was closed');
+      }
+      return this._findConflict(item.server);
+    };
     try {
       // Nothing may be awaited between the last check and the list below, or
       // two launches at the same time could both pass.
       let other: JupyterServer | undefined;
-      while ((other = this._findConflict(item.server))) {
+      while ((other = findConflict())) {
         if (!other.stopping) {
           throw new DesktopRunningError(
             'This desktop is already running in another window. Close that session first, then try again.'

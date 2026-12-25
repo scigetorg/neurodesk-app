@@ -461,6 +461,24 @@ describe('a session window', () => {
       }
     );
 
+    it.each([
+      ['extra', 0o777],
+      ['shortcut', 0o700]
+    ])(
+      'opens the additional directory %s to all users only if it is no link',
+      async (additional, mode) => {
+        for (const folder of ['extra', 'extra/deep']) {
+          fs.chmodSync(at(folder), 0o700);
+        }
+        useFolders(at('storage'), at(additional));
+        const { server } = await new JupyterServerFactory().createServer({
+          workingDirectory: at('storage')
+        });
+        await server.started;
+        expect(fs.statSync(at(additional)).mode & 0o777).toBe(mode);
+      }
+    );
+
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
       const session = createSession();
@@ -1138,6 +1156,27 @@ describe('a session window', () => {
         await expect(next.server.started).resolves.toBe(true);
       }
     );
+
+    it('starts the next launch when the one before it was closed', async () => {
+      const factory = new JupyterServerFactory();
+      const { server } = await factory.createServer(options);
+      await server.started;
+      void server.stop();
+      const session = createSession(factory);
+      session._wsSettings = new WorkspaceSettings(directory);
+      session._sessionConfig = SessionConfig.createLocal(directory);
+      session._beginLaunch();
+      const closed = expect(session._createServerForSession()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      session._closeSession();
+      const next = factory.createServer(options);
+      await settle();
+      finish(0);
+      await closed;
+      await expect((await next).server.started).resolves.toBe(true);
+    });
 
     it('shows no error of a launch whose session was closed', async () => {
       const factory = new JupyterServerFactory();
