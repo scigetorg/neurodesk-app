@@ -1096,6 +1096,10 @@ export class SessionWindow implements IDisposable {
     workingDirectory?: string,
     filesToOpen?: string[]
   ) {
+    if (this._launchUnwanted) {
+      // It was closed while an older session was stopping.
+      throw new LaunchCancelledError('The session was closed');
+    }
     const resolvedWorkingDirectory = resolveWorkingDirectory(workingDirectory);
     const sessionConfig = SessionConfig.createLocal(
       resolvedWorkingDirectory,
@@ -1190,6 +1194,7 @@ export class SessionWindow implements IDisposable {
     }
     if (error instanceof LaunchCancelledError) {
       this._showWelcomeView();
+      this._sessionConfigChanged.emit();
       return;
     }
 
@@ -1219,13 +1224,14 @@ export class SessionWindow implements IDisposable {
 
   private _closeSession() {
     if (this._isLaunching) {
+      // The launch ends by itself and shows the welcome page or an error, so
+      // that nothing else can start in this window before that.
       this._closeRequested = true;
-      if (!this._server) {
-        // The launch waits for its turn. It ends by itself after that and
-        // shows the welcome page, so that no other launch overlaps with it.
-        this._setProgress('Closing the session', '', true);
-        return;
-      }
+      this._showProgressView('Closing the session');
+      this._server?.server.stop().catch(error => {
+        log.error('Failed to stop the session:', error);
+      });
+      return;
     }
 
     const showWelcome = (error?: Error) => {

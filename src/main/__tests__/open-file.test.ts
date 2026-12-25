@@ -1197,26 +1197,73 @@ describe('a session window', () => {
       expect(session._showProgressView).not.toHaveBeenCalled();
     });
 
-    it('starts nothing when the session is closed while an older one stops', async () => {
-      const factory = new JupyterServerFactory();
-      const session = createSession(factory);
-      session._server = await factory.createServer(options);
-      await session._server.server.started;
-      session._sessionConfig = SessionConfig.createLocal(directory);
-      session._wsSettings = new WorkspaceSettings(directory);
-      ((spawn as unknown) as jest.Mock).mockClear();
-      const name = path.join(directory, 'closed.ipynb');
-      fs.writeFileSync(name, '{}');
-      jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
-      session.handleOpenFilesOrFolders([name]);
-      await settle();
-      session._closeSession();
-      finish(0);
-      await waitFor(() => !session.isLaunching);
-      await settle();
-      expect(session.contentViewType).toBe('welcome');
-      expect(spawn).not.toHaveBeenCalled();
-    });
+    it.each([
+      ['closed', true],
+      ['gone', false]
+    ])(
+      'starts nothing when the window is %s while an older session stops',
+      async (_what, isOpen) => {
+        const factory = new JupyterServerFactory();
+        const session = createSession(factory);
+        session._server = await factory.createServer(options);
+        await session._server.server.started;
+        session._sessionConfig = SessionConfig.createLocal(directory);
+        const createServer = jest.spyOn(factory, 'createServer');
+        const showWelcome = jest.spyOn(session, '_showWelcomeView');
+        const name = path.join(directory, 'closed.ipynb');
+        fs.writeFileSync(name, '{}');
+        jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
+        session.handleOpenFilesOrFolders([name]);
+        await settle();
+        if (isOpen) {
+          session._closeSession();
+        } else {
+          session._disposed = true;
+        }
+        await settle();
+        // Nothing else can start here yet.
+        expect(session.isLaunching).toBe(true);
+        expect(showWelcome).not.toHaveBeenCalled();
+        finish(0);
+        await waitFor(() => !session.isLaunching);
+        await settle();
+        expect(showWelcome).toHaveBeenCalledTimes(isOpen ? 1 : 0);
+        expect(createServer).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['the welcome page', undefined],
+      ['the reason', new Error('no engine')]
+    ])(
+      'shows %s when a session that became ready was closed',
+      async (_what, failure) => {
+        let ready: () => void;
+        (http.request as jest.Mock).mockImplementation((url, respond) => {
+          ready = () => answerAtOnce(url, respond);
+          return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
+        });
+        const session = createSession();
+        const showWelcome = jest.spyOn(session, '_showWelcomeView');
+        const name = path.join(directory, 'closed.ipynb');
+        fs.writeFileSync(name, '{}');
+        jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
+        session.handleOpenFilesOrFolders([name]);
+        await waitFor(() => ready !== undefined);
+        session._closeSession();
+        ready!();
+        await settle();
+        expect(session.isLaunching).toBe(true);
+        expect(session._updateContentView).not.toHaveBeenCalled();
+        finish(0, failure);
+        await waitFor(() => !session.isLaunching);
+        await settle();
+        expect(showWelcome).toHaveBeenCalledTimes(failure ? 0 : 1);
+        expect(JSON.stringify(session._showProgressView.mock.calls)).toMatch(
+          failure ? /Closing.*no engine/ : /Closing the session"\]\]$/
+        );
+      }
+    );
 
     it('starts nothing for a window that was closed while it waited', async () => {
       const factory = new JupyterServerFactory();
