@@ -9,7 +9,9 @@ function protectQuotes(arg: string): string {
 }
 
 export function parseArgs(argv: string[]) {
-  return yargs(argv.map(protectQuotes))
+  // After "--", everything is a file name.
+  const end = argv.includes('--') ? argv.indexOf('--') : argv.length;
+  return yargs([...argv.slice(0, end).map(protectQuotes), ...argv.slice(end)])
     .usage('scigetapp [options] folder/file paths')
     .example('scigetapp', 'Launch in default working directory')
     .example('scigetapp .', 'Launch in current directory')

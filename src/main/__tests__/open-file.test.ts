@@ -338,6 +338,29 @@ describe('a session window', () => {
         expect(fs.existsSync(keep)).toBe(true);
       });
 
+      it('clears only below the storage folder as the user set it', async () => {
+        fs.mkdirSync(at('card/target/deep'), { recursive: true });
+        fs.mkdirSync(at('card/target/build/persist'), { recursive: true });
+        fs.symlinkSync(at('card/target/deep'), at('card/via'));
+        const file = at('card/target/build/persist/user.txt');
+        fs.writeFileSync(file, 'mine');
+        jest
+          .spyOn(userSettings, 'getValue')
+          .mockImplementation((key: SettingType) =>
+            key === SettingType.engineType
+              ? EngineType.TinyRange
+              : key === SettingType.neurodesktopStorageDirectory
+              ? `${at('card/via')}/..`
+              : ''
+          );
+        const { server } = await new JupyterServerFactory().createServer({
+          workingDirectory: at('storage'),
+          containerConfigName: 'neurodesk'
+        });
+        await server.started;
+        expect(fs.existsSync(file)).toBe(true);
+      });
+
       it('clears nothing when the server gets such a launch', async () => {
         const item = await new JupyterServerFactory().createServer({
           workingDirectory: at('storage')
@@ -362,6 +385,38 @@ describe('a session window', () => {
         'neurodesktop-storage/a.ipynb'
       );
     });
+
+    it.each(['storage', 'storage/deep'])(
+      'opens no other file when %s is replaced during the launch',
+      async folder => {
+        const { attach, opened } = createLab(lab);
+        const session = createSession();
+        attach(session);
+        fs.writeFileSync(at(folder, 'a.ipynb'), '{}');
+        const chosen = at(folder, 'a.ipynb');
+        const name = chosen.replace(at('storage'), 'neurodesktop-storage');
+        const before = lab[name];
+        // The engine mounts the folder only after it has the image.
+        ((spawn as unknown) as jest.Mock).mockImplementationOnce(() => {
+          fs.renameSync(at(folder), at('moved'));
+          fs.symlinkSync(at('extra'), at(folder));
+          lab[name] = 'another file';
+          return mockChild;
+        });
+        try {
+          session.handleOpenFilesOrFolders([chosen]);
+          await waitFor(
+            () => opened.length > 0 || showMessage.mock.calls.length > 0
+          );
+          expect(opened).toEqual([]);
+          expect(showMessage.mock.calls[0][1].detail).toContain(chosen);
+        } finally {
+          fs.unlinkSync(at(folder));
+          fs.renameSync(at('moved'), at(folder));
+          lab[name] = before;
+        }
+      }
+    );
 
     it('opens the file that was chosen when the storage folder is replaced', async () => {
       const { attach, opened } = createLab(lab);
@@ -601,11 +656,14 @@ describe('a session window', () => {
         [['--working-dir="abc"', 'a.ipynb'], '"abc"'],
         [['--working-dir', "'abc'", 'a.ipynb'], "'abc'"],
         [['--working-dir', 'abc', '--working-dir', 'deep', 'a.ipynb'], 'deep'],
-        [['"abc"', '--log-level="info"'], undefined]
+        [['"abc"', '--log-level="info"'], undefined],
+        [['--working-dir="deep"', '--', '--working-dir="abc"'], '"deep"']
       ])('reads %j as typed', (args, workingDir) => {
         const parsed = parseArgs(args);
         expect(parsed.workingDir).toBe(workingDir);
-        expect(parsed._).toEqual([workingDir ? 'a.ipynb' : '"abc"']);
+        expect(parsed._).toEqual([
+          args.includes('--') ? args[2] : workingDir ? 'a.ipynb' : '"abc"'
+        ]);
         expect(parsed.logLevel).toBe('info');
       });
 

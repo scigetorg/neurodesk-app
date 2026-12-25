@@ -807,12 +807,16 @@ function createLaunchScript(
       fs.chmodSync(configuredStorage, 0o777);
     }
   }
-  // The launch and the later search for a file use exactly these.
-  const mounts = configuredMounts.map(mount => ({
-    ...mount,
-    hostDirectory: canonicalDirectory(mount.hostDirectory),
-    realDirectory: canonicalDirectory(mount.hostDirectory, false)
-  }));
+  // The launch and the later search for a file use exactly these. TinyRange
+  // opens no files, and it clears a folder below the storage folder, so that
+  // path stays as the user set it.
+  const mounts = isTinyRange
+    ? configuredMounts
+    : configuredMounts.map(mount => ({
+        ...mount,
+        hostDirectory: canonicalDirectory(mount.hostDirectory),
+        realDirectory: canonicalDirectory(mount.hostDirectory, false)
+      }));
   const storageDirectory = mounts[0].hostDirectory;
 
   if (isTinyRange) {
@@ -836,7 +840,8 @@ function createLaunchScript(
     additionalDirectory &&
     process.platform === 'linux' &&
     // Other users must not get access to everything in the home directory.
-    additionalDirectory !== canonicalDirectory(getUserHomeDir())
+    canonicalDirectory(additionalDirectory) !==
+      canonicalDirectory(getUserHomeDir())
   ) {
     fs.chmodSync(additionalDirectory, 0o777);
   }

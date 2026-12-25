@@ -35,7 +35,9 @@ export function canonicalDirectory(
  * The path under which Jupyter shows a host file or folder, or undefined when
  * the desktop cannot see it. Links are resolved first, because a link that
  * leads out of a mount leads nowhere, or somewhere else, in the container. For
- * a desktop that has started, the host path must be a real path already.
+ * a desktop that has started, the host path must be a real path already, and
+ * still lead to itself: a folder that was replaced meanwhile can hold another
+ * file with the same name.
  */
 export function toJupyterPath(
   hostPath: string,
@@ -46,6 +48,9 @@ export function toJupyterPath(
   for (const { hostDirectory, jupyterFolder, realDirectory } of mounts) {
     let relative: string;
     try {
+      if (realDirectory && realPath(hostPath) !== hostPath) {
+        return undefined;
+      }
       relative = realDirectory
         ? hostPlatform.relative(realDirectory, hostPath)
         : hostPlatform.relative(realPath(hostDirectory), realPath(hostPath));
