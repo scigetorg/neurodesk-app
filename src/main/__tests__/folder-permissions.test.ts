@@ -57,6 +57,7 @@ onLinux('folders of a launch', () => {
     fs.writeFileSync(at('project/notes.txt'), '', { mode: 0o600 });
     fs.symlinkSync('project', at('link'));
     fs.symlinkSync('project/private', at('deep'));
+    fs.symlinkSync('.', at('home-link'));
     for (const folder of ['project/private', 'project', '.ssh', '']) {
       fs.chmodSync(at(folder), 0o700);
     }
@@ -130,7 +131,12 @@ onLinux('folders of a launch', () => {
       ['a link with "/"', () => `${at('link')}/`, 'project'],
       ['a path from "~"', () => '~/project', 'project'],
       ['a folder before a link', () => `${at('deep')}/..`, 'project'],
-      ['the home folder', () => home, ''],
+      ['the home folder', () => home, null],
+      ['the home folder from "~"', () => `~/../${path.basename(home)}`, null],
+      ['a path back to the home folder', () => `${at('project')}/..`, null],
+      ['a link to the home folder', () => at('home-link'), null],
+      ['the folder above the home folder', () => `${home}/..`, null],
+      ['the whole disk', () => home + '/..'.repeat(20), null],
       [
         'a name like a placeholder',
         () => at('{volume_mount}'),
@@ -151,6 +157,19 @@ onLinux('folders of a launch', () => {
         expect(showNotice).toHaveBeenCalledTimes(1);
         expect(told()).toContain(`The additional directory "${additional()}"`);
       }
+    });
+
+    it('does not share the home folder under another name', async () => {
+      const realFs = jest.requireActual('fs');
+      const stat = realFs.statSync;
+      jest
+        .spyOn(realFs, 'statSync')
+        .mockImplementation((file, options) =>
+          stat(file === at('project') ? home : file, options)
+        );
+      await launch(engine, { additional: at('project') });
+      expect(script).not.toContain(':/data');
+      expect(told()).toContain('would share your whole home folder');
     });
 
     it('keeps all permissions of a storage folder that the user chose', async () => {

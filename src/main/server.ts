@@ -14,8 +14,10 @@ import { showNotice } from './noticedialog/noticedialog';
 import { IDisposable } from './tokens';
 import {
   createDirectory,
+  describeRefusedDirectory,
   expandHome,
   findAdditionalDirectory,
+  findDirectory,
   getFreePort,
   getUserDataDir,
   redactUrlForLog
@@ -796,7 +798,7 @@ export function prepareStorageDirectory(options: {
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
   const isClear = !folder.split(path.sep).includes('..');
-  return isClear ? folder : findAdditionalDirectory(folder) || folder;
+  return isClear ? folder : findDirectory(folder) || folder;
 }
 
 /** Whether the launch script can hand a folder with this name to the engine. */
@@ -817,7 +819,7 @@ function describeMissingFolder(setting: string, found: string): string {
   return `The additional directory "${setting}" ${
     found
       ? `can't be used, because the path "${found}" contains a special character`
-      : 'was not found or is not a folder'
+      : describeRefusedDirectory(setting)
   }, so the desktop starts without it. You can change it in the settings.`;
 }
 

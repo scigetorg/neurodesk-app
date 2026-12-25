@@ -44,7 +44,7 @@ export function expandHome(folder: string): string {
  * realpathSync() would drop "link/.." before it follows the link, and so find
  * another folder. On Windows that is right, and the drive letter stays.
  */
-export function findAdditionalDirectory(setting: string): string {
+export function findDirectory(setting: string): string {
   const folder = expandHome(setting || '');
   if (!path.isAbsolute(folder)) {
     return '';
@@ -58,6 +58,51 @@ export function findAdditionalDirectory(setting: string): string {
   } catch {
     return '';
   }
+}
+
+/** The same for every name of a folder. '' if the system has none. */
+function folderId(folder: string): string {
+  try {
+    const { dev, ino } = fs.statSync(folder, { bigint: true });
+    return ino > 0 ? `${dev}:${ino}` : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Whether the folder is the home folder or holds it, under any name. */
+function holdsHome(folder: string): boolean {
+  const id = folderId(folder);
+  const home = getUserHomeDir();
+  let parent = findDirectory(home) || home;
+  for (;;) {
+    if (
+      path.relative(parent, folder) === '' ||
+      (id && id === folderId(parent))
+    ) {
+      return true;
+    }
+    if (path.dirname(parent) === parent) {
+      return false;
+    }
+    parent = path.dirname(parent);
+  }
+}
+
+/**
+ * The folder to share with the desktop as additional directory. '' if there is
+ * none, or if it would share the whole home folder.
+ */
+export function findAdditionalDirectory(setting: string): string {
+  const folder = findDirectory(setting);
+  return folder && !holdsHome(folder) ? folder : '';
+}
+
+/** Say what is wrong with a folder that findAdditionalDirectory() refuses. */
+export function describeRefusedDirectory(setting: string): string {
+  return findDirectory(setting)
+    ? 'would share your whole home folder'
+    : 'was not found or is not a folder';
 }
 
 /**

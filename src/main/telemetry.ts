@@ -6,6 +6,7 @@ import { app, net } from 'electron';
 import log from 'electron-log';
 import {
   findAdditionalDirectory,
+  findDirectory,
   getLogFilePath,
   getUserHomeDir
 } from './utils';
@@ -371,12 +372,14 @@ export function buildScrubList(): string[] {
     scrubList.push(serverArgs);
   }
 
-  // The launch log names the folder that a link leads to.
-  const additionalDir = findAdditionalDirectory(
-    userSettings.getValue(SettingType.serverArgs)
-  );
-  if (additionalDir && !scrubList.includes(additionalDir)) {
-    scrubList.push(additionalDir);
+  // The launch log names the folders that links lead to.
+  for (const folder of [
+    findDirectory(storagePath),
+    findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
+  ]) {
+    if (folder && !scrubList.includes(folder)) {
+      scrubList.push(folder);
+    }
   }
 
   // Scrub longest paths first so nested paths are replaced cleanly.

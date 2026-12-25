@@ -19,7 +19,7 @@ import {
   clearSession,
   customRelaunch,
   expandHome,
-  findAdditionalDirectory,
+  findDirectory,
   getUserDataDir,
   isAllowedHttpUrl,
   isDarkTheme,
@@ -748,7 +748,7 @@ export class JupyterApplication implements IApplication, IDisposable {
           return;
         }
         try {
-          const found = findAdditionalDirectory(dirPath);
+          const found = findDirectory(dirPath);
           if (found || !dirPath) {
             userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(
