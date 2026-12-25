@@ -375,6 +375,7 @@ export function buildScrubList(): string[] {
   // The launch log names the folders that links lead to.
   for (const folder of [
     findDirectory(storagePath),
+    userSettings.getValue(SettingType.neurodesktopStorageDirectory),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
   ]) {
     if (folder && !scrubList.includes(folder)) {
