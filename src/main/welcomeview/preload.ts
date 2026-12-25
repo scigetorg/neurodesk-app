@@ -1,6 +1,6 @@
 import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 type SetNewsListListener = (list: any[]) => void;
 type SetNotificationMessageListener = (
@@ -69,8 +69,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       );
     }
   },
-  openDroppedFiles(files: string[]) {
-    ipcRenderer.send(EventTypeMain.OpenDroppedFiles, files);
+  openDroppedFiles(files: File[]) {
+    // A dropped item that is not on this computer has an empty path.
+    const paths = files.map(file => webUtils.getPathForFile(file));
+    ipcRenderer.send(EventTypeMain.OpenDroppedFiles, paths.filter(Boolean));
   },
   openNewsLink: (newsLink: string) => {
     ipcRenderer.send(EventTypeMain.OpenNewsLink, newsLink);

@@ -9,13 +9,12 @@ import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { getFreePort, getUserDataDir, getUserHomeDir } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
   KeyValueMap,
-  resolveWorkingDirectory,
   SettingType,
   userSettings,
   WorkspaceSettings
@@ -28,13 +27,22 @@ import {
   PlatformType,
   VariableContext
 } from './config/containerConfigParser';
+import { IContainerCatalogEntry } from './config/containerCatalogSchema';
+import { canonicalDirectory, IContainerMount } from './config/containerMounts';
 import { getDefaultStorageDirectory } from './config/storageMount';
-import { requireContainerEntry } from './config/catalogInstance';
+import {
+  defaultContainerId,
+  getContainerCatalog,
+  requireContainerEntry
+} from './config/catalogInstance';
 
 export { getDefaultStorageDirectory } from './config/storageMount';
 
 const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds, excludes the image download
 const PULL_STALL_TIMEOUT = 10 * 60000; // milliseconds without any new data
+const LAUNCHER_KILL_TIMEOUT = 6000; // milliseconds to wait for the launch script to end
+const SHELL = process.platform === 'win32' ? 'cmd.exe' : '/bin/bash';
+const REMOVAL_TIMEOUT = 10000; // milliseconds to wait for the container's removal
 const LAST_OUTPUT_TIMEOUT = 2000; // milliseconds to wait for output after exit
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
@@ -44,6 +52,18 @@ const PULL_FINISHED_MARKER = '[neurodesk-app] Image download finished';
 
 /** The image could not be downloaded, so no container was started. */
 export class ImageDownloadError extends Error {}
+
+/** A desktop runs, or may still run, so that it cannot be started again. */
+export class DesktopRunningError extends Error {}
+
+/**
+ * A TinyRange launch clears a folder in the storage folder. Only a launch that
+ * names its desktop may do that, so files and folders do not start one.
+ */
+export const TINYRANGE_NEEDS_CARD =
+  'With TinyRange, a desktop starts only from its card on the welcome page. ' +
+  'Start it there, then open your file in the desktop. ' +
+  'Or choose another container engine in the settings.';
 
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
@@ -89,6 +109,23 @@ function createTempFile(
   fs.writeFileSync(tmpFilePath, data, { encoding });
 
   return tmpFilePath;
+}
+
+/**
+ * cmd.exe reads a batch file in an older encoding, which would change folder
+ * names, and "chcp 65001" ends such a script. So the file gets variables for
+ * all other text, which keep it as it is.
+ */
+export function toBatchFile(
+  script: string
+): { script: string; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const ascii = script.replace(/[^\0-\x7f]+/g, text => {
+    const name = `SCIGET_TEXT_${Object.keys(env).length}`;
+    env[name] = text;
+    return `%${name}%`;
+  });
+  return { script: ascii, env };
 }
 
 export interface INfsMountInfo {
@@ -138,6 +175,8 @@ export interface ILaunchScriptParams {
   tinyrangePath: string;
   /** Name already scoped to the host user, when resolved by createLaunchScript. */
   containerName?: string;
+  /** Tells the container of this launch from others with its name. */
+  launchLabel?: string;
   /**
    * Several host users share this container engine. Switches the container
    * from the legacy fixed MAC (and Podman IP) to a per-user MAC.
@@ -150,6 +189,8 @@ export interface ILaunchScriptParams {
   /** Host directory mounted at /data, if the user configured one. */
   additionalDirectory?: string;
   isNfsAdditionalDirectory?: boolean;
+  /** Nobody else gets access to the additional directory. */
+  keepPermissions?: boolean;
   overrideDefaultServerArgs?: boolean;
 }
 
@@ -270,7 +311,8 @@ export function parseSharedHostProbe(
 export function detectSharedHost(
   engineType: EngineType,
   ownContainerName: string,
-  platform: string = process.platform
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (engineType === EngineType.TinyRange) {
     return false;
@@ -278,6 +320,7 @@ export function detectSharedHost(
   try {
     const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
       encoding: 'utf-8',
+      env,
       timeout: 5000
     });
     return parseSharedHostProbe(output, ownContainerName);
@@ -291,7 +334,8 @@ export function detectSharedHost(
 export function resolveContainerName(
   engineType: EngineType,
   name: string,
-  userId?: string | number
+  userId?: string | number,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
@@ -308,7 +352,7 @@ export function resolveContainerName(
           isLinux ? 'timeout 30 ' : ''
         }${engineType} rm -f ${containerName} &>/dev/null`;
   try {
-    execSync(rmCmd, { encoding: 'utf-8', timeout: 35000 });
+    execSync(rmCmd, { encoding: 'utf-8', env, timeout: 35000 });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.error(
@@ -316,6 +360,20 @@ export function resolveContainerName(
     );
   }
   return containerName;
+}
+
+/** Text for between double quotes in the launch script. */
+function escapeForScript(
+  text: string,
+  isWin: boolean,
+  hasDelayedExpansion: boolean
+): string {
+  if (!isWin) {
+    return text.replace(/[\\"$`]/g, '\\$&');
+  }
+  const escaped = text.replace(/%/g, '%%');
+  // cmd reads "!" and "^" a second time, but only in a command with a "!".
+  return hasDelayedExpansion ? escaped.replace(/[\^!]/g, '^$&') : escaped;
 }
 
 /**
@@ -339,11 +397,13 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     osVersion,
     tinyrangePath,
     containerName: resolvedContainerName,
+    launchLabel = 'sciget-launch',
     sharedHost = false,
     macAddress: requestedMacAddress,
     storageDirectory,
     additionalDirectory = '',
     isNfsAdditionalDirectory = false,
+    keepPermissions = false,
     overrideDefaultServerArgs = false
   } = params;
 
@@ -369,10 +429,16 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  const buildDir = `${storageDir}/build`;
-  const additionalDir = isWin
-    ? additionalDirectory.replace(/\\/g, '/')
-    : additionalDirectory;
+  const hasDelayedExpansion =
+    !isTinyRange || `${storageDir}${additionalDirectory}`.includes('!');
+  const escape = (text: string) =>
+    escapeForScript(text, isWin, hasDelayedExpansion);
+  const quoteIfNeeded = (text: string) =>
+    /^[\w@+:./~-]*$/.test(text) ? text : `"${escape(text)}"`;
+  // Already escaped, for between double quotes.
+  const additionalDir = escape(
+    isWin ? additionalDirectory.replace(/\\/g, '/') : additionalDirectory
+  );
 
   // Docker and Podman publish the host port onto the container's fixed
   // Jupyter port; TinyRange forwards the host port and serves on it directly.
@@ -396,8 +462,9 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     cvmfsDisable: cvmfsMode,
     tinyrangePath,
     containerName,
-    buildDir,
-    storageDir,
+    launchLabel,
+    buildDir: quoteIfNeeded(`${storageDir}/build`),
+    storageDir: quoteIfNeeded(storageDir),
     additionalDir,
     volumeMount,
     macAddress,
@@ -409,6 +476,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
       platform: platformType,
       osVersion,
       additionalDir,
+      keepPermissions,
       includeServerArgs: !overrideDefaultServerArgs
     })
     .filter(arg => arg !== '')
@@ -433,7 +501,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const removeCmd = isWin
     ? `${engineType} container exists ${containerName} >NUL 2>&1 && ${engineType} rm -f ${containerName} >NUL 2>&1`
     : `${engineType} container exists ${containerName} &> /dev/null && ${
-        isLinux ? 'timeout 30 ' : ''
+        isLinux ? 'timeout --foreground 30 ' : ''
       }${engineType} rm -f ${containerName} &> /dev/null`;
   const stopCmd = isPodman
     ? removeCmd
@@ -442,7 +510,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     : isWin
     ? `${engineType} rm -f ${containerName} >NUL 2>&1`
     : `${
-        isLinux ? 'timeout 30 ' : ''
+        isLinux ? 'timeout --foreground 30 ' : ''
       }${engineType} rm -f ${containerName} &> /dev/null`;
 
   const pullCmd = `${engineType} pull ${imageName}`;
@@ -527,7 +595,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         ${hostGatewayResolveWin}
         where ${engineType} >nul 2>nul
           if %ERRORLEVEL% neq 0 (
-              echo "${engineType} command not found, running ${launchCmd}"
+              echo "${engineType} command not found"
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
@@ -576,21 +644,21 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         echo "[neurodesk-app] Port: ${strPort}"
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep '${additionalDir
+            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep "${additionalDir
                 .split('/')
                 .slice(0, 3)
-                .join('/')}' 2>/dev/null || echo 'no mount found')"`
+                .join('/')}" 2>/dev/null || echo 'no mount found')"`
             : ''
         }
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld '${additionalDir}' 2>&1)"`
+            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld "${additionalDir}" 2>&1)"`
             : ''
         }
         ${
           isNfsAdditionalDirectory && additionalDir
             ? `
-        if ! timeout 5 ls -ld '${additionalDir}' &>/dev/null; then
+        if ! timeout 5 ls -ld "${additionalDir}" &>/dev/null; then
           echo "[neurodesk-app] ERROR: Additional directory not accessible (NFS mount may be stale)" >&2
           exit 1
         fi
@@ -602,14 +670,18 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
           ${stopCmd}
           ${volumeCreate}
           ${fixPermissionsCmd}
-          CONTAINER_ID=$(${isLinux ? 'timeout 300 ' : ''}${launchCmd})
+          CONTAINER_ID=$(${
+            isLinux ? 'timeout --foreground 300 ' : ''
+          }${launchCmd})
           LAUNCH_EXIT=$?
         else
           ${stopCmd}
           ${volumeCreate}
           ${pullUnix}
           ${fixPermissionsCmd}
-          CONTAINER_ID=$(${isLinux ? 'timeout 300 ' : ''}${launchCmd})
+          CONTAINER_ID=$(${
+            isLinux ? 'timeout --foreground 300 ' : ''
+          }${launchCmd})
           LAUNCH_EXIT=$?
         fi
         ${
@@ -672,18 +744,71 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
+function isDirectory(directory: string): boolean {
+  try {
+    return fs.statSync(directory).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Resolve the host-side inputs (settings, paths, OS probing), hand them to
- * generateLaunchScript and write the result to a temp file.
+ * Whether a path can end at a link. Without "..", path.resolve() only removes
+ * what does not matter, such as a "/" at the end, which would hide the link.
+ */
+function canBeLink(directory: string): boolean {
+  return (
+    directory.split(path.sep).includes('..') ||
+    fs.lstatSync(path.resolve(directory)).isSymbolicLink()
+  );
+}
+
+/**
+ * The host directories that a desktop can see: its storage folder, and the
+ * additional directory if the user has set one.
+ */
+export function getContainerMounts(
+  storageMount: string,
+  additionalDirectory: string
+): IContainerMount[] {
+  const mounts = [
+    {
+      hostDirectory:
+        userSettings.getValue(SettingType.neurodesktopStorageDirectory) ||
+        getDefaultStorageDirectory(process.platform, storageMount),
+      jupyterFolder: storageMount
+    }
+  ];
+  // Without it, no other folder takes its place.
+  if (additionalDirectory && isDirectory(additionalDirectory)) {
+    mounts.push({
+      hostDirectory: additionalDirectory,
+      jupyterFolder: 'data'
+    });
+  }
+  return mounts;
+}
+
+interface ILaunch {
+  script: string;
+  containerName: string;
+  label: string;
+  mounts: IContainerMount[];
+}
+
+/**
+ * Resolve the host-side inputs (settings, paths, OS probing) and hand them to
+ * generateLaunchScript.
  */
 function createLaunchScript(
   serverInfo: JupyterServer.IInfo,
   engineType: EngineType,
   port: number,
   token: string,
-  containerConfigName: string,
+  containerEntry: IContainerCatalogEntry,
+  env: NodeJS.ProcessEnv,
   imageVersion?: string
-): { scriptPath: string; containerName: string } {
+): ILaunch {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
@@ -692,34 +817,46 @@ function createLaunchScript(
     'config/baseContainerConfig.yml'
   );
   log.debug(
-    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${containerConfigName}`
+    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${serverInfo.containerConfigName}`
   );
 
   const parser = new ContainerConfigParser(
     baseContainerConfigPath,
-    requireContainerEntry(containerConfigName),
+    containerEntry,
     imageVersion
   );
 
   if (!parser.isValid) {
-    throw new Error(`Invalid container config: ${containerConfigName}`);
+    throw new Error(
+      `Invalid container config: ${serverInfo.containerConfigName}`
+    );
   }
 
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
-  const storageDirectory =
-    customStorageDirectory ||
-    getDefaultStorageDirectory(
-      process.platform,
-      parser.getDefaultStorageMount()
-    );
-  if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
-    fs.mkdirSync(storageDirectory, { recursive: true });
+  const configuredMounts = getContainerMounts(
+    containerEntry.defaultStorageMount,
+    serverInfo.serverArgs
+  );
+  const configuredStorage = configuredMounts[0].hostDirectory;
+  if (!customStorageDirectory && !fs.existsSync(configuredStorage)) {
+    fs.mkdirSync(configuredStorage, { recursive: true });
     if (process.platform === 'linux') {
-      fs.chmodSync(storageDirectory, 0o777);
+      fs.chmodSync(configuredStorage, 0o777);
     }
   }
+  // The launch and the later search for a file use exactly these. TinyRange
+  // opens no files, and it clears a folder below the storage folder, so that
+  // path stays as the user set it.
+  const mounts = isTinyRange
+    ? configuredMounts
+    : configuredMounts.map(mount => ({
+        ...mount,
+        hostDirectory: canonicalDirectory(mount.hostDirectory),
+        realDirectory: canonicalDirectory(mount.hostDirectory, false)
+      }));
+  const storageDirectory = mounts[0].hostDirectory;
 
   if (isTinyRange) {
     const buildDir = path.join(storageDirectory, 'build');
@@ -734,12 +871,18 @@ function createLaunchScript(
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  let additionalDirectory = '';
-  if (serverInfo.serverArgs) {
-    additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
-    }
+  const additionalDirectory = mounts[1]?.hostDirectory ?? '';
+  if (serverInfo.serverArgs && !additionalDirectory) {
+    log.warn('The additional directory does not exist, so it is not mounted.');
+  }
+  const keepPermissions =
+    !!additionalDirectory &&
+    (canBeLink(configuredMounts[1].hostDirectory) ||
+      // Other users must not get access to everything in the home directory.
+      canonicalDirectory(additionalDirectory) ===
+        canonicalDirectory(getUserHomeDir()));
+  if (additionalDirectory && process.platform === 'linux' && !keepPermissions) {
+    fs.chmodSync(additionalDirectory, 0o777);
   }
 
   const additionalDirFsType = additionalDirectory
@@ -751,11 +894,18 @@ function createLaunchScript(
 
   const containerName = resolveContainerName(
     engineType,
-    parser.getContainerName()
+    parser.getContainerName(),
+    undefined,
+    env
   );
   // Runs after resolveContainerName removed this user's own previous
   // container, which may still carry the legacy MAC.
-  const sharedHost = detectSharedHost(engineType, containerName);
+  const sharedHost = detectSharedHost(
+    engineType,
+    containerName,
+    process.platform,
+    env
+  );
   log.info(
     `Shared-host detection: ${
       sharedHost
@@ -771,6 +921,7 @@ function createLaunchScript(
     `Additional directory diagnostics: raw="${serverInfo.serverArgs}" resolved="${additionalDirectory}" fsType="${additionalDirFsType}" isNfs=${isNfsAdditionalDirectory}`
   );
 
+  const label = `sciget-launch-${randomBytes(16).toString('hex')}`;
   const script = generateLaunchScript({
     parser,
     engineType,
@@ -781,23 +932,18 @@ function createLaunchScript(
     osVersion: getHostOsVersion(),
     tinyrangePath: resolveTinyrangePath(isWin),
     containerName,
+    launchLabel: label,
     sharedHost,
     storageDirectory,
     additionalDirectory,
     isNfsAdditionalDirectory,
+    keepPermissions,
     overrideDefaultServerArgs: serverInfo.overrideDefaultServerArgs
   });
 
-  const ext = isWin ? 'bat' : 'sh';
-  const scriptPath = createTempFile(`launch.${ext}`, script);
-
   log.info(`Server launch script:\n${script}`);
 
-  if (!isWin) {
-    fs.chmodSync(scriptPath, 0o755);
-  }
-
-  return { scriptPath, containerName };
+  return { script, containerName, label, mounts };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -855,6 +1001,18 @@ async function waitUntilServerIsUp(
   });
 }
 
+/** Send a signal to a process group. Returns false when it has ended. */
+function signalGroup(
+  id: number | undefined,
+  signal: NodeJS.Signals | 0
+): boolean {
+  try {
+    return id !== undefined && process.kill(-id, signal);
+  } catch {
+    return false;
+  }
+}
+
 export class JupyterServer {
   constructor(options: JupyterServer.IOptions, progressView: ProgressView) {
     this._options = options;
@@ -862,7 +1020,12 @@ export class JupyterServer {
     const workingDir =
       this._options.workingDirectory || userSettings.resolvedWorkingDirectory;
     this._info.workingDirectory = workingDir;
-    this._info.containerConfigName = this._options.containerConfigName;
+    // Automatic sessions and file or folder launches name no config.
+    this._info.containerConfigName =
+      this._options.containerConfigName || defaultContainerId();
+    this._containerEntry = getContainerCatalog().getEntry(
+      this._info.containerConfigName
+    );
     this._info.imageVersion = this._options.imageVersion;
 
     const wsSettings = new WorkspaceSettings(workingDir);
@@ -873,10 +1036,29 @@ export class JupyterServer {
       SettingType.overrideDefaultServerArgs
     );
     this._info.serverEnvVars = wsSettings.getValue(SettingType.serverEnvVars);
+    this._userEnv = { ...this._info.serverEnvVars };
+    // allow modifying PATH without replacing by using {PATH} variable
+    if (process.env.PATH && this._userEnv.PATH) {
+      this._userEnv.PATH = this._userEnv.PATH.replace(
+        '{PATH}',
+        () => process.env.PATH!
+      );
+    }
   }
 
   get info(): JupyterServer.IInfo {
     return this._info;
+  }
+
+  /**
+   * What this server launches. It stays the same when the catalog changes, as
+   * the check for a conflict and the launch must mean the same container.
+   */
+  get containerEntry(): IContainerCatalogEntry {
+    this._containerEntry ??= requireContainerEntry(
+      this._info.containerConfigName
+    );
+    return this._containerEntry;
   }
 
   /**
@@ -904,8 +1086,7 @@ export class JupyterServer {
     this._startServer = new Promise<JupyterServer.IInfo>(
       // eslint-disable-next-line no-async-promise-executor
       async (resolve, reject) => {
-        this._cancelStart = () =>
-          reject(new LaunchCancelledError('The launch was cancelled'));
+        this._cancelStart = reject;
         const isWin = process.platform === 'win32';
         log.debug('isWin: ' + isWin);
         // const pythonPath = this._info.environment.path;
@@ -928,43 +1109,50 @@ export class JupyterServer {
         log.debug('token', this._info.token);
         log.info(`ServerApp.port=${this._info.port}`);
 
-        if (!this._info.containerConfigName) {
-          reject('containerConfigName is required to launch a session');
-          return;
-        }
-
         let launchScriptPath: string;
-        let containerName: string;
+        let scriptEnv: Record<string, string> = {};
         try {
-          ({ scriptPath: launchScriptPath, containerName } = createLaunchScript(
+          if (
+            this._info.engine === EngineType.TinyRange &&
+            !this._options.containerConfigName
+          ) {
+            throw new Error(TINYRANGE_NEEDS_CARD);
+          }
+          // A restart repeats the first launch. With a refreshed catalog, a new
+          // script could replace the container of another window.
+          this._launch ??= createLaunchScript(
             this._info,
             this._info.engine,
             this._info.port,
             this._info.token,
-            this._info.containerConfigName,
+            this.containerEntry,
+            this._engineEnv,
             this._info.imageVersion
-          ));
+          );
+          this._info.containerName = this._launch.containerName;
+          this._info.mounts = this._launch.mounts;
+          let script = this._launch.script;
+          if (isWin) {
+            ({ script, env: scriptEnv } = toBatchFile(script));
+          }
+          launchScriptPath = createTempFile(
+            `launch.${isWin ? 'bat' : 'sh'}`,
+            script
+          );
+          if (!isWin) {
+            fs.chmodSync(launchScriptPath, 0o755);
+          }
         } catch (error) {
+          this._stopAfterFailure();
           reject(error);
           return;
         }
-        this._info.containerName = containerName;
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,
           '.jupyter',
           'desktop-workspaces'
         );
-
-        const serverEnvVars = { ...this._info.serverEnvVars };
-
-        // allow modifying PATH without replacing by using {PATH} variable
-        if (process.env.PATH && 'PATH' in serverEnvVars) {
-          serverEnvVars.PATH = serverEnvVars.PATH.replace(
-            '{PATH}',
-            process.env.PATH
-          );
-        }
 
         const execOptions = {
           cwd: os.tmpdir(),
@@ -975,11 +1163,12 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
+            ...this._userEnv,
+            ...scriptEnv
           },
           timeout: 500000000,
-          // Its own process group, so that stopping it also stops the VM.
-          detached: !isWin && this._info.engine === EngineType.TinyRange
+          // Its own process group, so that all of it can be stopped.
+          detached: !isWin
         };
 
         // console.debug(
@@ -991,6 +1180,7 @@ export class JupyterServer {
         // Not execFile: it kills the script once its output exceeds a limit,
         // which a long download with live progress would reach.
         this._nbServer = spawn(launchScriptPath, [], execOptions);
+        this._launcherEnded = false;
         this._nbServer.stdout!.setEncoding('utf8');
         this._nbServer.stderr!.setEncoding('utf8');
 
@@ -1006,7 +1196,8 @@ export class JupyterServer {
             return;
           }
           deadline.ended = true;
-          this._serverStartFailed();
+          this._cleanupListeners();
+          this._stopAfterFailure();
           reject(error);
         };
 
@@ -1201,6 +1392,7 @@ export class JupyterServer {
         };
 
         this._nbServer.on('exit', (code, signal) => {
+          this._launcherEnded = isWin || !signalGroup(this._nbServer.pid, 0);
           // The engine's last message can still be on its way. A process that
           // the script left behind can hold the output open, so wait briefly.
           const wasStarted = started;
@@ -1234,7 +1426,8 @@ export class JupyterServer {
   /**
    * Stop the currently executing Jupyter server.
    *
-   * @return a promise that is resolved when the server has stopped.
+   * @return a promise that is resolved when the server has stopped. When its
+   * container could not be removed, the next call tries again.
    */
   public stop(): Promise<void> {
     // If stop has already been initiated, just return the promise
@@ -1246,48 +1439,30 @@ export class JupyterServer {
       this._deadline.ended = true;
     }
 
-    this._stopServer = new Promise<void>((resolve, reject) => {
-      if (this._nbServer !== undefined) {
-        const removeContainer = (shell: string) => {
-          // Removing the container also stops Jupyter. An HTTP shutdown request
-          // here races with rm -f and can fail with "socket hang up".
-          execFile(
-            `${this._info.engine} rm -f ${this._info.containerName}`,
-            { shell, timeout: 10000 },
-            (error, _stdout, stderr) => {
-              if (
-                error &&
-                !/no such container|no container with name or ID/i.test(stderr)
-              ) {
-                reject(error);
-              } else {
-                resolve();
-              }
-            }
-          );
-        };
-        if (process.platform === 'win32') {
-          this._killLauncher();
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
-          } else {
-            removeContainer('cmd.exe');
-          }
-        } else {
-          this._killLauncher();
-          if (this._info.engine === EngineType.TinyRange) {
-            resolve();
-          } else {
-            removeContainer('/bin/bash');
-          }
-        }
-      } else {
-        resolve();
+    this._stopServer = this._endServer();
+    this._stopServer.then(
+      () => {
+        this._stopped = true;
+        this._cancelStart?.(
+          new LaunchCancelledError('The launch was cancelled')
+        );
+      },
+      error => {
+        this._stopServer = null;
+        this._cancelStart?.(error);
       }
-    });
-    const cancelStart = () => this._cancelStart?.();
-    this._stopServer.then(cancelStart, cancelStart);
+    );
     return this._stopServer;
+  }
+
+  /** Whether the server is to end, because of stop() or a failed launch. */
+  get stopping(): boolean {
+    return this._stopping;
+  }
+
+  /** Whether the server has ended and its container is removed. */
+  get stopped(): boolean {
+    return this._stopped;
   }
 
   get started(): Promise<boolean> {
@@ -1310,52 +1485,138 @@ export class JupyterServer {
     });
   }
 
-  private _serverStartFailed(): void {
-    this._cleanupListeners();
-    // Kill the child process (launch script running docker logs -f)
-    if (this._nbServer && !this._nbServer.killed) {
-      this._killLauncher();
-    }
-    // Remove the orphaned container asynchronously (don't block)
-    if (this._info.containerName && this._info.engine) {
-      const engine = this._info.engine;
-      const container = this._info.containerName;
-      const rmCmd =
-        process.platform === 'win32'
-          ? `${engine} rm -f ${container}`
-          : `${
-              process.platform === 'linux' ? 'timeout 30 ' : ''
-            }${engine} rm -f ${container}`;
-      execFile(rmCmd, {
-        shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
-      });
-    }
-    // Server didn't start, resolve stop promise
-    this._stopServer = Promise.resolve();
+  /**
+   * The environment of every engine command. The user can choose another engine
+   * endpoint with it, so a launch and its removal need the same one.
+   */
+  private get _engineEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, ...this._userEnv };
   }
 
-  /** Stop the launch script and everything that it started. */
-  private _killLauncher(): void {
+  /** Remove what a failed launch left behind, without holding up its error. */
+  private _stopAfterFailure(): void {
+    this.stop().catch(error => {
+      log.error('Failed to clean up after a failed launch:', error);
+    });
+  }
+
+  private async _endServer(): Promise<void> {
+    if (this._nbServer === undefined) {
+      return;
+    }
+    const endLauncher = this._endLauncherCommand;
+    if (this._info.engine === EngineType.TinyRange) {
+      if (endLauncher) {
+        execFile(endLauncher, { shell: SHELL });
+      }
+      return;
+    }
+    // The removal comes last, as a script that still runs could start the
+    // container again. One command does both, because the app may be gone
+    // before the script has ended, such as when the user logs out.
+    // Removing the container also stops Jupyter. An HTTP shutdown request
+    // here races with rm -f and can fail with "socket hang up".
+    await this._removeContainer(endLauncher);
+    if (!endLauncher) {
+      return;
+    }
+    if (!(await this._waitForLauncher(1000))) {
+      throw new DesktopRunningError(
+        'The launch could not be stopped, so the desktop may still start. Try again.'
+      );
+    }
+    // taskkill can fail, and the script can then end by itself after it has
+    // started the container. Nothing can start one any more from here on.
+    await this._removeContainer();
+  }
+
+  /**
+   * Remove the container of this launch. A later launch gives its container the
+   * same name, and can be the one of another app when this app was killed.
+   */
+  private _removeContainer(endLauncher = ''): Promise<void> {
+    const { engine } = this._info;
+    const list = `${engine} ps -aq --filter "label=${this._launch?.label}"`;
+    // "for" does not pass on a failure of its command, and fails by itself when
+    // there is no container.
+    const remove =
+      process.platform === 'win32'
+        ? `(for /f %i in ('${list} ^|^| echo failed') do (if %i==failed ` +
+          `(exit 1) else (${engine} rm -f %i || exit 1))) & exit 0`
+        : `ids=$(${list}) && { [ -z "$ids" ] || ${engine} rm -f $ids; }`;
+    return new Promise<void>((resolve, reject) => {
+      execFile(
+        `${endLauncher}${remove}`,
+        {
+          shell: SHELL,
+          env: this._engineEnv,
+          timeout: REMOVAL_TIMEOUT + (endLauncher ? LAUNCHER_KILL_TIMEOUT : 0)
+        },
+        (error, _stdout, stderr) => {
+          // Also when the removal failed, so that the next try leaves the
+          // process ID alone.
+          this._hasLauncherEnded();
+          if (
+            error &&
+            !/no such container|no container with name or ID/i.test(stderr)
+          ) {
+            reject(
+              new DesktopRunningError(
+                `The desktop could not be removed, so it may still be running. ${
+                  stderr.trim() || error.message
+                }`
+              )
+            );
+          } else {
+            resolve();
+          }
+        }
+      );
+    });
+  }
+
+  /** Whether the launch script and everything that it started has ended. */
+  private _hasLauncherEnded(): boolean {
+    const { exitCode, pid, signalCode } = this._nbServer;
+    this._launcherEnded =
+      this._launcherEnded ||
+      !pid ||
+      (process.platform === 'win32'
+        ? // The script waits for all that it starts, so it is the last to end.
+          (exitCode ?? signalCode ?? null) !== null
+        : !signalGroup(pid, 0));
+    return this._launcherEnded;
+  }
+
+  private async _waitForLauncher(timeout: number): Promise<boolean> {
+    const deadline = Date.now() + timeout;
+    while (!this._hasLauncherEnded() && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return this._launcherEnded;
+  }
+
+  /**
+   * The start of a shell command that ends the launch script and everything
+   * that it started. Empty when they have ended, as another program may have
+   * the process ID by now.
+   */
+  private get _endLauncherCommand(): string {
+    if (this._hasLauncherEnded()) {
+      return '';
+    }
+    const { pid } = this._nbServer;
     if (process.platform === 'win32') {
-      // kill() would only end cmd.exe. A script that has ended is left alone,
-      // as another program may have its process ID by now.
-      const { pid, exitCode, signalCode } = this._nbServer;
-      if (pid && (exitCode ?? signalCode ?? null) === null) {
-        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], {
-          shell: 'cmd.exe'
-        });
-      }
-      return;
+      // kill() would only end cmd.exe.
+      return `taskkill /PID ${pid} /T /F >NUL 2>&1 & `;
     }
-    if (this._info.engine === EngineType.TinyRange && this._nbServer.pid) {
-      try {
-        process.kill(-this._nbServer.pid);
-      } catch (error) {
-        log.debug('The launch script had already ended:', error);
-      }
-      return;
-    }
-    this._nbServer.kill();
+    const signal = (name: string) => `kill -${name} -- -${pid} 2>/dev/null`;
+    // SIGKILL after 5 seconds, and one more second for its effect.
+    // Without LC_ALL, macOS can expect a decimal comma.
+    return (
+      `${signal('TERM')}; for i in {1..120}; do ${signal('0')} || break; ` +
+      `[ $i != 100 ] || ${signal('KILL')}; LC_ALL=C sleep 0.05; done; `
+    );
   }
 
   private _cleanupListeners(): void {
@@ -1375,6 +1636,11 @@ export class JupyterServer {
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;
+  private _launch?: ILaunch;
+  private _userEnv: NodeJS.ProcessEnv = {};
+  private _containerEntry?: IContainerCatalogEntry;
+  /** Whether nothing that the launch script started runs any more. */
+  private _launcherEnded = false;
   private _info: JupyterServer.IInfo = {
     type: 'local',
     engine: null,
@@ -1390,12 +1656,13 @@ export class JupyterServer {
     cvmfsMode: null
   };
   private _stopping: boolean = false;
+  private _stopped = false;
   private _restartCount: number = 0;
   private _progressView: ProgressView;
   private _pullProgress = new PullProgress();
   private _isPulling: boolean = false;
   private _deadline?: ILaunchDeadline;
-  private _cancelStart?: () => void;
+  private _cancelStart?: (reason: Error) => void;
   private _launching = false;
 
   /**
@@ -1499,6 +1766,8 @@ export namespace JupyterServer {
     containerConfigName?: string;
     imageVersion?: string;
     containerName?: string;
+    /** The host directories that the container can see. */
+    mounts?: IContainerMount[];
     serverArgs?: string;
     overrideDefaultServerArgs?: boolean;
     serverEnvVars?: KeyValueMap;
@@ -1549,7 +1818,8 @@ export interface IServerFactory {
    */
   createServer: (
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    check?: () => void
   ) => Promise<JupyterServerFactory.IFactoryItem>;
 
   /**
@@ -1604,6 +1874,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
 
     log.debug('~ createFreeServer', opts);
     item = this._createServer(opts);
+    this._servers.push(item);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
       this._removeServer(item.factoryId);
@@ -1618,22 +1889,49 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    * server creation.
    *
    * @param opts the Jupyter server options.
+   * @param check throws when the launch must not go on after a wait.
    */
   async createServer(
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    check?: () => void
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
 
-    item =
-      (await this._findUnusedServer(opts)) ||
-      this._createServer(opts, progressView);
+    const unused = await this._findUnusedServer(opts);
+    item = unused || this._createServer(opts, progressView);
+    // Another launch that arrives during a wait below must not take this one.
     item.used = true;
+    const findConflict = () => {
+      // Before it takes the desktop, or another launch would be refused.
+      check?.();
+      return this._findConflict(item.server);
+    };
+    try {
+      // Nothing may be awaited between the last check and the list below, or
+      // two launches at the same time could both pass.
+      let other: JupyterServer | undefined;
+      while ((other = findConflict())) {
+        if (!other.stopping) {
+          throw new DesktopRunningError(
+            'This desktop is already running in another window. Close that session first, then try again.'
+          );
+        }
+        await other.stop();
+      }
+    } catch (error) {
+      item.used = false;
+      throw error;
+    }
+    this._servers = this._servers.filter(({ server }) => !server.stopped);
+    if (!unused) {
+      this._servers.push(item);
+    }
 
+    // A server that failed to start stays until its container is removed.
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
-      this._removeServer(item.factoryId);
     });
 
     log.debug('~ createServer ~ ', item);
@@ -1664,7 +1962,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
         })
         .catch(e => {
           log.error(e);
-          this._removeServer(factoryId);
+          server.closing = null;
           rej(e);
         });
     });
@@ -1684,7 +1982,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     });
     // Empty the server array.
     this._servers = [];
-    return Promise.all(stopPromises);
+    // One that fails must not cut the others short when the app quits.
+    return Promise.allSettled(stopPromises).then(() =>
+      Promise.all(stopPromises)
+    );
   }
 
   dispose(): Promise<void> {
@@ -1703,6 +2004,26 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     return this._disposePromise;
   }
 
+  /**
+   * The server in use that a launch of this one would end. A desktop has one
+   * container per user, which a launch replaces. All TinyRange desktops share
+   * one data folder, which a launch clears.
+   */
+  private _findConflict(server: JupyterServer): JupyterServer | undefined {
+    const containerName = ({ info, containerEntry }: JupyterServer) =>
+      info.containerName ??
+      getUserScopedContainerName(containerEntry.containerName);
+    return this._servers.find(
+      ({ server: other, used }) =>
+        used &&
+        other !== server &&
+        !other.stopped &&
+        other.info.engine === server.info.engine &&
+        (server.info.engine === EngineType.TinyRange ||
+          containerName(other) === containerName(server))
+    )?.server;
+  }
+
   private _createServer(
     opts: JupyterServer.IOptions,
     progressView?: ProgressView
@@ -1713,8 +2034,6 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       closing: null,
       used: false
     };
-
-    this._servers.push(item);
     return item;
   }
 

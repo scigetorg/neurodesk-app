@@ -1,8 +1,8 @@
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import * as fs from 'fs';
-import { generateLaunchScript, JupyterServer } from '../server';
+import { generateLaunchScript, JupyterServer, toBatchFile } from '../server';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -27,9 +27,19 @@ if (args[0] === 'pull') {
 } else if (args[0] === 'version' && mode === 'stopped') {
   console.error('Cannot connect to the Docker daemon');
   process.exit(1);
+} else if (args[0] === 'ps' && mode === 'slow run') {
+  console.log('test-container');
+} else if (args[0] === 'rm' && mode === 'slow run') {
+  record('container removed');
 } else if (args[0] === 'run' && args.includes('-d')) {
+  record('arguments ' + JSON.stringify(args));
+  if (mode === 'slow run') {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  }
   record('container started');
   console.log('test-container');
+} else if (args[0] === 'image' && mode === 'slow run') {
+  console.log('exists');
 } else if (args[0] === 'image') {
   process.exit(1);
 }
@@ -63,13 +73,145 @@ describe('stopping a failed launch', () => {
     const server = Object.create(JupyterServer.prototype);
     server._info = { engine: EngineType.TinyRange };
     server._nbServer = script;
-    server._serverStartFailed();
+    server._stopAfterFailure();
     for (let i = 0; i < 50 && isRunning(); i++) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     expect(isRunning()).toBe(false);
   });
 });
+
+describe('stopping when the app is killed', () => {
+  it('still removes the container once the script has ended', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'app-killed-'));
+    const removal = path.join(directory, 'removal');
+    const engine = path.join(directory, 'engine.js');
+    const pause = '"setInterval(() => {}, 1000)"';
+    // Not a child of this process, which cannot notice its end while it is
+    // blocked below.
+    const pid = Number(
+      isWin
+        ? spawn(process.execPath, ['-e', pause.slice(1, -1)]).pid
+        : execFileSync('bash', [
+            '-c',
+            `set -m; "${process.execPath}" -e ${pause} >/dev/null 2>&1 & echo $!`
+          ])
+    );
+    // Two containers with the same name. The other one belongs to an app that
+    // was started in the meantime.
+    fs.writeFileSync(
+      engine,
+      `const args = process.argv.slice(2).join(' ');
+       if (args === 'ps -aq --filter label=this-launch') console.log('mine');
+       if (args === 'ps -aq --filter name=test-container') console.log('mine\\nother');
+       if (args.startsWith('rm ')) {
+         let state = 'after the script';
+         try { process.kill(${pid}, 0); state = 'during the script'; } catch {}
+         require('fs').writeFileSync(${JSON.stringify(
+           removal
+         )}, args + ' ' + state);
+       }`
+    );
+    const server = Object.create(JupyterServer.prototype);
+    server._info = {
+      engine: `node "${engine}"`,
+      containerName: 'test-container'
+    };
+    server._launch = { label: 'this-launch' };
+    server._nbServer = { pid };
+    server.stop().catch(() => undefined);
+    // From here on, the app does nothing any more.
+    const block = new Int32Array(new SharedArrayBuffer(4));
+    for (let i = 0; i < 100 && !fs.existsSync(removal); i++) {
+      Atomics.wait(block, 0, 0, 100);
+    }
+    Atomics.wait(block, 0, 0, 100);
+    expect(fs.existsSync(removal)).toBe(true);
+    expect(fs.readFileSync(removal, 'utf8')).toBe(
+      'rm -f mine after the script'
+    );
+    fs.rmSync(directory, { recursive: true });
+  }, 15000);
+});
+
+describe('removing the container', () => {
+  it.each([
+    ['cannot list it', 'ps', 'may still be running. engine is gone'],
+    ['cannot remove it', 'rm', 'may still be running. engine is gone'],
+    ['has none', 'none', undefined]
+  ])(
+    'reports when the engine %s',
+    async (_what, failing, message) => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'removal-'));
+      const engine = path.join(directory, 'engine.js');
+      fs.writeFileSync(
+        engine,
+        `if (process.argv[2] === '${failing}') {
+           console.error('engine is gone');
+           process.exit(1);
+         }
+         if (process.argv[2] === 'ps' && '${failing}' === 'rm') console.log('mine');`
+      );
+      const server = Object.create(JupyterServer.prototype);
+      server._info = { engine: `node "${engine}"`, containerName: 'test' };
+      server._launch = { label: 'this-launch' };
+      // A script that has just ended, so that taskkill fails. No system gives
+      // out this process ID.
+      server._nbServer = { pid: 2 ** 22 + 1 };
+      setTimeout(() => (server._nbServer.exitCode = 0), 200);
+      try {
+        if (message) {
+          await expect(server.stop()).rejects.toThrow(message);
+        } else {
+          await server.stop();
+        }
+      } finally {
+        fs.rmSync(directory, { recursive: true });
+      }
+    },
+    15000
+  );
+});
+
+(isWin ? describe.skip : describe)(
+  'stopping after the script has ended',
+  () => {
+    it.each([
+      ['also ends what it left behind', ''],
+      ['ends what does not react', "process.on('SIGTERM', () => {});"]
+    ])(
+      '%s',
+      async (_what, setup) => {
+        const directory = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'left-behind-')
+        );
+        const marker = path.join(directory, 'ready');
+        const child = `${setup} require('fs').writeFileSync('${marker}', String(process.pid)); setInterval(() => {}, 1000)`;
+        const script = spawn(
+          process.execPath,
+          [
+            '-e',
+            `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(
+              child
+            )}], { stdio: 'ignore' }).unref();
+           setInterval(() => require('fs').existsSync('${marker}') && process.exit(), 20)`
+          ],
+          { detached: true }
+        );
+        await new Promise(resolve => script.once('exit', resolve));
+        const pid = Number(fs.readFileSync(marker, 'utf8'));
+        const server = Object.create(JupyterServer.prototype);
+        server._info = { engine: 'true', containerName: 'test-container' };
+        server._nbServer = script;
+        await server.stop();
+        expect(server.stopped).toBe(true);
+        expect(() => process.kill(pid, 0)).toThrow();
+        fs.rmSync(directory, { recursive: true });
+      },
+      15000
+    );
+  }
+);
 
 describe('launch script when the image is not on the machine', () => {
   let directory: string;
@@ -87,7 +229,7 @@ describe('launch script when the image is not on the machine', () => {
       // Every time limit in the script expires after one second.
       fs.writeFileSync(
         path.join(directory, 'timeout'),
-        '#!/bin/bash\nshift\n"$@" & p=$!\n(sleep 1; kill $p) &>/dev/null &\nwait $p\n',
+        '#!/bin/bash\n[ "$1" = --foreground ] && shift\nshift\n"$@" & p=$!\n(sleep 1; kill $p) &>/dev/null &\nwait $p\n',
         { mode: 0o755 }
       );
     }
@@ -99,39 +241,49 @@ describe('launch script when the image is not on the machine', () => {
 
   const calls = () => fs.readFileSync(callsFile, 'utf8');
 
-  function run(mode: string) {
+  const engineEnv = (mode: string) => ({
+    NODE_OPTIONS: `--require "${path
+      .join(directory, 'engine.js')
+      .replace(/\\/g, '/')}"`,
+    ENGINE_CALLS: callsFile,
+    ENGINE_MODE: mode
+  });
+
+  function run(
+    mode: string,
+    storageDirectory = directory,
+    additionalDirectory = '',
+    engineType = EngineType.Docker
+  ) {
     const script = path.join(directory, isWin ? 'launch.bat' : 'launch.sh');
-    fs.writeFileSync(
-      script,
-      generateLaunchScript({
-        parser: new ContainerConfigParser(
-          path.join(__dirname, '../config/baseContainerConfig.yml'),
-          path.join(__dirname, '../../../container_installer/neurodesk.yml'),
-          '2026-09-23'
-        ),
-        platform: process.platform,
-        engineType: EngineType.Docker,
-        cvmfsMode: 'false',
-        storageDirectory: directory,
-        osVersion: '2404',
-        tinyrangePath: '',
-        port: 18888,
-        token: 'test-token'
-      }),
-      { mode: 0o755 }
-    );
+    const launch = generateLaunchScript({
+      parser: new ContainerConfigParser(
+        path.join(__dirname, '../config/baseContainerConfig.yml'),
+        path.join(__dirname, '../../../container_installer/neurodesk.yml'),
+        '2026-09-23'
+      ),
+      platform: process.platform,
+      engineType,
+      cvmfsMode: 'false',
+      storageDirectory,
+      additionalDirectory,
+      osVersion: '2404',
+      tinyrangePath: '',
+      port: 18888,
+      token: 'test-token'
+    });
+    const file = isWin ? toBatchFile(launch) : { script: launch, env: {} };
+    fs.writeFileSync(script, file.script, { mode: 0o755 });
     const pathKey =
       Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
     const child = spawn(script, [], {
       shell: isWin ? 'cmd.exe' : '/bin/bash',
+      detached: !isWin,
       env: {
         ...process.env,
         [pathKey]: directory + path.delimiter + process.env[pathKey],
-        NODE_OPTIONS: `--require "${path
-          .join(directory, 'engine.js')
-          .replace(/\\/g, '/')}"`,
-        ENGINE_CALLS: callsFile,
-        ENGINE_MODE: mode
+        ...engineEnv(mode),
+        ...file.env
       }
     });
     let output = '';
@@ -185,4 +337,51 @@ describe('launch script when the image is not on the machine', () => {
     },
     30000
   );
+
+  it.each(isWin ? ['docker'] : ['docker', 'podman'])(
+    'passes on folders with unusual names exactly (%s)',
+    async engine => {
+      if (engine === 'podman') {
+        fs.symlinkSync(process.execPath, path.join(directory, 'podman'));
+      }
+      const name = `é ß 日本 %ü% a b'c$HOME & (1) %PATH% {port} $& !x! ^y${
+        isWin ? '' : '"\\`id`'
+      }`;
+      const [storage, additional] = ['storage ', 'extra '].map(folder =>
+        path.join(directory, folder + name)
+      );
+      await run('slow', storage, additional, engine as EngineType).exited;
+      const args = JSON.parse(/^arguments (.*)$/m.exec(calls())![1]);
+      expect(args).toContain(
+        `${storage.replace(isWin ? /\\/g : /$^/, '//')}:/neurodesktop-storage`
+      );
+      expect(args).toContain(
+        `${additional.replace(isWin ? /\\/g : /$^/, '/')}:/data`
+      );
+    },
+    30000
+  );
+
+  it('starts no container after stop() has removed it', async () => {
+    if (!isWin) {
+      // The real one, as it can leave the process group of the script.
+      fs.rmSync(path.join(directory, 'timeout'));
+    }
+    const { child } = run('slow run');
+    while (!calls().includes('arguments')) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const server = Object.create(JupyterServer.prototype);
+    server._info = {
+      engine: path.join(directory, 'docker'),
+      containerName: 'test-container'
+    };
+    server._userEnv = engineEnv('slow run');
+    server._launch = { label: 'this-launch' };
+    server._nbServer = child;
+    await server.stop();
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    expect(calls()).toMatch(/container removed\s*$/);
+    expect(calls()).not.toContain('container started');
+  }, 30000);
 });

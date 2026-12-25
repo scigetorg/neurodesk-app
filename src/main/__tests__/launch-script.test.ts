@@ -581,8 +581,8 @@ describe('generateLaunchScript', () => {
   describe('docker run timeout', () => {
     it('wraps docker run with timeout 300 on Linux', () => {
       const script = generateLaunchScript(baseParams({ platform: 'linux' }));
-      expect(script).toContain('timeout 300');
-      expect(script).toMatch(/CONTAINER_ID=\$\(timeout 300\s/);
+      expect(script).toContain('timeout --foreground 300');
+      expect(script).toMatch(/CONTAINER_ID=\$\(timeout --foreground 300\s/);
     });
 
     it('includes timeout exit code handling on Linux', () => {
@@ -593,18 +593,18 @@ describe('generateLaunchScript', () => {
 
     it('does not wrap docker run with timeout on Windows', () => {
       const script = generateLaunchScript(baseParams({ platform: 'win32' }));
-      expect(script).not.toContain('timeout 300');
+      expect(script).not.toContain('timeout --foreground 300');
     });
 
     it('does not use timeout command on macOS', () => {
       const script = generateLaunchScript(baseParams({ platform: 'darwin' }));
-      expect(script).not.toContain('timeout 300');
-      expect(script).not.toContain('timeout 30');
+      expect(script).not.toContain('timeout --foreground 300');
+      expect(script).not.toContain('timeout --foreground 30');
     });
 
     it('wraps docker rm -f with timeout 30 on Linux', () => {
       const script = generateLaunchScript(baseParams({ platform: 'linux' }));
-      expect(script).toContain('timeout 30 docker rm -f');
+      expect(script).toContain('timeout --foreground 30 docker rm -f');
     });
   });
 

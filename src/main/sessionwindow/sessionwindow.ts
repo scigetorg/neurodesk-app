@@ -11,6 +11,7 @@ import {
 } from 'electron';
 import { escapeXML } from 'ejs';
 import log from 'electron-log';
+import * as fs from 'fs';
 import { WelcomeView } from '../welcomeview/welcomeview';
 import { LabView } from '../labview/labview';
 import {
@@ -19,6 +20,7 @@ import {
   EngineType,
   resolveWorkingDirectory,
   SettingType,
+  userSettings,
   WorkspaceSettings
 } from '../config/settings';
 import { TitleBarView } from '../titlebarview/titlebarview';
@@ -30,11 +32,19 @@ import {
   LightThemeBGColor
 } from '../utils';
 import {
+  defaultContainerId,
+  getContainerCatalog
+} from '../config/catalogInstance';
+import { toJupyterPath } from '../config/containerMounts';
+import {
+  DesktopRunningError,
+  getContainerMounts,
   ImageDownloadError,
   IServerFactory,
   JupyterServer,
   JupyterServerFactory,
-  LaunchCancelledError
+  LaunchCancelledError,
+  TINYRANGE_NEEDS_CARD
 } from '../server';
 import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
@@ -42,7 +52,7 @@ import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
 import { ProgressView } from '../progressview/progressview';
 import { appData } from '../config/appdata';
-import { SessionConfig } from '../config/sessionconfig';
+import { isFile, isFolder, SessionConfig } from '../config/sessionconfig';
 import { ISignal, Signal } from '@lumino/signaling';
 import { EventTypeMain } from '../eventtypes';
 import { EventManager } from '../eventmanager';
@@ -129,7 +139,31 @@ export class SessionWindow implements IDisposable {
     return this._window;
   }
 
-  private async _createServerForSession(progressView?: ProgressView) {
+  private _beginLaunch() {
+    this._isLaunching = true;
+    this._closeRequested = false;
+  }
+
+  private get _launchUnwanted(): boolean {
+    return this._disposed || this._closeRequested;
+  }
+
+  /** Ends a launch that is not wanted any more, or whose choice is gone. */
+  private _checkLaunch(choice?: SessionConfig) {
+    if (this._launchUnwanted) {
+      throw new LaunchCancelledError('The session was closed');
+    }
+    const problem = choice && this._describeUnreachable(choice);
+    if (problem) {
+      this._showUnreachable(problem);
+      throw new LaunchCancelledError(problem);
+    }
+  }
+
+  private async _createServerForSession(
+    progressView?: ProgressView,
+    choice?: SessionConfig
+  ) {
     const engineType = this._wsSettings
       .getValue(SettingType.engineType)
       .toString();
@@ -141,10 +175,12 @@ export class SessionWindow implements IDisposable {
 
     console.debug('serverOptions ', serverOptions);
 
+    let server: JupyterServerFactory.IFactoryItem | undefined;
     try {
-      const server = await this.serverFactory.createServer(
+      server = await this.serverFactory.createServer(
         serverOptions,
-        progressView
+        progressView,
+        () => this._checkLaunch(choice)
       );
       this._server = server;
       await server.server.started;
@@ -152,6 +188,14 @@ export class SessionWindow implements IDisposable {
       this._sessionConfig.token = serverInfo.token;
       this._sessionConfig.url = serverInfo.url;
     } catch (error) {
+      if (!server && this._launchUnwanted) {
+        // Nothing started, so the reason no longer matters.
+        throw new LaunchCancelledError('The session was closed');
+      }
+      // The factory finishes the removal, so there is no session to close here.
+      if (server && this._server === server) {
+        this._server = null;
+      }
       if (!(error instanceof LaunchCancelledError)) {
         captureLocalSessionStartup(engineType, true);
       }
@@ -189,11 +233,17 @@ export class SessionWindow implements IDisposable {
           this._sessionConfig.partition
         );
       } else {
-        // Local Lab session - start it
-        this._createSessionForLocal(
-          this._sessionConfig.workingDirectory,
-          this._sessionConfig.filesToOpen
-        ).catch(error => this._showSessionFailure(error));
+        const problem = this._describeUnreachable(this._sessionConfig);
+        if (problem) {
+          this._showWelcomeView();
+          this._showUnreachable(problem);
+        } else {
+          // Local Lab session - start it
+          this._beginLaunch();
+          this._createSessionForLocal(this._sessionConfig).catch(error =>
+            this._showSessionFailure(error)
+          );
+        }
       }
     } else {
       this._updateContentView();
@@ -494,7 +544,7 @@ export class SessionWindow implements IDisposable {
         }
 
         captureMiniAppSelection(miniAppId, 'local');
-        this._isLaunching = true;
+        this._beginLaunch();
 
         this._showProgressView(
           'Creating new session',
@@ -532,6 +582,7 @@ export class SessionWindow implements IDisposable {
             return;
           }
           if (
+            error instanceof DesktopRunningError ||
             error instanceof LaunchCancelledError ||
             error instanceof ImageDownloadError
           ) {
@@ -718,7 +769,13 @@ export class SessionWindow implements IDisposable {
           return;
         }
 
-        this._showWelcomeView();
+        // The lab page can fail to load while its server runs.
+        if (this._server) {
+          this._setProgress('Closing the session', '', true);
+          this._closeSession();
+        } else {
+          this._showWelcomeView();
+        }
       }
     );
 
@@ -913,7 +970,72 @@ export class SessionWindow implements IDisposable {
     this._remoteServerSelectDialog.setRunningServerList(runningServers);
   }
 
+  /** Say why the default desktop cannot open the chosen files or folder. */
+  private _describeUnreachable(config: SessionConfig): string | undefined {
+    if (
+      userSettings.getValue(SettingType.engineType) === EngineType.TinyRange
+    ) {
+      return TINYRANGE_NEEDS_CARD;
+    }
+    let missing = config.missing;
+    if (config.isChosen && missing.length === 0) {
+      // A choice can also disappear before its launch.
+      missing = config.filesToOpen.filter(file => !isFile(file));
+      const folder = config.workingDirectory;
+      if (missing.length === 0 && folder && !isFolder(folder)) {
+        missing = [folder];
+      }
+    }
+    if (missing.length > 0) {
+      return (
+        `${missing.join('\n')}\n\n` +
+        'This does not exist, or the app cannot read it.'
+      );
+    }
+    const defaultFolder = userSettings.resolvedWorkingDirectory;
+    const folder = config.workingDirectory || defaultFolder;
+    const chosen = (config.filesToOpen.length > 0
+      ? config.filesToOpen
+      : config.isChosen || folder !== defaultFolder
+      ? [folder]
+      : []
+    ).filter(file => fs.existsSync(file));
+    const desktop = getContainerCatalog().getEntry(defaultContainerId());
+    if (chosen.length === 0 || !desktop) {
+      // Nothing to check, or the launch itself will fail and say why.
+      return undefined;
+    }
+    const mounts = getContainerMounts(
+      desktop.defaultStorageMount,
+      userSettings.getValue(SettingType.serverArgs)
+    );
+    const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
+    if (unreachable.length === 0) {
+      return undefined;
+    }
+    const folders = mounts.map(({ hostDirectory }) => hostDirectory);
+    return (
+      `${unreachable.join('\n')}\n\n` +
+      `The desktop only sees these folders:\n${folders.join('\n')}\n\n` +
+      'Move or copy it there, or choose its folder as the "Additional working directory" in the settings. Then open it again.'
+    );
+  }
+
+  private _showUnreachable(detail: string) {
+    void dialog.showMessageBox(this._window, {
+      type: 'error',
+      message: 'The desktop cannot open this',
+      detail
+    });
+  }
+
   async openSession(sessionConfig: SessionConfig) {
+    const problem = this._describeUnreachable(sessionConfig);
+    if (problem) {
+      this._showUnreachable(problem);
+      return;
+    }
+
     if (this._sessionConfig && this._contentViewType === ContentViewType.Lab) {
       // TODO: this shouldn't happen anymore since sessions are launched in new empty window. remove after testing
       const choice = dialog.showMessageBoxSync({
@@ -931,13 +1053,12 @@ export class SessionWindow implements IDisposable {
       }
     }
 
-    this._isLaunching = true;
+    this._beginLaunch();
     this._disposeSession()
       .then(() => {
-        this._createSessionForLocal(
-          sessionConfig.workingDirectory,
-          sessionConfig.filesToOpen
-        ).catch(error => this._showSessionFailure(error));
+        this._createSessionForLocal(sessionConfig).catch(error =>
+          this._showSessionFailure(error)
+        );
       })
       .catch(error => this._showSessionFailure(error));
   }
@@ -947,6 +1068,12 @@ export class SessionWindow implements IDisposable {
       fileOrFolders
     );
     if (sessionConfig) {
+      const problem = this._describeUnreachable(sessionConfig);
+      if (problem) {
+        this._showUnreachable(problem);
+        return;
+      }
+
       if (
         this._sessionConfig &&
         this._contentViewType === ContentViewType.Lab
@@ -967,25 +1094,23 @@ export class SessionWindow implements IDisposable {
         }
       }
 
-      this._isLaunching = true;
+      this._beginLaunch();
       this._disposeSession()
         .then(() => {
-          this._createSessionForLocal(
-            sessionConfig.workingDirectory,
-            sessionConfig.filesToOpen
-          ).catch(error => this._showSessionFailure(error));
+          this._createSessionForLocal(sessionConfig).catch(error =>
+            this._showSessionFailure(error)
+          );
         })
         .catch(error => this._showSessionFailure(error));
     }
   }
 
-  private async _createSessionForLocal(
-    workingDirectory?: string,
-    filesToOpen?: string[]
-  ) {
-    const resolvedWorkingDirectory = resolveWorkingDirectory(workingDirectory);
+  private async _createSessionForLocal(choice: SessionConfig) {
+    // An older session may have been stopping since the first check.
+    this._checkLaunch(choice);
+    const { filesToOpen } = choice;
     const sessionConfig = SessionConfig.createLocal(
-      resolvedWorkingDirectory,
+      resolveWorkingDirectory(choice.workingDirectory),
       filesToOpen
     );
 
@@ -995,7 +1120,7 @@ export class SessionWindow implements IDisposable {
 
     this._sessionConfig = sessionConfig;
     try {
-      await this._createServerForSession(this._progressView);
+      await this._createServerForSession(this._progressView, choice);
     } finally {
       this._isLaunching = false;
     }
@@ -1007,9 +1132,17 @@ export class SessionWindow implements IDisposable {
     this._sessionConfigChanged.emit();
 
     if (filesToOpen) {
-      this.labView.labUIReady.then(() => {
-        this.labView.openFiles();
+      const { mounts } = this._server.server.info;
+      this.labView.labUIReady.then(async () => {
         this._hideProgressView();
+        const failed = await this.labView.openFiles(mounts);
+        if (failed.length > 0 && !this._window.isDestroyed()) {
+          void dialog.showMessageBox(this._window, {
+            type: 'error',
+            message: 'The desktop could not open this',
+            detail: failed.join('\n')
+          });
+        }
       });
     } else {
       this._hideProgressView();
@@ -1059,19 +1192,22 @@ export class SessionWindow implements IDisposable {
     }
   }
 
-  private _showSessionFailure(error: Error) {
+  private _showSessionFailure(
+    error: Error,
+    title = 'Failed to create session'
+  ) {
+    this._isLaunching = false;
     if (this._disposed) {
       return;
     }
     if (error instanceof LaunchCancelledError) {
       this._showWelcomeView();
+      this._sessionConfigChanged.emit();
       return;
     }
 
     this._showProgressView(
-      error instanceof ImageDownloadError
-        ? 'The image download failed'
-        : 'Failed to create session',
+      error instanceof ImageDownloadError ? 'The image download failed' : title,
       `<div class="message-row">${escapeXML(
         String(error.message || error)
       )}</div>
@@ -1095,15 +1231,35 @@ export class SessionWindow implements IDisposable {
   }
 
   private _closeSession() {
-    const showWelcome = () => {
-      this._contentViewType = ContentViewType.Welcome;
-      this._updateContentView();
+    if (this._isLaunching) {
+      // The launch ends by itself and shows the welcome page or an error, so
+      // that nothing else can start in this window before that.
+      this._closeRequested = true;
+      this._showProgressView('Closing the session');
+      this._server?.server.stop().catch(error => {
+        log.error('Failed to stop the session:', error);
+      });
+      return;
+    }
+
+    const showWelcome = (error?: Error) => {
+      if (!this._window.isDestroyed()) {
+        this._showWelcomeView();
+        if (error) {
+          // The next launch of this desktop tries the removal again.
+          this._showSessionFailure(error, 'The session could not be closed');
+        }
+      }
+      this._sessionConfigChanged.emit();
     };
 
-    this._disposeSession().then(() => {
-      showWelcome();
-      this._sessionConfigChanged.emit();
-    });
+    this._disposeSession().then(
+      () => showWelcome(),
+      error => {
+        log.error('Failed to stop the session:', error);
+        showWelcome(error);
+      }
+    );
   }
 
   private async _handleFileOrFolderOpenSession(
@@ -1149,6 +1305,7 @@ export class SessionWindow implements IDisposable {
   private _sessionConfigChanged = new Signal<this, void>(this);
   private _evm = new EventManager();
   private _isLaunching = false;
+  private _closeRequested = false;
   private _engineType: EngineType;
 }
 

@@ -11,6 +11,13 @@ import { readDefaultStorageMount } from './storageMount';
 /** The domain whose container is the default (storage location, CLI). */
 export const DEFAULT_CONTAINER_ID = 'neurodesk';
 
+/** The hosted catalog lists the same container under its domain. */
+const DEFAULT_CONTAINER_IDS = [DEFAULT_CONTAINER_ID, 'neuroimaging'];
+
+function isDefaultContainer(id: string): boolean {
+  return DEFAULT_CONTAINER_IDS.includes(id);
+}
+
 let catalog: ContainerCatalog | null = null;
 
 /**
@@ -40,9 +47,24 @@ export function setContainerCatalog(value: ContainerCatalog | null): void {
   catalog = value;
 }
 
+/** The default container's ID in the current catalog. */
+export function defaultContainerId(): string {
+  const catalog = getContainerCatalog();
+  return (
+    DEFAULT_CONTAINER_IDS.find(id => catalog.getEntry(id)) ??
+    DEFAULT_CONTAINER_ID
+  );
+}
+
 /** The entry a session launches; throws for an ID the catalog lacks. */
 export function requireContainerEntry(id: string): IContainerCatalogEntry {
-  const entry = getContainerCatalog().getEntry(id);
+  const catalog = getContainerCatalog();
+  // A refresh may have renamed the default container since it was chosen.
+  const entry =
+    catalog.getEntry(id) ??
+    (isDefaultContainer(id)
+      ? catalog.getEntry(defaultContainerId())
+      : undefined);
   if (!entry) {
     throw new Error(`Unknown container configuration: ${id}`);
   }

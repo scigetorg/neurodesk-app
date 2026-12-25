@@ -137,11 +137,11 @@ export class UserSettings {
 
       defaultWorkingDirectory: new Setting<string>(''),
       neurodesktopStorageDirectory: new Setting<string>(''),
-      serverArgs: new Setting<string>('', { wsOverridable: true }),
-      overrideDefaultServerArgs: new Setting<boolean>(false, {
-        wsOverridable: true
-      }),
-      serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
+      // Launch settings never come from the working directory's own
+      // .jupyter/desktop-settings.json.
+      serverArgs: new Setting<string>(''),
+      overrideDefaultServerArgs: new Setting<boolean>(false),
+      serverEnvVars: new Setting<KeyValueMap>({}),
       engineType: new Setting<EngineType>(EngineType.Docker),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),
@@ -269,11 +269,9 @@ export class WorkspaceSettings extends UserSettings {
       }
     }
 
-    // Write when there is something to persist, or when a previous file needs
-    // to be cleared. mkdir is unconditional: recursive mode is a no-op when the
-    // directory already exists, and an existsSync guard first only opens a
-    // TOCTOU race (CodeQL js/file-system-race, CWE-367).
-    if (Object.keys(wsSettings).length > 0 || fs.existsSync(wsSettingsPath)) {
+    // Only persist when workspace-overridable settings differ from user
+    // settings; leave existing workspace files untouched otherwise.
+    if (Object.keys(wsSettings).length > 0) {
       fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
       fs.writeFileSync(wsSettingsPath, JSON.stringify(wsSettings, null, 2));
     }

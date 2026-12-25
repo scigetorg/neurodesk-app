@@ -1,11 +1,11 @@
 import { app, Menu, MenuItem } from 'electron';
 import log, { LevelOption } from 'electron-log';
-import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, isDevMode, waitForFunction } from './utils';
+import { getAppDir, isDevMode } from './utils';
 import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
+import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
@@ -87,53 +87,12 @@ migrateStaleConfigDir();
 let jupyterApp: JupyterApplication;
 let fileToOpenInMainInstance = '';
 
-async function appReady(): Promise<boolean> {
-  // wait for electron app ready
-  await app.whenReady();
-  // wait for jupyterApp created
-  await waitForFunction((): boolean => {
-    return !!jupyterApp;
-  });
-
-  return true;
-}
-
 /**
  *  * On Mac OSX the PATH env variable a packaged app gets does not
  * contain all the information that is usually set in .bashrc, .bash_profile, etc.
  * This package fixes the PATH variable
  */
 require('fix-path')();
-
-function parseArgs(argv: string[]) {
-  return yargs(argv)
-    .usage('scigetapp [options] folder/file paths')
-    .example('scigetapp', 'Launch in default working directory')
-    .example('scigetapp .', 'Launch in current directory')
-    .example(
-      'scigetapp /data/nb/test.ipynb',
-      'Launch in /data/nb and open test.ipynb'
-    )
-    .example('scigetapp /data/nb', 'Launch in /data/nb')
-    .example(
-      'scigetapp --working-dir /data/nb test.ipynb sub/test2.ipynb',
-      'Launch in /data/nb and open /data/nb/test.ipynb and /data/nb/sub/test2.ipynb'
-    )
-    .option('working-dir', {
-      describe: 'Working directory',
-      type: 'string'
-    })
-    .option('log-level', {
-      describe: 'Log level',
-      choices: ['error', 'warn', 'info', 'verbose', 'debug'],
-      default: 'info'
-    })
-    .help('h')
-    .alias({
-      h: 'help'
-    })
-    .parseSync();
-}
 
 function getLogLevel(): LevelOption {
   if (isDevMode()) {
@@ -190,26 +149,16 @@ app.setAboutPanelOptions({
 app.on('open-file', (event: Electron.Event, filePath: string) => {
   event.preventDefault();
 
-  // open-file will be called early at launch, so there is chance to pass to main instance
+  if (jupyterApp) {
+    jupyterApp.handleOpenFilesOrFolders([filePath]);
+    return;
+  }
+
+  // The event can come before the app has started. It then starts with the
+  // file, as from the command line, and not with another desktop.
+  argv._.push(filePath);
+  // There is also a chance to pass it to the main instance.
   fileToOpenInMainInstance = filePath;
-
-  appReady().then(() => {
-    let fileOrFolders: string[] = [];
-
-    try {
-      if (process.platform === 'win32') {
-        fileOrFolders = process.argv.slice(1); // TODO: this looks incorrect
-      } else {
-        fileOrFolders = [filePath];
-      }
-    } catch (error) {
-      console.error('Failed to open files', error);
-    }
-
-    if (fileOrFolders.length > 0) {
-      jupyterApp.handleOpenFilesOrFolders(fileOrFolders);
-    }
-  });
 });
 
 function setupJLabCommand() {
@@ -337,16 +286,8 @@ function handleMultipleAppInstances(): Promise<void> {
             (cliArgs as unknown) as ICLIArguments
           );
 
-          // On Linux, check if we have files to open from command line arguments
-          // This handles the case when a file is double-clicked
           if (sessionConfig) {
             jupyterApp.openSession(sessionConfig);
-          } else if (cliArgs._ && cliArgs._.length > 0) {
-            // Handle file paths passed directly (e.g., from file manager)
-            const filePaths = cliArgs._.map((f: string) =>
-              path.isAbsolute(f) ? f : path.resolve(cwd, f)
-            );
-            jupyterApp.handleOpenFilesOrFolders(filePaths);
           } else {
             console.warn(`[SECOND-INSTANCE] No files found in cliArgs`);
           }

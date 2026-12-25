@@ -3,6 +3,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
+import { fileURLToPath } from 'url';
 import {
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
@@ -11,6 +12,70 @@ import {
   userSettings
 } from './settings';
 import { ICLIArguments } from '../tokens';
+
+/**
+ * The absolute path of a name as given. It keeps "..", because after a link
+ * only the system knows where ".." leads.
+ */
+function absolutePath(name: string, folder: string): string {
+  if (/^file:\/\//i.test(name)) {
+    // Linux desktops pass a double-clicked file this way.
+    try {
+      if (process.platform === 'win32') {
+        return fileURLToPath(name);
+      }
+      // Not fileURLToPath: it changes the address before it reads it, for
+      // example at "..". What could be read in two ways is not valid here.
+      const address = /^file:\/\/(?:localhost)?(\/[^?#\\\0-\x1f]*)$/i.exec(
+        name
+      );
+      return address && !/%2f/i.test(address[1])
+        ? decodeURIComponent(address[1])
+        : name;
+    } catch {
+      return name;
+    }
+  }
+  if (process.platform === 'win32') {
+    // "D:name" depends on the folder of another process, so it is not valid.
+    return /^[a-z]:(?![\\/])/i.test(name) ? name : path.resolve(folder, name);
+  }
+  return path.isAbsolute(name) ? name : `${folder}/${name}`;
+}
+
+/**
+ * The real path of a name as given, or undefined when there is none. A name
+ * that cannot be read exactly counts as none, as it could be the name of
+ * another file or link: an address that is not valid stays as it is, and a name
+ * that is not valid UTF-8 has U+FFFD in it.
+ */
+function realPath(name: string, folder: string): string | undefined {
+  const isExact = (filePath: string) =>
+    path.isAbsolute(filePath) && !filePath.includes('\ufffd');
+  try {
+    const given = absolutePath(name, folder);
+    const found = isExact(given) ? fs.realpathSync.native(given) : '';
+    return isExact(found) ? found : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function isFolder(folderPath: string): boolean {
+  try {
+    return fs.statSync(folderPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 export class SessionConfig {
   x: number = 0;
@@ -21,10 +86,15 @@ export class SessionConfig {
   persistSessionData: boolean = false;
   partition: string = '';
   workingDirectory: string = '';
+  /** Real paths, found once where the user's choice enters the app. */
   filesToOpen: string[] = [];
   containerConfigName: string = '';
   imageVersion: string = '';
   lastOpened: Date = new Date();
+  /** Whether the user chose the folder or the files for this launch. */
+  isChosen = false;
+  /** What the user chose, but does not exist or cannot be read. */
+  missing: string[] = [];
 
   url: URL;
   token: string;
@@ -41,46 +111,55 @@ export class SessionConfig {
     sessionConfig.workingDirectory =
       workingDirectory ||
       userSettings.getValue(SettingType.defaultWorkingDirectory);
-    if (filesToOpen) {
-      sessionConfig.setFilesToOpen(filesToOpen);
-    }
+    sessionConfig.filesToOpen = [...(filesToOpen ?? [])];
     sessionConfig.containerConfigName = containerConfigName || '';
     sessionConfig.imageVersion = imageVersion || '';
 
     return sessionConfig;
   }
 
-  static createLocalForFilesOrFolders(fileOrFolders?: string[]) {
-    const folders: string[] = [];
-    const files: string[] = [];
+  /** For a dialog or a double-clicked file, which give absolute paths. */
+  static createLocalForFilesOrFolders(
+    fileOrFolders: string[] = []
+  ): SessionConfig | undefined {
+    return SessionConfig._createForChoice(fileOrFolders, process.cwd());
+  }
 
-    fileOrFolders.forEach(filePath => {
-      try {
-        const stat = fs.lstatSync(filePath);
-
-        if (stat.isFile()) {
-          files.push(filePath);
-        } else if (stat.isDirectory()) {
-          folders.push(filePath);
-        }
-      } catch (error) {
-        console.error('Failed to get info for selected files');
-      }
-    });
-
-    if (files.length > 0) {
-      const workingDir = path.dirname(files[0]);
-      const sameWorkingDirFiles = files
-        .filter(file => {
-          return file.startsWith(workingDir);
-        })
-        .map(file => {
-          return path.relative(workingDir, file);
-        });
-      return SessionConfig.createLocal(workingDir, sameWorkingDirFiles);
-    } else if (folders.length > 0) {
-      return SessionConfig.createLocal(folders[0]);
+  /**
+   * Every choice of the user comes through here. A name that does not lead to
+   * a file or a folder is reported, and never looked up anywhere else.
+   */
+  private static _createForChoice(
+    given: string[],
+    folder: string,
+    workingDirectory?: string
+  ): SessionConfig | undefined {
+    // An empty name would lead to the folder itself.
+    const names = given.filter(Boolean);
+    if (names.length === 0 && !workingDirectory) {
+      return undefined;
     }
+    const files: string[] = [];
+    const folders: string[] = [];
+    const missing: string[] = [];
+    for (const name of names) {
+      const found = realPath(name, folder);
+      if (found && isFile(found)) {
+        files.push(found);
+      } else if (found && isFolder(found)) {
+        folders.push(found);
+      } else {
+        missing.push(absolutePath(name, folder));
+      }
+    }
+    const sessionConfig = SessionConfig.createLocal(
+      workingDirectory ||
+        (files.length > 0 ? path.dirname(files[0]) : folders[0]),
+      files
+    );
+    sessionConfig.isChosen = true;
+    sessionConfig.missing = missing;
+    return sessionConfig;
   }
 
   static createRemote(
@@ -104,49 +183,24 @@ export class SessionConfig {
     return sessionConfig;
   }
 
-  static createFromArgs(cliArgs: ICLIArguments) {
-    let workingDir = cliArgs.workingDir;
-    let fileOrFolders: string[] = [];
-
-    try {
-      let skipFilePaths = false;
-      if (workingDir) {
-        workingDir = path.resolve(workingDir as string);
-        if (!fs.existsSync(workingDir as string)) {
-          workingDir = null;
-          skipFilePaths = true;
-        }
-      }
-
-      if (!skipFilePaths) {
-        for (let filePath of cliArgs._) {
-          if (workingDir) {
-            filePath = path.resolve(workingDir as string, filePath.toString());
-            if (fs.existsSync(filePath)) {
-              const relPath = path.relative(workingDir as string, filePath);
-              fileOrFolders.push(relPath);
-            }
-          } else {
-            filePath = path.resolve(cliArgs.cwd, filePath.toString());
-            fileOrFolders.push(filePath);
-          }
-        }
-      }
-    } catch (error) {
-      return;
+  static createFromArgs(cliArgs: ICLIArguments): SessionConfig | undefined {
+    const names = cliArgs._.map(String);
+    // A second app start may pass null.
+    if (cliArgs.workingDir === undefined || cliArgs.workingDir === null) {
+      return SessionConfig._createForChoice(names, cliArgs.cwd);
     }
-
-    if (!(workingDir || fileOrFolders.length > 0)) {
-      return;
+    const workingDir = String(cliArgs.workingDir);
+    const found = workingDir && realPath(workingDir, cliArgs.cwd);
+    if (found && isFolder(found)) {
+      return SessionConfig._createForChoice(names, found, found);
     }
-
-    if (workingDir) {
-      return SessionConfig.createLocal(workingDir as string, fileOrFolders);
-    } else {
-      return fileOrFolders.length > 0
-        ? SessionConfig.createLocalForFilesOrFolders(fileOrFolders)
-        : SessionConfig.createLocal();
-    }
+    // Without its folder, a name could lead to another file.
+    const sessionConfig = SessionConfig.createLocal();
+    sessionConfig.isChosen = true;
+    sessionConfig.missing = [
+      workingDir ? absolutePath(workingDir, cliArgs.cwd) : '--working-dir'
+    ];
+    return sessionConfig;
   }
 
   get isRemote(): boolean {
@@ -155,24 +209,6 @@ export class SessionConfig {
 
   get resolvedWorkingDirectory(): string {
     return resolveWorkingDirectory(this.workingDirectory);
-  }
-
-  setFilesToOpen(filePaths: string[]) {
-    this.filesToOpen = [];
-
-    const workingDir = this.resolvedWorkingDirectory;
-
-    for (const filePath of filePaths) {
-      const fullPath = path.join(workingDir, filePath);
-      try {
-        const stats = fs.lstatSync(fullPath);
-        if (stats.isFile()) {
-          this.filesToOpen.push(filePath);
-        }
-      } catch (error) {
-        console.log('Failed to get file info', error);
-      }
-    }
   }
 
   deserialize(jsonData: any) {
@@ -204,7 +240,13 @@ export class SessionConfig {
       this.workingDirectory = jsonData.workingDirectory;
     }
     if ('filesToOpen' in jsonData) {
-      this.filesToOpen = [...jsonData.filesToOpen];
+      // Older versions saved paths relative to the working directory. The
+      // resolved directory can be the home folder, with other files.
+      const folder = this.workingDirectory || this.resolvedWorkingDirectory;
+      this.filesToOpen = jsonData.filesToOpen
+        .filter(Boolean)
+        .map((file: string) => realPath(file, folder))
+        .filter((file?: string) => file && isFile(file));
     }
     if ('imageVersion' in jsonData) {
       this.imageVersion = jsonData.imageVersion;

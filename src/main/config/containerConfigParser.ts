@@ -14,6 +14,8 @@ export interface VariableContext {
   cvmfsDisable: string;
   tinyrangePath: string;
   containerName?: string;
+  /** Tells the container of this launch from others with its name. */
+  launchLabel?: string;
   buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
@@ -99,6 +101,8 @@ export interface BuildLaunchArgsOptions {
   osVersion?: string;
   /** Host directory to mount at /data, already resolved. */
   additionalDir?: string;
+  /** Nobody else gets access to the additional directory. */
+  keepPermissions?: boolean;
   /** Append the default server args. False when the user overrides them. */
   includeServerArgs?: boolean;
 }
@@ -180,8 +184,6 @@ export class ContainerConfigParser {
    * Substitute variables in a string with actual values
    */
   private substituteVariables(text: string, context: VariableContext): string {
-    let result = text;
-
     // Replace all placeholders with actual values
     const substitutions: { [key: string]: string } = {
       '{port}': context.port,
@@ -199,18 +201,16 @@ export class ContainerConfigParser {
       '{volume_mount}': context.volumeMount || '',
       '{macAddress}': context.macAddress || '',
       '{podmanNetworkOpts}': context.podmanNetworkOpts || '',
+      '{launchLabel}': context.launchLabel || '',
       '{containerName}':
         context.containerName || this.containerConfig.containerName || ''
     };
 
-    for (const [placeholder, value] of Object.entries(substitutions)) {
-      result = result.replace(
-        new RegExp(placeholder.replace(/[{}]/g, '\\$&'), 'g'),
-        value
-      );
-    }
-
-    return result;
+    // In one pass, so that a path can contain "$&" or "{port}".
+    return text.replace(
+      /\{\w+\}/g,
+      placeholder => substitutions[placeholder] ?? placeholder
+    );
   }
 
   /**
@@ -380,7 +380,8 @@ export class ContainerConfigParser {
         const prelude = this.getTinyrangePrelude(
           context,
           platformType,
-          options.additionalDir
+          // These commands also change the folder on the host.
+          options.keepPermissions ? undefined : options.additionalDir
         );
         if (prelude) {
           args.push(prelude);

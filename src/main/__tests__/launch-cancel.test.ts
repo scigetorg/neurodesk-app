@@ -2,7 +2,8 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 
 const mockChild = Object.assign(new EventEmitter(), {
-  pid: 4242,
+  // No real process group may get a signal from a test.
+  pid: undefined as number | undefined,
   stdin: new PassThrough(),
   stdout: new PassThrough(),
   stderr: new PassThrough(),
@@ -187,6 +188,7 @@ describe('ending a launch', () => {
   });
 
   afterEach(() => {
+    engine.mockImplementation(() => mockChild);
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
@@ -210,6 +212,58 @@ describe('ending a launch', () => {
     await launch;
     await send(EventTypeMain.CancelSessionLaunch);
     expect(titles[titles.length - 1]).toBe('The image download failed');
+  });
+
+  it.each([null, new Error('no engine')])(
+    'closes the session on the way to the welcome page (error: %s)',
+    async error => {
+      const { launch, send, session, titles, views } = await launchInWindow();
+      const { server } = session._server;
+      // The server runs, but its lab page did not load.
+      server._launching = false;
+      session._isLaunching = false;
+      session._contentViewType = 'lab';
+      session._progressViewVisible = true;
+      await send(EventTypeMain.ShowWelcomeView);
+      expect(engine.mock.calls[0][0]).toContain('rm -f');
+      expect(session._progressViewVisible).toBe(true);
+      finishRemoval(error);
+      await launch;
+      await settle();
+      expect(server.stopped).toBe(error === null);
+      expect(session._server).toBeNull();
+      expect(session._contentViewType).toBe('welcome');
+      expect(session._progressViewVisible).toBe(false);
+      expect(views).toHaveLength(1);
+      expect(titles.includes('The session could not be closed')).toBe(
+        error !== null
+      );
+    }
+  );
+
+  it('leaves a failed launch on the first click', async () => {
+    const { launch, send, session, titles } = await launchInWindow();
+    engine.mockImplementation((_command, _options, done) => {
+      done?.(new Error('no engine'), '', '');
+      return mockChild;
+    });
+    mockChild.emit('exit', 1, null);
+    mockChild.emit('close', 1, null);
+    await launch;
+    expect(titles[titles.length - 1]).toContain('Failed to create session');
+    session._progressViewVisible = true;
+    await send(EventTypeMain.ShowWelcomeView);
+    await settle();
+    expect(session._progressViewVisible).toBe(false);
+    expect(titles).not.toContain('The session could not be closed');
+  });
+
+  it('says so when Cancel could not remove the container', async () => {
+    const { launch, send, titles } = await launchInWindow();
+    const cancelling = send(EventTypeMain.CancelSessionLaunch);
+    finishRemoval(new Error('no engine'));
+    await Promise.all([cancelling, launch]);
+    expect(titles[titles.length - 1]).toBe('Failed to create session');
   });
 
   it('opens files in another window while one is starting', async () => {
@@ -284,6 +338,7 @@ describe('ending a launch', () => {
   it('keeps track of the other servers when one cannot be stopped', async () => {
     const factory = new JupyterServerFactory();
     const first = await factory.createServer(options);
+    first.server.info.containerName = 'another-desktop';
     const second = await factory.createServer({ ...options, port: 57024 });
     const stopped = expect(factory.stopServer(first.factoryId)).rejects.toThrow(
       'no engine'
@@ -291,17 +346,66 @@ describe('ending a launch', () => {
     finishRemoval(new Error('no engine'));
     await stopped;
     await settle();
-    await expect(factory.stopServer(first.factoryId)).rejects.toThrow(
-      'Invalid server id'
-    );
+    engine.mockClear();
+    const again = factory.stopServer(first.factoryId);
+    finishRemoval();
+    await expect(again).resolves.toBeUndefined();
     engine.mockClear();
     const other = factory.stopServer(second.factoryId);
     finishRemoval();
     await expect(other).resolves.toBeUndefined();
   });
 
+  it.each([EngineType.Docker, EngineType.Podman])(
+    'removes the container that the launch has marked (%s)',
+    async engineType => {
+      const server = createServer(engineType);
+      const started = expect(server.start()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      const [scriptPath] = (spawn as jest.Mock).mock.calls[0];
+      const labels = fs
+        .readFileSync(scriptPath, 'utf8')
+        .match(/--label sciget-launch-[0-9a-f]{32} /g);
+      expect(labels?.length).toBeGreaterThan(0);
+      const [label] = [...new Set(labels)].map(text => text.split(' ')[1]);
+      const stopped = server.stop();
+      expect(engine.mock.calls[0][0]).toContain(`"label=${label}"`);
+      finishRemoval();
+      await Promise.all([stopped, started]);
+    }
+  );
+
+  it('keeps folder names out of the Windows script file', async () => {
+    const storage = path.join(directory, 'José 日本');
+    fs.mkdirSync(storage);
+    (userSettings.getValue as jest.Mock).mockReturnValue(storage);
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const server = createServer(EngineType.Docker);
+      const started = expect(server.start()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      const [scriptPath, , { env }] = (spawn as jest.Mock).mock.calls[0];
+      const script = fs.readFileSync(scriptPath, 'utf8');
+      expect(script).toMatch(/^[\0-\x7f]*$/);
+      expect(
+        script.replace(/%(SCIGET_TEXT_\d+)%/g, (_, name) => env[name])
+      ).toContain(`"${storage}":/neurodesktop-storage`);
+      const stopped = server.stop();
+      finishRemoval();
+      await Promise.all([stopped, started]);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  });
+
   it('stops only its own TinyRange processes', async () => {
-    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    jest.spyOn(process, 'kill').mockReturnValue(true);
+    mockChild.pid = 4242;
     const server = createServer(EngineType.TinyRange);
     const started = expect(server.start()).rejects.toThrow(
       LaunchCancelledError
@@ -310,7 +414,12 @@ describe('ending a launch', () => {
     await server.stop();
     await started;
     expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(true);
-    expect(kill.mock.calls).toEqual([[-mockChild.pid]]);
-    expect(engine).not.toHaveBeenCalled();
+    mockChild.pid = undefined;
+    expect(engine).toHaveBeenCalledTimes(1);
+    const [command] = engine.mock.calls[0];
+    expect(command).toMatch(/^kill -TERM -- -4242 /);
+    expect(new Set(command.match(/kill -\w+ -- \S+/g))).toEqual(
+      new Set(['TERM', '0', 'KILL'].map(name => `kill -${name} -- -4242`))
+    );
   });
 });

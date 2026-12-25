@@ -4,6 +4,7 @@ commonLaunchArgs:
   - '--privileged'
   - '--user=root'
   - '--name {containerName}'
+  - '--label {launchLabel}'
   - '-e NEURODESKTOP_VERSION={tag}'
   - '-e CVMFS_DISABLE={cvmfsDisable}'
   - '-e GRANT_SUDO=yes'
