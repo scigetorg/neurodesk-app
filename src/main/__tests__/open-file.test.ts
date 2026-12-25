@@ -73,7 +73,9 @@ const answerAtOnce = (_url: unknown, respond: (response: unknown) => void) => {
 };
 
 describe('a session window', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'));
+  const directory = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'))
+  );
 
   const createCatalog = (cache = 'catalog.json') =>
     new ContainerCatalog({
@@ -461,21 +463,26 @@ describe('a session window', () => {
       }
     );
 
-    it.each([
+    (process.platform === 'linux' ? it : it.skip).each([
       ['extra', 0o777],
-      ['shortcut', 0o700]
+      ['shortcut', 0o700],
+      ['shortcut/', 0o700],
+      ['shortcut/.', 0o700],
+      ['shortcut/sub/..', 0o700],
+      ['.', 0o777]
     ])(
       'opens the additional directory %s to all users only if it is no link',
       async (additional, mode) => {
-        for (const folder of ['extra', 'extra/deep']) {
+        fs.mkdirSync(at('extra/deep/sub'), { recursive: true });
+        for (const folder of ['.', 'extra', 'extra/deep']) {
           fs.chmodSync(at(folder), 0o700);
         }
-        useFolders(at('storage'), at(additional));
+        useFolders(at('storage'), `${at()}/${additional}`);
         const { server } = await new JupyterServerFactory().createServer({
           workingDirectory: at('storage')
         });
         await server.started;
-        expect(fs.statSync(at(additional)).mode & 0o777).toBe(mode);
+        expect(fs.statSync(`${at()}/${additional}`).mode & 0o777).toBe(mode);
       }
     );
 
@@ -1154,6 +1161,44 @@ describe('a session window', () => {
         expect(spawn).not.toHaveBeenCalled();
         const next = await factory.createServer(options);
         await expect(next.server.started).resolves.toBe(true);
+      }
+    );
+
+    it.each(['a file', 'a folder'])(
+      'starts nothing for %s that disappears while the launch waits',
+      async what => {
+        const factory = new JupyterServerFactory();
+        const { server } = await factory.createServer(options);
+        await server.started;
+        void server.stop();
+        ((spawn as unknown) as jest.Mock).mockClear();
+        const showMessage = jest
+          .spyOn(dialog, 'showMessageBox')
+          .mockResolvedValue({ response: 0, checkboxChecked: false });
+        const folder = fs.realpathSync(
+          fs.mkdtempSync(path.join(directory, 'chosen-'))
+        );
+        const name = what === 'a file' ? path.join(folder, 'a.ipynb') : folder;
+        if (what === 'a file') {
+          fs.writeFileSync(name, '{}');
+        }
+        const session = createSession(factory);
+        const showWelcome = jest.spyOn(session, '_showWelcomeView');
+        session.handleOpenFilesOrFolders([name]);
+        await settle();
+        expect(session.isLaunching).toBe(true);
+        expect(showMessage).not.toHaveBeenCalled();
+        fs.rmSync(name, { recursive: true });
+        finish(0);
+        await waitFor(() => !session.isLaunching);
+        await settle();
+        expect(showMessage).toHaveBeenCalledTimes(1);
+        expect((showMessage.mock.calls[0] as any)[1].detail).toContain(name);
+        expect(showWelcome).toHaveBeenCalledTimes(1);
+        expect(spawn).not.toHaveBeenCalled();
+        await expect(
+          (await factory.createServer(options)).server.started
+        ).resolves.toBe(true);
       }
     );
 

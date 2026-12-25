@@ -148,7 +148,22 @@ export class SessionWindow implements IDisposable {
     return this._disposed || this._closeRequested;
   }
 
-  private async _createServerForSession(progressView?: ProgressView) {
+  /** Ends a launch that is not wanted any more, or whose choice is gone. */
+  private _checkLaunch(choice?: SessionConfig) {
+    if (this._launchUnwanted) {
+      throw new LaunchCancelledError('The session was closed');
+    }
+    const problem = choice && this._describeUnreachable(choice);
+    if (problem) {
+      this._showUnreachable(problem);
+      throw new LaunchCancelledError(problem);
+    }
+  }
+
+  private async _createServerForSession(
+    progressView?: ProgressView,
+    choice?: SessionConfig
+  ) {
     const engineType = this._wsSettings
       .getValue(SettingType.engineType)
       .toString();
@@ -165,7 +180,7 @@ export class SessionWindow implements IDisposable {
       server = await this.serverFactory.createServer(
         serverOptions,
         progressView,
-        () => this._launchUnwanted
+        () => this._checkLaunch(choice)
       );
       this._server = server;
       await server.server.started;
@@ -225,10 +240,9 @@ export class SessionWindow implements IDisposable {
         } else {
           // Local Lab session - start it
           this._beginLaunch();
-          this._createSessionForLocal(
-            this._sessionConfig.workingDirectory,
-            this._sessionConfig.filesToOpen
-          ).catch(error => this._showSessionFailure(error));
+          this._createSessionForLocal(this._sessionConfig).catch(error =>
+            this._showSessionFailure(error)
+          );
         }
       }
     } else {
@@ -1041,10 +1055,9 @@ export class SessionWindow implements IDisposable {
     this._beginLaunch();
     this._disposeSession()
       .then(() => {
-        this._createSessionForLocal(
-          sessionConfig.workingDirectory,
-          sessionConfig.filesToOpen
-        ).catch(error => this._showSessionFailure(error));
+        this._createSessionForLocal(sessionConfig).catch(error =>
+          this._showSessionFailure(error)
+        );
       })
       .catch(error => this._showSessionFailure(error));
   }
@@ -1083,26 +1096,20 @@ export class SessionWindow implements IDisposable {
       this._beginLaunch();
       this._disposeSession()
         .then(() => {
-          this._createSessionForLocal(
-            sessionConfig.workingDirectory,
-            sessionConfig.filesToOpen
-          ).catch(error => this._showSessionFailure(error));
+          this._createSessionForLocal(sessionConfig).catch(error =>
+            this._showSessionFailure(error)
+          );
         })
         .catch(error => this._showSessionFailure(error));
     }
   }
 
-  private async _createSessionForLocal(
-    workingDirectory?: string,
-    filesToOpen?: string[]
-  ) {
-    if (this._launchUnwanted) {
-      // It was closed while an older session was stopping.
-      throw new LaunchCancelledError('The session was closed');
-    }
-    const resolvedWorkingDirectory = resolveWorkingDirectory(workingDirectory);
+  private async _createSessionForLocal(choice: SessionConfig) {
+    // An older session may have been stopping since the first check.
+    this._checkLaunch(choice);
+    const { filesToOpen } = choice;
     const sessionConfig = SessionConfig.createLocal(
-      resolvedWorkingDirectory,
+      resolveWorkingDirectory(choice.workingDirectory),
       filesToOpen
     );
 
@@ -1112,7 +1119,7 @@ export class SessionWindow implements IDisposable {
 
     this._sessionConfig = sessionConfig;
     try {
-      await this._createServerForSession(this._progressView);
+      await this._createServerForSession(this._progressView, choice);
     } finally {
       this._isLaunching = false;
     }

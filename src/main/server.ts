@@ -726,6 +726,17 @@ function isDirectory(directory: string): boolean {
 }
 
 /**
+ * Whether a path leads to a directory that has another name or place itself,
+ * also when it ends with "/". Links further up do not count.
+ */
+function isLink(directory: string): boolean {
+  const { dir, base } = path.parse(path.resolve(directory));
+  return (
+    path.join(canonicalDirectory(dir), base) !== canonicalDirectory(directory)
+  );
+}
+
+/**
  * The host directories that a desktop can see: its storage folder, and the
  * additional directory if the user has set one.
  */
@@ -839,8 +850,7 @@ function createLaunchScript(
   if (
     additionalDirectory &&
     process.platform === 'linux' &&
-    // The folder behind a link keeps its permissions.
-    fs.lstatSync(configuredMounts[1].hostDirectory).isDirectory() &&
+    !isLink(configuredMounts[1].hostDirectory) &&
     // Other users must not get access to everything in the home directory.
     canonicalDirectory(additionalDirectory) !==
       canonicalDirectory(getUserHomeDir())
@@ -1762,7 +1772,7 @@ export interface IServerFactory {
   createServer: (
     opts?: JupyterServer.IOptions,
     progressView?: ProgressView,
-    isUnwanted?: () => boolean
+    check?: () => void
   ) => Promise<JupyterServerFactory.IFactoryItem>;
 
   /**
@@ -1832,12 +1842,12 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    * server creation.
    *
    * @param opts the Jupyter server options.
-   * @param isUnwanted whether the launch was cancelled while it waited.
+   * @param check throws when the launch must not go on after a wait.
    */
   async createServer(
     opts?: JupyterServer.IOptions,
     progressView?: ProgressView,
-    isUnwanted = () => false
+    check?: () => void
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
@@ -1848,9 +1858,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item.used = true;
     const findConflict = () => {
       // Before it takes the desktop, or another launch would be refused.
-      if (isUnwanted()) {
-        throw new LaunchCancelledError('The session was closed');
-      }
+      check?.();
       return this._findConflict(item.server);
     };
     try {
