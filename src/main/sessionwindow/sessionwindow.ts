@@ -1,7 +1,6 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
-import * as path from 'path';
 import {
   BrowserWindow,
   dialog,
@@ -39,6 +38,7 @@ import {
 import { toJupyterPath } from '../config/containerMounts';
 import {
   DesktopRunningError,
+  findFilesToClear,
   getContainerMounts,
   ImageDownloadError,
   IServerFactory,
@@ -973,7 +973,7 @@ export class SessionWindow implements IDisposable {
     );
     const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
     if (unreachable.length === 0) {
-      return this._describeCleared(chosen, mounts[0].hostDirectory);
+      return this._describeCleared(mounts[0].hostDirectory);
     }
     const folders = mounts.map(({ hostDirectory }) => hostDirectory);
     return (
@@ -983,28 +983,20 @@ export class SessionWindow implements IDisposable {
     );
   }
 
-  /** A TinyRange launch clears this folder before the file could open. */
-  private _describeCleared(
-    chosen: string[],
-    storage: string
-  ): string | undefined {
+  /** A TinyRange launch clears this folder, whatever else is in it. */
+  private _describeCleared(storage: string): string | undefined {
     if (
       userSettings.getValue(SettingType.engineType) !== EngineType.TinyRange
     ) {
       return undefined;
     }
-    // Real paths, as the folders can be links or have another case.
-    const build = {
-      hostDirectory: path.join(storage, 'build'),
-      jupyterFolder: 'build'
-    };
-    const cleared = chosen.filter(file =>
-      /^build\/persist(\/|$)/i.test(toJupyterPath(file, [build]) ?? '')
-    );
-    return cleared.length === 0
+    const files = findFilesToClear(storage);
+    return files.length === 0
       ? undefined
-      : `${cleared.join('\n')}\n\n` +
-          'TinyRange clears this folder at every start. Move or copy it to another folder. Then open it again.';
+      : `${files.slice(0, 10).join('\n')}${
+          files.length > 10 ? '\n…' : ''
+        }\n\n` +
+          'TinyRange deletes this at every start. Move it to another folder. Then open your file or folder again.';
   }
 
   private _showUnreachable(detail: string) {

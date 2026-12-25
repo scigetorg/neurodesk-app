@@ -33,6 +33,7 @@ jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 import { execFile, execFileSync, execSync, spawn } from 'child_process';
 import { BrowserWindow, dialog } from 'electron';
 import { SessionWindowManager } from '../app';
+import { parseArgs } from '../cliargs';
 import { ContainerCatalog } from '../config/containerCatalog';
 import {
   bundledContainerDir,
@@ -287,54 +288,104 @@ describe('a session window', () => {
       }
     );
 
-    it.each([
-      ['storage/build/persist/a.ipynb', EngineType.TinyRange, true],
-      ['storage/build/persist', EngineType.TinyRange, true],
-      ['linked/build/persist/a.ipynb', EngineType.TinyRange, true],
-      ['storage/build/persistent.ipynb', EngineType.TinyRange, false],
-      ['storage/build/persist/a.ipynb', EngineType.Docker, false]
-    ])(
-      'refuses what a TinyRange launch would clear (%s, %s)',
-      (chosen, engine, refused) => {
-        for (const file of [
-          'storage/build/persist/a.ipynb',
-          'storage/build/persistent.ipynb',
-          'extra/disks/persist/a.ipynb'
-        ]) {
-          fs.mkdirSync(path.dirname(at(file)), { recursive: true });
-          fs.writeFileSync(at(file), '{}');
+    describe('with TinyRange, which clears its folder at every start', () => {
+      const persist = (...parts: string[]) =>
+        at('vm', 'build', 'persist', ...parts);
+
+      beforeEach(() => {
+        fs.mkdirSync(at('vm/build'), { recursive: true });
+        fs.writeFileSync(at('vm/a.ipynb'), '{}');
+      });
+
+      afterEach(() => fs.rmSync(at('vm'), { recursive: true }));
+
+      const put = (...names: string[]) => {
+        for (const name of names) {
+          fs.mkdirSync(path.dirname(persist(name)), { recursive: true });
+          fs.writeFileSync(persist(name), '{}');
         }
-        // Another storage folder whose build folder is a link.
-        const linked = chosen.startsWith('linked');
-        if (linked) {
-          fs.mkdirSync(at('linked'), { recursive: true });
-          fs.symlinkSync(at('extra/disks'), at('linked/build'));
-        }
+      };
+
+      async function open(names: string[], engine = EngineType.TinyRange) {
         jest.spyOn(userSettings, 'getValue').mockImplementation(
           (key: SettingType) =>
             ({
               [SettingType.engineType]: engine,
-              [SettingType.neurodesktopStorageDirectory]: at(
-                linked ? 'linked' : 'storage'
-              ),
-              [SettingType.serverArgs]: at('extra')
+              [SettingType.neurodesktopStorageDirectory]: at('vm')
             }[key as string] ?? '')
         );
         const session = createSession();
         session._createSessionForLocal = jest.fn(async () => undefined);
-        session._disposeSession = () => ({
-          then: (next: () => void) => (next(), Promise.resolve())
-        });
-        session.handleOpenFilesOrFolders([at(chosen)]);
-        expect(showMessage).toHaveBeenCalledTimes(refused ? 1 : 0);
-        expect(session._createSessionForLocal).toHaveBeenCalledTimes(
-          refused ? 0 : 1
+        await session.openSession(
+          SessionConfig.createFromArgs({
+            ...parseArgs(names),
+            cwd: at('vm')
+          } as any)
         );
-        expect(showMessage.mock.calls[0]?.[1].detail.includes('clears')).toBe(
-          refused || undefined
-        );
+        await new Promise(resolve => setImmediate(resolve));
+        return {
+          started: session._createSessionForLocal.mock.calls.length > 0,
+          detail: showMessage.mock.calls[0]?.[1].detail
+        };
       }
-    );
+
+      it.each([
+        ['the file itself', ['build/persist/keep.ipynb']],
+        ['the folder', ['build/persist']],
+        ['another file', ['a.ipynb']],
+        ['a file and the folder', ['a.ipynb', 'build/persist']],
+        ['two folders', ['.', 'build/persist']]
+      ])('keeps a file in it when the user opens %s', async (_what, names) => {
+        put('keep.ipynb');
+        const { started, detail } = await open(names);
+        expect(started).toBe(false);
+        expect(detail).toContain(persist('keep.ipynb'));
+      });
+
+      it.each(['folder/keep.ipynb', 'neurodeskHome_persist.img/keep.ipynb'])(
+        'keeps %s',
+        async name => {
+          put(name);
+          expect((await open(['a.ipynb'])).started).toBe(false);
+        }
+      );
+
+      it('keeps the folder when it is a link', async () => {
+        fs.symlinkSync(at('vm'), persist());
+        const { started, detail } = await open(['build/persist/a.ipynb']);
+        expect(started).toBe(false);
+        expect(detail).toContain(persist());
+      });
+
+      it('finds the folder through a linked build folder', async () => {
+        put('keep.ipynb');
+        fs.renameSync(at('vm/build'), at('vm/disks'));
+        fs.symlinkSync(at('vm/disks'), at('vm/build'));
+        expect((await open(['a.ipynb'])).started).toBe(false);
+      });
+
+      it.each([
+        ['no folder', []],
+        [
+          "only TinyRange's own files",
+          [
+            'neurodeskHome_persist.img',
+            '4242.nbd.sock',
+            'runtimeCache/0a1b/kernel'
+          ]
+        ]
+      ])('starts with %s', async (_what, names) => {
+        put(...names);
+        expect(await open(['a.ipynb'])).toEqual({ started: true });
+      });
+
+      it('does not matter to Docker', async () => {
+        put('keep.ipynb');
+        expect(
+          await open(['build/persist/keep.ipynb'], EngineType.Docker)
+        ).toEqual({ started: true });
+      });
+    });
 
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
@@ -366,11 +417,11 @@ describe('a session window', () => {
           session.handleOpenFilesOrFolders(names);
         } else {
           const config = SessionConfig.createFromArgs({
-            _: names,
-            $0: '',
-            cwd: at('storage'),
-            workingDir
-          });
+            ...parseArgs(
+              workingDir ? ['--working-dir', workingDir, ...names] : names
+            ),
+            cwd: at('storage')
+          } as any);
           if (way === 'second start') {
             await session.openSession(config);
           } else {
@@ -402,6 +453,10 @@ describe('a session window', () => {
           ] = 'the wrong file';
         }
         fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
+        for (const name of ['1', '1.0', '16', '0x10']) {
+          fs.writeFileSync(at('storage', name), '{}');
+          lab[`neurodesktop-storage/${name}`] = name;
+        }
         fs.writeFileSync(at('storage/x y#%41.ipynb'), '{}');
         lab['neurodesktop-storage/only-here.ipynb'] = 'the wrong file';
         lab['neurodesktop-storage/x y#%41.ipynb'] = 'an unusual name';
@@ -461,6 +516,8 @@ describe('a session window', () => {
       const relative: Array<[string | undefined, string, string?]> = [
         [undefined, 'a.ipynb', 'storage/a.ipynb'],
         [undefined, './deep/../a.ipynb', 'storage/a.ipynb'],
+        [undefined, '1.0', '1.0'],
+        [undefined, '0x10', '0x10'],
         [undefined, '../extra/a.ipynb', 'extra/a.ipynb'],
         [undefined, 'via/a.ipynb', 'extra/deep/a.ipynb'],
         [undefined, 'via/../a.ipynb', 'extra/a.ipynb'],
@@ -517,6 +574,9 @@ describe('a session window', () => {
             cwd: at('storage'),
             workingDir: undefined
           })
+        ).toBeUndefined();
+        expect(
+          SessionConfig.createLocalForFilesOrFolders([''])
         ).toBeUndefined();
       });
     });

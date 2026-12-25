@@ -1,11 +1,11 @@
 import { app, Menu, MenuItem } from 'electron';
 import log, { LevelOption } from 'electron-log';
-import yargs from 'yargs/yargs';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getAppDir, isDevMode, waitForFunction } from './utils';
 import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
+import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
@@ -104,36 +104,6 @@ async function appReady(): Promise<boolean> {
  * This package fixes the PATH variable
  */
 require('fix-path')();
-
-function parseArgs(argv: string[]) {
-  return yargs(argv)
-    .usage('scigetapp [options] folder/file paths')
-    .example('scigetapp', 'Launch in default working directory')
-    .example('scigetapp .', 'Launch in current directory')
-    .example(
-      'scigetapp /data/nb/test.ipynb',
-      'Launch in /data/nb and open test.ipynb'
-    )
-    .example('scigetapp /data/nb', 'Launch in /data/nb')
-    .example(
-      'scigetapp --working-dir /data/nb test.ipynb sub/test2.ipynb',
-      'Launch in /data/nb and open /data/nb/test.ipynb and /data/nb/sub/test2.ipynb'
-    )
-    .option('working-dir', {
-      describe: 'Working directory',
-      type: 'string'
-    })
-    .option('log-level', {
-      describe: 'Log level',
-      choices: ['error', 'warn', 'info', 'verbose', 'debug'],
-      default: 'info'
-    })
-    .help('h')
-    .alias({
-      h: 'help'
-    })
-    .parseSync();
-}
 
 function getLogLevel(): LevelOption {
   if (isDevMode()) {

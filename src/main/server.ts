@@ -679,6 +679,31 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
+/** What a TinyRange launch would delete, except for TinyRange's own files. */
+export function findFilesToClear(storageDirectory: string): string[] {
+  const folder = path.join(storageDirectory, 'build', 'persist');
+  let entries: fs.Dirent[];
+  try {
+    if (!fs.lstatSync(folder).isDirectory()) {
+      // A link or a file, which the launch would delete too.
+      return [folder];
+    }
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch {
+    // Nothing there, or the launch cannot delete it either.
+    return [];
+  }
+  return entries
+    .filter(entry =>
+      entry.isDirectory()
+        ? entry.name !== 'runtimeCache'
+        : !/^(neurodeskHome_persist\.img|\d+\.nbd\.sock|\.DS_Store)$/.test(
+            entry.name
+          )
+    )
+    .map(entry => path.join(folder, entry.name));
+}
+
 /**
  * The host directories that a desktop can see: its storage folder, and the
  * additional directory if the user has set one.

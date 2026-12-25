@@ -805,12 +805,7 @@ export class WelcomeView {
             event.preventDefault();
             event.stopPropagation();
 
-            const files = [];
-            for (const file of event.dataTransfer.files) {
-              files.push(file.path);
-            }
-
-            window.electronAPI.openDroppedFiles(files);
+            window.electronAPI.openDroppedFiles([...event.dataTransfer.files]);
           });
 
           function handleNewSessionClick(app, imageVersion) {

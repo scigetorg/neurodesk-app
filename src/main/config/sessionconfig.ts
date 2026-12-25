@@ -26,12 +26,10 @@ function absolutePath(name: string, folder: string): string {
       return name;
     }
   }
-  if (path.isAbsolute(name)) {
-    return name;
+  if (process.platform === 'win32') {
+    return path.resolve(folder, name);
   }
-  return process.platform === 'win32'
-    ? path.resolve(folder, name)
-    : `${folder}/${name}`;
+  return path.isAbsolute(name) ? name : `${folder}/${name}`;
 }
 
 /** The real path of a name as given, or undefined when there is none. */
@@ -46,6 +44,14 @@ function realPath(name: string, folder: string): string | undefined {
 function isFile(filePath: string): boolean {
   try {
     return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isFolder(folderPath: string): boolean {
+  try {
+    return fs.statSync(folderPath).isDirectory();
   } catch {
     return false;
   }
@@ -104,10 +110,12 @@ export class SessionConfig {
    * a file or a folder is reported, and never looked up anywhere else.
    */
   private static _createForChoice(
-    names: string[],
+    given: string[],
     folder: string,
     workingDirectory?: string
   ): SessionConfig | undefined {
+    // An empty name would lead to the folder itself.
+    const names = given.filter(Boolean);
     if (names.length === 0 && !workingDirectory) {
       return undefined;
     }
@@ -116,10 +124,9 @@ export class SessionConfig {
     const missing: string[] = [];
     for (const name of names) {
       const found = realPath(name, folder);
-      const stat = found && fs.statSync(found);
-      if (stat && stat.isFile()) {
+      if (found && isFile(found)) {
         files.push(found);
-      } else if (stat && stat.isDirectory()) {
+      } else if (found && isFolder(found)) {
         folders.push(found);
       } else {
         missing.push(absolutePath(name, folder));
@@ -163,7 +170,7 @@ export class SessionConfig {
     }
     const workingDir = String(cliArgs.workingDir);
     const found = realPath(workingDir, cliArgs.cwd);
-    if (found && fs.statSync(found).isDirectory()) {
+    if (found && isFolder(found)) {
       return SessionConfig._createForChoice(names, found, found);
     }
     // Without its folder, a name could lead to another file.
