@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   getAppDir,
+  ignoreProgramsInCurrentFolder,
   isDevMode,
   setupCliSymlinks,
   waitForFunction
@@ -13,6 +14,8 @@ import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
+
+ignoreProgramsInCurrentFolder();
 
 const release = require(path.join(__dirname, '..', 'package.json')).version;
 
