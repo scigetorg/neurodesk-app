@@ -7,6 +7,6 @@ set "app_dir=%~dp0"
 exit /b
 
 :start
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 call :find_dir
 "%app_dir%ScigetApp.exe" %*
