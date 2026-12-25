@@ -15,12 +15,11 @@ import { IDisposable } from './tokens';
 import {
   createDirectory,
   describeRefusedDirectory,
+  dropParentSteps,
   expandHome,
   findAdditionalDirectory,
-  findDirectory,
   getFreePort,
   getUserDataDir,
-  hasParentStep,
   holdsHome,
   redactUrlForLog
 } from './utils';
@@ -803,24 +802,16 @@ export function prepareStorageDirectory(options: {
   );
 }
 
-/**
- * The storage folder that the user chose. "link/.." can mean two folders: the
- * engines drop it before they follow the link, the system does so afterwards.
- * Such a path is used only if both are the same folder.
- */
+/** The storage folder that the user chose. Its path must be clear. */
 function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
-  if (!hasParentStep(folder)) {
-    return folder;
-  }
-  const normalized = path.normalize(folder);
-  const found = findDirectory(folder);
-  if (!found || found !== findDirectory(normalized)) {
+  const clear = folder && dropParentSteps(folder);
+  if (folder && !clear) {
     throw new Error(
       `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
     );
   }
-  return normalized;
+  return clear;
 }
 
 /** Whether the launch script can hand a folder with this name to the engine. */
@@ -925,6 +916,9 @@ export function buildLaunchEnv(
   };
 }
 
+/** Names that earlier versions replaced in a storage setting too. */
+const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
+
 /**
  * Resolve the host-side inputs (settings, paths, OS probing), hand them to
  * generateLaunchScript and write the result to a temp file.
@@ -966,6 +960,12 @@ function createLaunchScript(
         process.platform,
         parser.getDefaultStorageMount()
       );
+  const placeholder = PLACEHOLDER.exec(customStorageDirectory)?.[0];
+  if (placeholder) {
+    throw new Error(
+      `The storage directory "${customStorageDirectory}" can't be used because of the text ${placeholder} in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this text, or leave the field empty for the default folder.`
+    );
+  }
   // Before the old container is removed.
   validateHostPath(storageDirectory, process.platform, 'storage directory');
   const env = engineEnv(serverInfo.serverEnvVars);

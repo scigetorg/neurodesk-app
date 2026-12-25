@@ -36,7 +36,10 @@ export function getUserHomeDir(): string {
 
 /** Replace a "~" at the start, as a shell does. */
 export function expandHome(folder: string): string {
-  return folder.replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
+  return folder.replace(
+    process.platform === 'win32' ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/,
+    () => getUserHomeDir()
+  );
 }
 
 /** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */
@@ -66,6 +69,49 @@ export function findDirectory(setting: string): string {
     return isSame && fs.statSync(found).isDirectory() ? found : '';
   } catch {
     return '';
+  }
+}
+
+/**
+ * The folder without "..", or '' if it isn't clear which one is meant: for
+ * "link/.." the engines drop both, the system follows the link first. A step
+ * that doesn't exist yet can be no link.
+ */
+export function dropParentSteps(folder: string): string {
+  if (!hasParentStep(folder)) {
+    return folder;
+  }
+  if (!path.isAbsolute(folder)) {
+    return '';
+  }
+  if (process.platform === 'win32') {
+    return path.normalize(folder);
+  }
+  let clean = '/';
+  for (const step of folder.split('/')) {
+    if (step !== '..') {
+      clean = path.join(clean, step);
+      continue;
+    }
+    const parent = path.dirname(clean);
+    const found = findDirectory(parent);
+    if (
+      !isMissing(clean) &&
+      (!found || findDirectory(`${clean}/..`) !== found)
+    ) {
+      return '';
+    }
+    clean = parent;
+  }
+  return clean;
+}
+
+function isMissing(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
   }
 }
 

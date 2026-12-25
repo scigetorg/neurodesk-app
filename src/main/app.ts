@@ -18,10 +18,10 @@ import * as fs from 'fs';
 import {
   clearSession,
   customRelaunch,
+  dropParentSteps,
   expandHome,
   findDirectory,
   getUserDataDir,
-  hasParentStep,
   isAllowedHttpUrl,
   isDarkTheme,
   isSameServerOrigin
@@ -37,6 +37,7 @@ import {
   CtrlWBehavior,
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
+  EngineType,
   isValidCtrlWBehavior,
   isValidCvmfsMode,
   isValidEngineType,
@@ -302,15 +303,19 @@ export function getNeurodesktopStoragePath(): string {
   );
 }
 
-function createNeurodesktopStorage() {
-  // The launch creates the default folder, because its mode depends on the
-  // engine.
-  if (!userSettings.getValue(SettingType.neurodesktopStorageDirectory)) {
+export function createNeurodesktopStorage() {
+  // With Docker and Podman the launch creates the default folder, because its
+  // mode depends on the engine. CrumbleCracker needs it earlier: if it is also
+  // the working directory, it decides which home folder the desktop gets.
+  const engine = userSettings.getValue(SettingType.engineType);
+  if (
+    !userSettings.getValue(SettingType.neurodesktopStorageDirectory) &&
+    (engine === EngineType.Docker || engine === EngineType.Podman)
+  ) {
     return;
   }
-  const storagePath = getNeurodesktopStoragePath();
-  // mkdirSync() drops "link/..", and so would create another folder.
-  if (!hasParentStep(storagePath) && !fs.existsSync(storagePath)) {
+  const storagePath = dropParentSteps(getNeurodesktopStoragePath());
+  if (storagePath && !fs.existsSync(storagePath)) {
     try {
       fs.mkdirSync(storagePath, { recursive: true });
     } catch (error) {

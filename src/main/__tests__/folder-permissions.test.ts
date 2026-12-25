@@ -16,6 +16,7 @@ jest.mock('os', () => ({
   homedir: jest.fn(() => '/nonexistent')
 }));
 
+jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
 
 import { execFile, execFileSync, execSync, spawn } from 'child_process';
@@ -31,6 +32,7 @@ import {
   userSettings,
   WorkspaceSettings
 } from '../config/settings';
+import { createNeurodesktopStorage } from '../app';
 import { showNotice } from '../noticedialog/noticedialog';
 import { JupyterServer } from '../server';
 import { createDirectory, hasParentStep } from '../utils';
@@ -251,12 +253,35 @@ onLinux('folders of a launch', () => {
       expect(script).toContain(`"${at('project')}":/neurodesktop-storage`);
     });
 
+    it('refuses a storage path in which older versions replaced a part', async () => {
+      (execFileSync as jest.Mock).mockClear();
+      await expect(
+        launch(engine, { storage: at('{storageMount}') })
+      ).rejects.toThrow('because of the text {storageMount}');
+      const calls = (execFileSync as jest.Mock).mock.calls;
+      expect(calls.filter(call => call.flat().includes('rm'))).toEqual([]);
+    });
+
+    it.each(['project/../new', 'gone/../new', 'project/private/../../new'])(
+      'uses the new storage folder %s',
+      async storage => {
+        await launch(engine, { storage: `${home}/${storage}` });
+        expect(script.replace(/"/g, '')).toContain(
+          `${at('new')}:/neurodesktop-storage`
+        );
+      }
+    );
+
     it('uses a storage path with ".." only if its folder is clear', async () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
       }
       (execSync as jest.Mock).mockClear();
-      for (const storage of [`${at('deep')}/..`, `${at('gone')}/../gone`]) {
+      for (const storage of [
+        `${at('deep')}/..`,
+        `${at('gone')}/../deep/../new`,
+        `${at('project/notes.txt')}/../new`
+      ]) {
         await expect(launch(engine, { storage })).rejects.toThrow(
           "can't be used"
         );
@@ -300,6 +325,27 @@ onLinux('folders of a launch', () => {
         expect(told()).toContain(`chmod o+rwx -- '${at('project')}'`);
       }
     });
+  });
+});
+
+onLinux('the default storage folder at the start of the app', () => {
+  it.each([
+    ['crumblecracker', true],
+    ['docker', false],
+    ['podman', false]
+  ])('with %s: exists is %s', (engine, exists) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'folders-'));
+    jest.spyOn(app, 'getPath').mockReturnValue(home);
+    (os.homedir as jest.Mock).mockReturnValue(home);
+    jest
+      .spyOn(userSettings, 'getValue')
+      .mockImplementation((key: any): any =>
+        key === SettingType.engineType ? engine : ''
+      );
+    createNeurodesktopStorage();
+    expect(fs.existsSync(path.join(home, 'neurodesktop-storage'))).toBe(exists);
+    jest.restoreAllMocks();
+    fs.rmSync(home, { recursive: true });
   });
 });
 
