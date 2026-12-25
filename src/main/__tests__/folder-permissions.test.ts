@@ -172,6 +172,17 @@ onLinux('folders of a launch', () => {
       expect(told()).toContain('would share your whole home folder');
     });
 
+    it('does not advise to open the home folder', async () => {
+      await launch(engine, { storage: at('home-link') });
+      expect(mode('')).toBe('700');
+      const isTold = ['rootless docker', 'podman'].includes(engine);
+      expect(showNotice).toHaveBeenCalledTimes(isTold ? 1 : 0);
+      if (isTold) {
+        expect(told()).toContain('should stay private');
+        expect(told()).not.toContain('chmod');
+      }
+    });
+
     it('keeps all permissions of a storage folder that the user chose', async () => {
       await launch(engine, { storage: at('project') });
       expect(allModes()).toEqual(['700', '700', '700', '700', '600']);

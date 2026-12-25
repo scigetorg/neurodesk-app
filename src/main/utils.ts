@@ -71,7 +71,7 @@ function folderId(folder: string): string {
 }
 
 /** Whether the folder is the home folder or holds it, under any name. */
-function holdsHome(folder: string): boolean {
+export function holdsHome(folder: string): boolean {
   const id = folderId(folder);
   const home = getUserHomeDir();
   let parent = findDirectory(home) || home;

@@ -29,6 +29,7 @@ export function showNotice(title: string, messages: string[]): void {
           .notice {
             margin: 10px 0;
             overflow-wrap: anywhere;
+            white-space: pre-wrap;
             -webkit-user-select: text;
             user-select: text;
           }

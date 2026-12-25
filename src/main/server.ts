@@ -20,6 +20,7 @@ import {
   findDirectory,
   getFreePort,
   getUserDataDir,
+  holdsHome,
   redactUrlForLog
 } from './utils';
 
@@ -840,7 +841,11 @@ function isOpenToEveryone(folder: string): boolean {
 }
 
 function describeClosedFolder(folder: string, engineType: EngineType): string {
-  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
+  const problem = `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user.`;
+  if (holdsHome(folder)) {
+    return `${problem} Your home folder should stay private, so please choose another storage directory in the settings, or leave it empty for the default one.`;
+  }
+  return `${problem} The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
 }
