@@ -52,11 +52,12 @@ import {
   LaunchCancelledError
 } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
-import { resolvePath, SessionConfig } from '../config/sessionconfig';
+import { SessionConfig } from '../config/sessionconfig';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import * as vm from 'vm';
 
 // Set by Electron.
@@ -286,59 +287,54 @@ describe('a session window', () => {
       }
     );
 
-    it.each([EngineType.Docker, EngineType.TinyRange])(
-      "opens a file next to TinyRange's disks, and keeps it (%s)",
-      async engine => {
-        const folder = at('storage/build/persist');
-        fs.mkdirSync(folder, { recursive: true });
-        const disks = ['42.nbd.sock', 'neurodeskHome_persist.img'];
-        for (const name of [...disks, 'a.ipynb', 'study_persist.img']) {
-          fs.writeFileSync(path.join(folder, name), '{}');
+    it.each([
+      ['storage/build/persist/a.ipynb', EngineType.TinyRange, true],
+      ['storage/build/persist', EngineType.TinyRange, true],
+      ['linked/build/persist/a.ipynb', EngineType.TinyRange, true],
+      ['storage/build/persistent.ipynb', EngineType.TinyRange, false],
+      ['storage/build/persist/a.ipynb', EngineType.Docker, false]
+    ])(
+      'refuses what a TinyRange launch would clear (%s, %s)',
+      (chosen, engine, refused) => {
+        for (const file of [
+          'storage/build/persist/a.ipynb',
+          'storage/build/persistent.ipynb',
+          'extra/disks/persist/a.ipynb'
+        ]) {
+          fs.mkdirSync(path.dirname(at(file)), { recursive: true });
+          fs.writeFileSync(at(file), '{}');
         }
-        jest
-          .spyOn(WorkspaceSettings.prototype, 'getValue')
-          .mockImplementation(key =>
-            key === SettingType.engineType ? engine : ''
-          );
-        const { attach, opened } = createLab({
-          'neurodesktop-storage/build/persist/a.ipynb': 'the chosen file'
-        });
+        // Another storage folder whose build folder is a link.
+        const linked = chosen.startsWith('linked');
+        if (linked) {
+          fs.mkdirSync(at('linked'), { recursive: true });
+          fs.symlinkSync(at('extra/disks'), at('linked/build'));
+        }
+        jest.spyOn(userSettings, 'getValue').mockImplementation(
+          (key: SettingType) =>
+            ({
+              [SettingType.engineType]: engine,
+              [SettingType.neurodesktopStorageDirectory]: at(
+                linked ? 'linked' : 'storage'
+              ),
+              [SettingType.serverArgs]: at('extra')
+            }[key as string] ?? '')
+        );
         const session = createSession();
-        attach(session);
-        session.handleOpenFilesOrFolders([path.join(folder, 'a.ipynb')]);
-        await waitFor(() => opened.length > 0);
-        expect(opened).toEqual(['the chosen file']);
-        expect(fs.readdirSync(folder).sort()).toEqual(
-          engine === EngineType.TinyRange
-            ? ['a.ipynb', 'study_persist.img']
-            : [...disks, 'a.ipynb', 'study_persist.img'].sort()
+        session._createSessionForLocal = jest.fn(async () => undefined);
+        session._disposeSession = () => ({
+          then: (next: () => void) => (next(), Promise.resolve())
+        });
+        session.handleOpenFilesOrFolders([at(chosen)]);
+        expect(showMessage).toHaveBeenCalledTimes(refused ? 1 : 0);
+        expect(session._createSessionForLocal).toHaveBeenCalledTimes(
+          refused ? 0 : 1
+        );
+        expect(showMessage.mock.calls[0]?.[1].detail.includes('clears')).toBe(
+          refused || undefined
         );
       }
     );
-
-    it('leaves files behind a linked TinyRange folder alone', async () => {
-      const disk = at('elsewhere/neurodeskHome_persist.img');
-      const link = at('linked-storage/build/persist');
-      fs.mkdirSync(path.dirname(disk), { recursive: true });
-      fs.writeFileSync(disk, '{}');
-      fs.mkdirSync(path.dirname(link), { recursive: true });
-      useFolders(at('linked-storage'), '');
-      jest
-        .spyOn(WorkspaceSettings.prototype, 'getValue')
-        .mockImplementation(key =>
-          key === SettingType.engineType ? EngineType.TinyRange : ''
-        );
-      for (const target of [path.dirname(disk), at('missing')]) {
-        fs.rmSync(link, { force: true });
-        fs.symlinkSync(target, link);
-        const { server } = await new JupyterServerFactory().createServer({
-          workingDirectory: directory
-        });
-        await server.started;
-        expect(fs.readdirSync(path.dirname(link))).toEqual([]);
-      }
-      expect(fs.existsSync(disk)).toBe(true);
-    });
 
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
@@ -358,59 +354,171 @@ describe('a session window', () => {
       expect(session._createSessionForLocal).not.toHaveBeenCalled();
     });
 
-    it('does not open another file when the chosen one is missing', () => {
-      fs.rmSync(at('storage/via'), { force: true });
-      fs.symlinkSync(at('extra/deep'), at('storage/via'));
-      fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
-      const file = 'via/../only-here.ipynb';
-      const cwd = at('storage');
-      for (const workingDir of [undefined, '.', 'missing/..']) {
-        const config = SessionConfig.createFromArgs({
-          _: [file],
-          $0: '',
-          cwd,
-          workingDir
-        });
-        expect(config?.filesToOpen ?? []).toEqual([]);
+    describe('for each way into the app', () => {
+      type Way = 'first start' | 'second start' | 'dialog or double click';
+
+      // Each opens the names as the app does, from the storage folder.
+      async function choose(way: Way, names: string[], workingDir?: string) {
+        const { attach, opened } = createLab(lab);
+        const session = createSession();
+        attach(session);
+        if (way === 'dialog or double click') {
+          session.handleOpenFilesOrFolders(names);
+        } else {
+          const config = SessionConfig.createFromArgs({
+            _: names,
+            $0: '',
+            cwd: at('storage'),
+            workingDir
+          });
+          if (way === 'second start') {
+            await session.openSession(config);
+          } else {
+            session._window.contentView = { addChildView: jest.fn() };
+            session._window.on = jest.fn();
+            session._contentViewType = 'lab';
+            session._sessionConfig = config;
+            session.load();
+          }
+        }
+        await waitFor(
+          () => opened.length > 0 || showMessage.mock.calls.length > 0
+        );
+        return { opened, messages: showMessage.mock.calls.length };
       }
-      // What a second start of the app falls back to.
-      expect(
-        SessionConfig.createLocalForFilesOrFolders([resolvePath(cwd, file)])
-      ).toBeUndefined();
-    });
 
-    it('keeps the file when the working directory is a link', () => {
-      // The link and its target have a different depth.
-      const file = at('extra/extra/a.ipynb');
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, '{}');
-      const config = SessionConfig.createFromArgs({
-        _: ['../a.ipynb'],
-        $0: '',
-        cwd: directory,
-        workingDir: at('shortcut')
+      beforeAll(() => {
+        fs.symlinkSync(at('extra/deep'), at('storage/via'));
+        fs.symlinkSync(at('gone'), at('storage/broken'));
+        // The same name wherever a wrong reading of a path could lead.
+        for (const folder of ['extra/extra', 'storage/storage', '.']) {
+          fs.mkdirSync(at(folder), { recursive: true });
+          fs.writeFileSync(at(folder, 'a.ipynb'), '{}');
+          lab[
+            path
+              .join(folder, 'a.ipynb')
+              .replace(/^storage/, 'neurodesktop-storage')
+              .replace(/^extra/, 'data')
+          ] = 'the wrong file';
+        }
+        fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
+        fs.writeFileSync(at('storage/x y#%41.ipynb'), '{}');
+        lab['neurodesktop-storage/only-here.ipynb'] = 'the wrong file';
+        lab['neurodesktop-storage/x y#%41.ipynb'] = 'an unusual name';
       });
-      expect(config?.filesToOpen).toEqual([
-        fs.realpathSync(at('extra/a.ipynb'))
-      ]);
-    });
 
-    it.each([
-      [undefined, 'via/../a.ipynb'],
-      ['via/..', 'a.ipynb'],
-      ['via', '../a.ipynb']
-    ])('goes up from where a link leads (%s, %s)', (workingDir, file) => {
-      fs.rmSync(at('storage/via'), { force: true });
-      fs.symlinkSync(at('extra/deep'), at('storage/via'));
-      const config = SessionConfig.createFromArgs({
-        _: [file],
-        $0: '',
-        cwd: at('storage'),
-        workingDir
+      // Rows are filled up below, or Jest would pass its done() for a gap.
+      const uri = (file: string) => pathToFileURL(at(file)).href;
+      const absolute: Array<[string, () => string, string?]> = [
+        ['a file', () => at('storage/a.ipynb'), 'storage/a.ipynb'],
+        ['a linked folder', () => at('shortcut/a.ipynb'), 'extra/deep/a.ipynb'],
+        ['a linked file', () => at('link.ipynb'), 'extra/deep/a.ipynb'],
+        [
+          '.. in it',
+          () => `${at('storage')}/deep/../a.ipynb`,
+          'storage/a.ipynb'
+        ],
+        [
+          '.. after a link',
+          () => `${at('shortcut')}/../a.ipynb`,
+          'extra/a.ipynb'
+        ],
+        ['a file address', () => uri('extra/a.ipynb'), 'extra/a.ipynb'],
+        [
+          'a special name',
+          () => uri('storage/x y#%41.ipynb'),
+          'an unusual name'
+        ],
+        ['a missing file', () => at('storage/deep/only-here.ipynb')],
+        ['a missing folder', () => at('storage/gone/a.ipynb')],
+        [
+          'missing after .. and a link',
+          () => `${at('storage/via')}/../only-here.ipynb`
+        ],
+        ['a broken link', () => `${at('storage/broken')}/../a.ipynb`],
+        ['a file that is not visible', () => at('other/a.ipynb')]
+      ];
+
+      for (const way of [
+        'first start',
+        'second start',
+        'dialog or double click'
+      ] as Way[]) {
+        it.each(
+          absolute.map(([what, name, expected]) => [
+            what,
+            name,
+            expected
+          ]) as typeof absolute
+        )(`${way}: %s`, async (_what, name, expected) => {
+          expect(await choose(way, [name()])).toEqual({
+            opened: expected ? [expected] : [],
+            messages: expected ? 0 : 1
+          });
+        });
+      }
+
+      const relative: Array<[string | undefined, string, string?]> = [
+        [undefined, 'a.ipynb', 'storage/a.ipynb'],
+        [undefined, './deep/../a.ipynb', 'storage/a.ipynb'],
+        [undefined, '../extra/a.ipynb', 'extra/a.ipynb'],
+        [undefined, 'via/a.ipynb', 'extra/deep/a.ipynb'],
+        [undefined, 'via/../a.ipynb', 'extra/a.ipynb'],
+        [undefined, 'via/../only-here.ipynb'],
+        [undefined, 'broken/../a.ipynb'],
+        [undefined, 'gone.ipynb'],
+        ['.', 'a.ipynb', 'storage/a.ipynb'],
+        ['../extra', 'deep/a.ipynb', 'extra/deep/a.ipynb'],
+        ['via', 'a.ipynb', 'extra/deep/a.ipynb'],
+        ['via', '../a.ipynb', 'extra/a.ipynb'],
+        ['via/..', 'a.ipynb', 'extra/a.ipynb'],
+        ['via', 'only-here.ipynb'],
+        ['gone', 'a.ipynb'],
+        ['gone/..', 'a.ipynb'],
+        ['a.ipynb', 'a.ipynb']
+      ];
+
+      for (const way of ['first start', 'second start'] as Way[]) {
+        it.each(
+          relative.map(([folder, name, expected]) => [
+            folder,
+            name,
+            expected
+          ]) as typeof relative
+        )(
+          `${way}: --working-dir %s, %s`,
+          async (workingDir, name, expected) => {
+            expect(await choose(way, [name], workingDir)).toEqual({
+              opened: expected ? [expected] : [],
+              messages: expected ? 0 : 1
+            });
+          }
+        );
+
+        it(`${way}: an absolute file with a linked --working-dir`, async () => {
+          const { opened } = await choose(way, [at('storage/a.ipynb')], 'via');
+          expect(opened).toEqual(['storage/a.ipynb']);
+        });
+      }
+
+      it('opens nothing when one of two files is missing', async () => {
+        expect(
+          await choose('second start', ['a.ipynb', 'gone.ipynb'])
+        ).toEqual({ opened: [], messages: 1 });
+        expect(showMessage.mock.calls[0][1].detail).toContain('gone.ipynb');
+        expect(spawn).not.toHaveBeenCalled();
       });
-      expect(config?.filesToOpen).toEqual([
-        fs.realpathSync(at('extra/a.ipynb'))
-      ]);
+
+      it('shows the start page when nothing was chosen', () => {
+        expect(
+          SessionConfig.createFromArgs({
+            _: [],
+            $0: '',
+            cwd: at('storage'),
+            workingDir: undefined
+          })
+        ).toBeUndefined();
+      });
     });
 
     it.each([

@@ -1,6 +1,7 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
+import * as path from 'path';
 import {
   BrowserWindow,
   dialog,
@@ -208,10 +209,7 @@ export class SessionWindow implements IDisposable {
           this._sessionConfig.partition
         );
       } else {
-        const problem = this._describeUnreachable(
-          this._sessionConfig,
-          this._sessionConfig.isFromCommandLine
-        );
+        const problem = this._describeUnreachable(this._sessionConfig);
         if (problem) {
           this._showWelcomeView();
           this._showUnreachable(problem);
@@ -949,15 +947,18 @@ export class SessionWindow implements IDisposable {
   }
 
   /** Say why the default desktop cannot open the chosen files or folder. */
-  private _describeUnreachable(
-    config: SessionConfig,
-    isChosen: boolean
-  ): string | undefined {
+  private _describeUnreachable(config: SessionConfig): string | undefined {
+    if (config.missing.length > 0) {
+      return (
+        `${config.missing.join('\n')}\n\n` +
+        'This does not exist, or the app cannot read it.'
+      );
+    }
     const defaultFolder = userSettings.resolvedWorkingDirectory;
     const folder = config.workingDirectory || defaultFolder;
     const chosen = (config.filesToOpen.length > 0
       ? config.filesToOpen
-      : isChosen || folder !== defaultFolder
+      : config.isChosen || folder !== defaultFolder
       ? [folder]
       : []
     ).filter(file => fs.existsSync(file));
@@ -972,7 +973,7 @@ export class SessionWindow implements IDisposable {
     );
     const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
     if (unreachable.length === 0) {
-      return undefined;
+      return this._describeCleared(chosen, mounts[0].hostDirectory);
     }
     const folders = mounts.map(({ hostDirectory }) => hostDirectory);
     return (
@@ -980,6 +981,30 @@ export class SessionWindow implements IDisposable {
       `The desktop only sees these folders:\n${folders.join('\n')}\n\n` +
       'Move or copy it there, or choose its folder as the "Additional working directory" in the settings. Then open it again.'
     );
+  }
+
+  /** A TinyRange launch clears this folder before the file could open. */
+  private _describeCleared(
+    chosen: string[],
+    storage: string
+  ): string | undefined {
+    if (
+      userSettings.getValue(SettingType.engineType) !== EngineType.TinyRange
+    ) {
+      return undefined;
+    }
+    // Real paths, as the folders can be links or have another case.
+    const build = {
+      hostDirectory: path.join(storage, 'build'),
+      jupyterFolder: 'build'
+    };
+    const cleared = chosen.filter(file =>
+      /^build\/persist(\/|$)/i.test(toJupyterPath(file, [build]) ?? '')
+    );
+    return cleared.length === 0
+      ? undefined
+      : `${cleared.join('\n')}\n\n` +
+          'TinyRange clears this folder at every start. Move or copy it to another folder. Then open it again.';
   }
 
   private _showUnreachable(detail: string) {
@@ -991,7 +1016,7 @@ export class SessionWindow implements IDisposable {
   }
 
   async openSession(sessionConfig: SessionConfig) {
-    const problem = this._describeUnreachable(sessionConfig, true);
+    const problem = this._describeUnreachable(sessionConfig);
     if (problem) {
       this._showUnreachable(problem);
       return;
@@ -1030,7 +1055,7 @@ export class SessionWindow implements IDisposable {
       fileOrFolders
     );
     if (sessionConfig) {
-      const problem = this._describeUnreachable(sessionConfig, true);
+      const problem = this._describeUnreachable(sessionConfig);
       if (problem) {
         this._showUnreachable(problem);
         return;
