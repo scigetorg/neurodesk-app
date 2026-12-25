@@ -12,18 +12,23 @@ import {
 } from './settings';
 import { ICLIArguments } from '../tokens';
 
-/** path.resolve(), but ".." after a link leads where the system goes. */
-function resolvePath(folder: string, filePath: string): string {
-  if (filePath.split(/[\\/]/).includes('..')) {
-    try {
-      return fs.realpathSync.native(
-        path.isAbsolute(filePath) ? filePath : folder + path.sep + filePath
-      );
-    } catch {
-      // It does not exist.
-    }
+/**
+ * path.resolve(), but ".." after a link leads where the system goes. On
+ * Windows, the system itself removes ".." first.
+ */
+export function resolvePath(folder: string, filePath: string): string {
+  if (process.platform === 'win32' || !filePath.split('/').includes('..')) {
+    return path.resolve(folder, filePath);
   }
-  return path.resolve(folder, filePath);
+  const fullPath = path.isAbsolute(filePath)
+    ? filePath
+    : `${path.resolve(folder)}/${filePath}`;
+  try {
+    return fs.realpathSync.native(fullPath);
+  } catch {
+    // Missing. path.resolve() could lead to another file that exists.
+    return fullPath;
+  }
 }
 
 export class SessionConfig {
@@ -132,8 +137,7 @@ export class SessionConfig {
           if (workingDir) {
             filePath = resolvePath(workingDir as string, filePath.toString());
             if (fs.existsSync(filePath)) {
-              const relPath = path.relative(workingDir as string, filePath);
-              fileOrFolders.push(relPath);
+              fileOrFolders.push(filePath);
             }
           } else {
             filePath = resolvePath(cliArgs.cwd, filePath.toString());

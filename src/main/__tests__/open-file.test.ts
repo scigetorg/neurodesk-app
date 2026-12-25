@@ -52,7 +52,7 @@ import {
   LaunchCancelledError
 } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
-import { SessionConfig } from '../config/sessionconfig';
+import { resolvePath, SessionConfig } from '../config/sessionconfig';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
@@ -291,7 +291,8 @@ describe('a session window', () => {
       async engine => {
         const folder = at('storage/build/persist');
         fs.mkdirSync(folder, { recursive: true });
-        for (const name of ['a.ipynb', 'home_persist.img', '42.nbd.sock']) {
+        const disks = ['42.nbd.sock', 'neurodeskHome_persist.img'];
+        for (const name of [...disks, 'a.ipynb', 'study_persist.img']) {
           fs.writeFileSync(path.join(folder, name), '{}');
         }
         jest
@@ -309,11 +310,35 @@ describe('a session window', () => {
         expect(opened).toEqual(['the chosen file']);
         expect(fs.readdirSync(folder).sort()).toEqual(
           engine === EngineType.TinyRange
-            ? ['a.ipynb']
-            : ['42.nbd.sock', 'a.ipynb', 'home_persist.img']
+            ? ['a.ipynb', 'study_persist.img']
+            : [...disks, 'a.ipynb', 'study_persist.img'].sort()
         );
       }
     );
+
+    it('leaves files behind a linked TinyRange folder alone', async () => {
+      const disk = at('elsewhere/neurodeskHome_persist.img');
+      const link = at('linked-storage/build/persist');
+      fs.mkdirSync(path.dirname(disk), { recursive: true });
+      fs.writeFileSync(disk, '{}');
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      useFolders(at('linked-storage'), '');
+      jest
+        .spyOn(WorkspaceSettings.prototype, 'getValue')
+        .mockImplementation(key =>
+          key === SettingType.engineType ? EngineType.TinyRange : ''
+        );
+      for (const target of [path.dirname(disk), at('missing')]) {
+        fs.rmSync(link, { force: true });
+        fs.symlinkSync(target, link);
+        const { server } = await new JupyterServerFactory().createServer({
+          workingDirectory: directory
+        });
+        await server.started;
+        expect(fs.readdirSync(path.dirname(link))).toEqual([]);
+      }
+      expect(fs.existsSync(disk)).toBe(true);
+    });
 
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
@@ -331,6 +356,43 @@ describe('a session window', () => {
       session.load();
       expect(showMessage.mock.calls[0]?.[1].detail).toContain(at('other'));
       expect(session._createSessionForLocal).not.toHaveBeenCalled();
+    });
+
+    it('does not open another file when the chosen one is missing', () => {
+      fs.rmSync(at('storage/via'), { force: true });
+      fs.symlinkSync(at('extra/deep'), at('storage/via'));
+      fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
+      const file = 'via/../only-here.ipynb';
+      const cwd = at('storage');
+      for (const workingDir of [undefined, '.', 'missing/..']) {
+        const config = SessionConfig.createFromArgs({
+          _: [file],
+          $0: '',
+          cwd,
+          workingDir
+        });
+        expect(config?.filesToOpen ?? []).toEqual([]);
+      }
+      // What a second start of the app falls back to.
+      expect(
+        SessionConfig.createLocalForFilesOrFolders([resolvePath(cwd, file)])
+      ).toBeUndefined();
+    });
+
+    it('keeps the file when the working directory is a link', () => {
+      // The link and its target have a different depth.
+      const file = at('extra/extra/a.ipynb');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      const config = SessionConfig.createFromArgs({
+        _: ['../a.ipynb'],
+        $0: '',
+        cwd: directory,
+        workingDir: at('shortcut')
+      });
+      expect(config?.filesToOpen).toEqual([
+        fs.realpathSync(at('extra/a.ipynb'))
+      ]);
     });
 
     it.each([

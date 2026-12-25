@@ -7,7 +7,7 @@ import { getAppDir, isDevMode, waitForFunction } from './utils';
 import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
 import { ICLIArguments } from './tokens';
-import { SessionConfig } from './config/sessionconfig';
+import { resolvePath, SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
 
 const release = require(path.join(__dirname, '..', 'package.json')).version;
@@ -344,7 +344,7 @@ function handleMultipleAppInstances(): Promise<void> {
           } else if (cliArgs._ && cliArgs._.length > 0) {
             // Handle file paths passed directly (e.g., from file manager)
             const filePaths = cliArgs._.map((f: string) =>
-              path.isAbsolute(f) ? f : path.resolve(cwd, f)
+              resolvePath(cwd, String(f))
             );
             jupyterApp.handleOpenFilesOrFolders(filePaths);
           } else {

@@ -758,15 +758,25 @@ function createLaunchScript(
   }
 
   if (isTinyRange) {
-    // Only what TinyRange made: the user can keep notebooks in this folder.
-    const persistDir = path.join(storageDirectory, 'build', 'persist');
-    if (fs.existsSync(persistDir)) {
-      for (const name of fs.readdirSync(persistDir)) {
-        if (/_persist\.img$|^\d+\.nbd\.sock$/.test(name)) {
-          fs.rmSync(path.join(persistDir, name), { force: true });
+    // Only what TinyRange made: the user can keep files in this folder. The
+    // disk has the name of the volume in baseContainerConfig.yml.
+    const buildDir = path.join(storageDirectory, 'build');
+    const persistDir = path.join(buildDir, 'persist');
+    if (fs.existsSync(buildDir)) {
+      const persist = fs
+        .readdirSync(buildDir, { withFileTypes: true })
+        .find(entry => entry.name === 'persist');
+      if (persist?.isSymbolicLink()) {
+        // Only the link, never what is behind it.
+        fs.unlinkSync(persistDir);
+      } else if (persist?.isDirectory()) {
+        for (const name of fs.readdirSync(persistDir)) {
+          if (/^(neurodeskHome_persist\.img|\d+\.nbd\.sock)$/.test(name)) {
+            fs.rmSync(path.join(persistDir, name), { force: true });
+          }
         }
       }
-      log.info(`Removed TinyRange's disks due to port change: ${persistDir}`);
+      log.info(`Removed TinyRange's disk due to port change: ${persistDir}`);
     }
   }
 
