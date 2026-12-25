@@ -2,7 +2,16 @@ name: E2E App Test
 
 on:
   workflow_call: # Called from publish.yml after build artifacts are ready
+    inputs:
+      run_unit_tests:
+        description: Run the unit-test gate before E2E (false when unit-test.yml already runs standalone)
+        type: boolean
+        default: true
   workflow_dispatch: # Manual trigger (will build from source)
+
+concurrency:
+  group: e2e-app-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # All tests run against a container launched by the actual Electron app.
 # This ensures the docker flags, volume mounts, token format, and launch
@@ -22,10 +31,12 @@ jobs:
   # They catch flag/ordering/syntax regressions in seconds, and cover the
   # Windows and TinyRange rows that are commented out of the matrix below.
   unit-test:
+    if: ${{ github.event_name == 'workflow_dispatch' || inputs.run_unit_tests }}
     uses: ./.github/workflows/unit-test.yml
 
   e2e-test:
     needs: unit-test
+    if: ${{ !cancelled() && (needs.unit-test.result == 'success' || needs.unit-test.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
