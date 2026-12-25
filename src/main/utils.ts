@@ -163,45 +163,6 @@ export async function waitForDuration(duration: number): Promise<boolean> {
   });
 }
 
-/**
- * Wait for a function to finish for max. timeout milliseconds (copied from galata)
- *
- * @param fn Function
- * @param timeout Timeout
- */
-export async function waitForFunction(
-  fn: () => boolean,
-  timeout?: number
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let checkTimer: NodeJS.Timeout = null;
-    let timeoutTimer: NodeJS.Timeout = null;
-    const check = async () => {
-      checkTimer = null;
-      if (await Promise.resolve(fn())) {
-        if (timeoutTimer) {
-          clearTimeout(timeoutTimer);
-        }
-        resolve();
-      } else {
-        checkTimer = setTimeout(check, 200);
-      }
-    };
-
-    void check();
-
-    if (timeout) {
-      timeoutTimer = setTimeout(() => {
-        timeoutTimer = null;
-        if (checkTimer) {
-          clearTimeout(checkTimer);
-        }
-        reject(new Error('Timed out waiting for condition to be fulfilled.'));
-      }, timeout);
-    }
-  });
-}
-
 // remove alpha / beta suffixes
 export function versionWithoutSuffix(version: string) {
   return `${semver.major(version, { loose: true })}.${semver.minor(version, {
@@ -227,17 +188,11 @@ export function getLogFilePath(processType: 'main' | 'renderer' = 'main') {
 }
 
 export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
-    sleep 0.1
-    done
-    ${process.argv.join(' ')} & disown
-    exit
-  `;
-  spawn('sh', ['-c', `"${script}"`], {
-    shell: true,
+  // The arguments can be names of files, so the shell must not read them.
+  const script =
+    'while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; exec "$@"';
+  spawn('sh', ['-c', script, String(process.pid), ...process.argv], {
     detached: true,
     stdio: 'ignore'
   });
-  // Exit the parent process
-  // process.exit();
 }

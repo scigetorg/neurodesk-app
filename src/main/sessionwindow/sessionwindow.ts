@@ -52,7 +52,7 @@ import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
 import { ProgressView } from '../progressview/progressview';
 import { appData } from '../config/appdata';
-import { SessionConfig } from '../config/sessionconfig';
+import { isFile, isFolder, SessionConfig } from '../config/sessionconfig';
 import { ISignal, Signal } from '@lumino/signaling';
 import { EventTypeMain } from '../eventtypes';
 import { EventManager } from '../eventmanager';
@@ -980,11 +980,10 @@ export class SessionWindow implements IDisposable {
     let missing = config.missing;
     if (config.isChosen && missing.length === 0) {
       // A choice can also disappear before its launch.
-      const gone = (names: string[]) =>
-        names.filter(name => name && !fs.existsSync(name));
-      missing = gone(config.filesToOpen);
-      if (missing.length === 0) {
-        missing = gone([config.workingDirectory]);
+      missing = config.filesToOpen.filter(file => !isFile(file));
+      const folder = config.workingDirectory;
+      if (missing.length === 0 && folder && !isFolder(folder)) {
+        missing = [folder];
       }
     }
     if (missing.length > 0) {

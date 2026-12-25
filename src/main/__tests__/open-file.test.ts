@@ -1169,9 +1169,16 @@ describe('a session window', () => {
       }
     );
 
-    it.each(['a file', 'a folder', 'a working directory'])(
-      'starts nothing for %s that disappears while the launch waits',
-      async what => {
+    it.each([
+      ['a file', 'disappears'],
+      ['a folder', 'disappears'],
+      ['a working directory', 'disappears'],
+      ['a file', 'becomes a folder'],
+      ['a folder', 'becomes a file'],
+      ['a working directory', 'becomes a file']
+    ])(
+      'starts nothing for %s that %s while the launch waits',
+      async (what, change) => {
         const factory = new JupyterServerFactory();
         const { server } = await factory.createServer(options);
         await server.started;
@@ -1205,6 +1212,11 @@ describe('a session window', () => {
         expect(session.isLaunching).toBe(true);
         expect(showMessage).not.toHaveBeenCalled();
         fs.rmSync(name, { recursive: true });
+        if (change === 'becomes a folder') {
+          fs.mkdirSync(name);
+        } else if (change === 'becomes a file') {
+          fs.writeFileSync(name, '');
+        }
         finish(0);
         await waitFor(() => !session.isLaunching);
         await settle();

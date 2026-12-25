@@ -46,7 +46,7 @@ function realPath(name: string, folder: string): string | undefined {
   }
 }
 
-function isFile(filePath: string): boolean {
+export function isFile(filePath: string): boolean {
   try {
     return fs.statSync(filePath).isFile();
   } catch {
@@ -54,7 +54,7 @@ function isFile(filePath: string): boolean {
   }
 }
 
-function isFolder(folderPath: string): boolean {
+export function isFolder(folderPath: string): boolean {
   try {
     return fs.statSync(folderPath).isDirectory();
   } catch {
