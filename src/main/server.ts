@@ -11,7 +11,12 @@ import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir, redactUrlForLog } from './utils';
+import {
+  expandHome,
+  getFreePort,
+  getUserDataDir,
+  redactUrlForLog
+} from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
@@ -19,7 +24,6 @@ import {
   isValidCvmfsMode,
   isValidEngineType,
   KeyValueMap,
-  resolveWorkingDirectory,
   SettingType,
   userSettings,
   WorkspaceSettings
@@ -763,58 +767,79 @@ function getHostOsVersion(): string {
 }
 
 /**
- * Create the default storage directory if needed and set host permissions on
- * the directories bind-mounted into the container (Linux only).
- *
- * A new app-managed storage directory gets the engine's mode. An existing one
- * is only widened (never narrowed) when the engine needs a world-writable
- * mount. The user's additional directory is only touched in that case too:
- * under rootful Docker NB_UID matches the host user, so it is left alone.
+ * Create the default storage directory if needed, with the mode that the
+ * engine needs. A folder that exists keeps its permissions, and a folder that
+ * the user chose is not touched at all.
  */
-export function prepareHostMountPermissions(options: {
+export function prepareStorageDirectory(options: {
   platform: string;
   engineType: EngineType;
   rootlessDocker: boolean;
   storageDirectory: string;
-  manageStorageDirectory: boolean;
-  additionalDirectory?: string;
 }): void {
-  const {
-    platform,
-    engineType,
-    rootlessDocker,
-    storageDirectory,
-    manageStorageDirectory,
-    additionalDirectory
-  } = options;
-  const mode = storageDirectoryModeForEngine(engineType, rootlessDocker);
-  const needsWorldWritableMount = mode === 0o777;
-
-  if (manageStorageDirectory) {
-    const existed = fs.existsSync(storageDirectory);
-    if (!existed) {
-      fs.mkdirSync(storageDirectory, { recursive: true });
-    }
-    if (platform === 'linux' && (!existed || needsWorldWritableMount)) {
-      try {
-        fs.chmodSync(storageDirectory, mode);
-      } catch (error) {
-        log.warn(
-          `Could not chmod storage directory ${storageDirectory}: ${error}`
-        );
-      }
-    }
+  const { platform, engineType, rootlessDocker, storageDirectory } = options;
+  if (fs.existsSync(storageDirectory)) {
+    return;
   }
-
-  if (additionalDirectory && platform === 'linux' && needsWorldWritableMount) {
-    try {
-      fs.chmodSync(additionalDirectory, 0o777);
-    } catch (error) {
-      log.warn(
-        `Could not chmod additional directory ${additionalDirectory}: ${error}`
-      );
-    }
+  fs.mkdirSync(storageDirectory, { recursive: true });
+  if (platform === 'linux') {
+    fs.chmodSync(
+      storageDirectory,
+      storageDirectoryModeForEngine(engineType, rootlessDocker)
+    );
   }
+}
+
+/** The folder that the setting names, without links. '' if there is none. */
+export function findAdditionalDirectory(setting: string): string {
+  const folder = expandHome(setting);
+  if (!path.isAbsolute(folder)) {
+    return '';
+  }
+  try {
+    return fs.statSync(folder).isDirectory() ? fs.realpathSync(folder) : '';
+  } catch {
+    return '';
+  }
+}
+
+function describeMissingFolder(setting: string): string[] {
+  return setting && !findAdditionalDirectory(setting)
+    ? [
+        `The additional directory "${setting}" was not found, so the desktop starts without it. You can change it in the settings.`
+      ]
+    : [];
+}
+
+function isOpenToEveryone(folder: string): boolean {
+  try {
+    return (fs.statSync(folder).mode & 0o7) === 0o7;
+  } catch {
+    return true;
+  }
+}
+
+function describeClosedFolder(folder: string, engineType: EngineType): string {
+  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx ${quoteForShell(
+    folder
+  )} - other users of this computer may then get access to the folder too.`;
+}
+
+function quoteForShell(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+const shownNotices = new Set<string>();
+
+/** Show each notice once, and let the launch go on. */
+function showNotices(notices: string[]): void {
+  const message = notices.filter(notice => !shownNotices.has(notice));
+  if (message.length === 0) {
+    return;
+  }
+  message.forEach(notice => shownNotices.add(notice));
+  log.warn(message.join('\n'));
+  dialog.showMessageBox({ type: 'warning', message: message.join('\n\n') });
 }
 
 /**
@@ -856,7 +881,7 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string } {
+): { scriptPath: string; containerName: string; notices: string[] } {
   const isWin = process.platform === 'win32';
 
   const baseContainerConfigPath = path.join(
@@ -877,29 +902,41 @@ function createLaunchScript(
     throw new Error(`Invalid container config: ${containerConfigName}`);
   }
 
-  // The script quotes the path, so the shell does not expand "~".
-  const customStorageDirectory = (userSettings.getValue(
+  const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
-  ) as string).replace(/^~(?=$|[\\/])/, () => os.homedir());
-  const storageDirectory =
-    customStorageDirectory ||
-    getDefaultStorageDirectory(
-      process.platform,
-      parser.getDefaultStorageMount()
-    );
+  ) as string;
+  const storageDirectory = customStorageDirectory
+    ? expandHome(customStorageDirectory)
+    : getDefaultStorageDirectory(
+        process.platform,
+        parser.getDefaultStorageMount()
+      );
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  const additionalDirectory = serverInfo.serverArgs
-    ? resolveWorkingDirectory(serverInfo.serverArgs)
-    : '';
-  prepareHostMountPermissions({
-    platform: process.platform,
-    engineType,
-    rootlessDocker: engineType === EngineType.Docker && detectRootlessDocker(),
-    storageDirectory,
-    manageStorageDirectory: !customStorageDirectory,
-    additionalDirectory
-  });
+  const additionalDirectory = findAdditionalDirectory(serverInfo.serverArgs);
+  const rootlessDocker =
+    engineType === EngineType.Docker && detectRootlessDocker();
+  if (!customStorageDirectory) {
+    prepareStorageDirectory({
+      platform: process.platform,
+      engineType,
+      rootlessDocker,
+      storageDirectory
+    });
+  }
+  const notices = describeMissingFolder(serverInfo.serverArgs);
+  // Such a desktop runs as another user, so it can write only to folders that
+  // are open to everyone.
+  if (
+    process.platform === 'linux' &&
+    storageDirectoryModeForEngine(engineType, rootlessDocker) === 0o777
+  ) {
+    for (const folder of [storageDirectory, additionalDirectory]) {
+      if (folder && !isOpenToEveryone(folder)) {
+        notices.push(describeClosedFolder(folder, engineType));
+      }
+    }
+  }
 
   const additionalDirFsType = additionalDirectory
     ? getLinuxFileSystemType(additionalDirectory)
@@ -955,7 +992,7 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o700);
   }
 
-  return { scriptPath, containerName };
+  return { scriptPath, containerName, notices };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -1106,6 +1143,7 @@ export class JupyterServer {
       !this._info.imageVersion
         ? config.getWindowsCrumbleCrackerImage()
         : undefined;
+    showNotices(describeMissingFolder(this._info.serverArgs));
     const result = await this._crumble.start(
       {
         image:
@@ -1116,14 +1154,14 @@ export class JupyterServer {
         port: this._info.port,
         storageMount: config.getDefaultStorageMount(),
         storage:
-          userSettings.getValue(SettingType.neurodesktopStorageDirectory) ||
+          expandHome(
+            userSettings.getValue(SettingType.neurodesktopStorageDirectory)
+          ) ||
           getDefaultStorageDirectory(
             process.platform,
             config.getDefaultStorageMount()
           ),
-        directory: this._info.serverArgs
-          ? resolveWorkingDirectory(this._info.serverArgs)
-          : '',
+        directory: findAdditionalDirectory(this._info.serverArgs),
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
         env: this._info.serverEnvVars,
         appTitle
@@ -1214,8 +1252,13 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         let containerName: string;
+        let notices: string[];
         try {
-          ({ scriptPath: launchScriptPath, containerName } = createLaunchScript(
+          ({
+            scriptPath: launchScriptPath,
+            containerName,
+            notices
+          } = createLaunchScript(
             this._info,
             this._info.engine,
             this._info.port,
@@ -1228,6 +1271,7 @@ export class JupyterServer {
           return;
         }
         this._info.containerName = containerName;
+        showNotices(notices);
         this._launchScriptPath = launchScriptPath;
 
         const jlabWorkspacesDir = path.join(

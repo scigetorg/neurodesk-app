@@ -34,6 +34,11 @@ export function getUserHomeDir(): string {
   return app.getPath('home');
 }
 
+/** Replace a "~" at the start, as a shell does. */
+export function expandHome(folder: string): string {
+  return folder.replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
+}
+
 export function getUserDataDir(): string {
   const userDataDir = app.getPath('userData');
 

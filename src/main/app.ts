@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import {
   clearSession,
   customRelaunch,
+  expandHome,
   getUserDataDir,
   isAllowedHttpUrl,
   isDarkTheme,
@@ -289,7 +290,7 @@ export function getNeurodesktopStoragePath(): string {
     SettingType.neurodesktopStorageDirectory
   );
   if (custom) {
-    return custom;
+    return expandHome(custom);
   }
   return getDefaultStorageDirectory(
     process.platform,
@@ -299,10 +300,13 @@ export function getNeurodesktopStoragePath(): string {
 }
 
 function createNeurodesktopStorage() {
+  // The launch creates the default folder, because its mode depends on the
+  // engine.
+  if (!userSettings.getValue(SettingType.neurodesktopStorageDirectory)) {
+    return;
+  }
   const storagePath = getNeurodesktopStoragePath();
   if (!fs.existsSync(storagePath)) {
-    // Do not force 0o700 or 0o777 here before the user has selected an engine;
-    // createLaunchScript applies the engine-appropriate permissions at launch.
     fs.mkdirSync(storagePath, { recursive: true });
   }
 }

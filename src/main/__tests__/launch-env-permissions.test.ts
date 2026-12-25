@@ -33,7 +33,7 @@ import {
 import {
   buildLaunchEnv,
   JupyterServer,
-  prepareHostMountPermissions
+  prepareStorageDirectory
 } from '../server';
 
 const fs = jest.requireActual('fs');
@@ -100,7 +100,7 @@ describe('buildLaunchEnv', () => {
   });
 });
 
-(posix ? describe : describe.skip)('prepareHostMountPermissions', () => {
+(posix ? describe : describe.skip)('prepareStorageDirectory', () => {
   let root: string;
   beforeEach(() => {
     root = tmpDir();
@@ -116,18 +116,14 @@ describe('buildLaunchEnv', () => {
     opts: {
       rootlessDocker?: boolean;
       storage?: string;
-      manage?: boolean;
-      additional?: string;
       platform?: string;
     } = {}
   ) {
-    prepareHostMountPermissions({
+    prepareStorageDirectory({
       platform: opts.platform ?? 'linux',
       engineType,
       rootlessDocker: opts.rootlessDocker ?? false,
-      storageDirectory: opts.storage ?? path.join(root, 'storage'),
-      manageStorageDirectory: opts.manage ?? true,
-      additionalDirectory: opts.additional
+      storageDirectory: opts.storage ?? path.join(root, 'storage')
     });
   }
 
@@ -152,67 +148,27 @@ describe('buildLaunchEnv', () => {
     }
   );
 
-  it('never narrows an existing storage directory under rootful Docker', () => {
-    const storage = existing('storage', 0o777);
-    run(EngineType.Docker, { storage });
-    expect(modeOf(storage)).toBe(0o777);
-  });
-
   it.each([
+    ['rootful Docker', EngineType.Docker, false],
     ['rootless Docker', EngineType.Docker, true],
     ['Podman', EngineType.Podman, false]
   ])(
-    'widens an existing storage directory for %s',
+    'keeps the mode of an existing storage directory for %s',
     (_label, engine, rootless) => {
-      const storage = existing('storage', 0o755);
-      run(engine, { rootlessDocker: rootless, storage });
-      expect(modeOf(storage)).toBe(0o777);
+      for (const mode of [0o700, 0o755, 0o777]) {
+        const storage = existing(`storage-${mode}`, mode);
+        run(engine, { rootlessDocker: rootless, storage });
+        expect(modeOf(storage)).toBe(mode);
+      }
     }
   );
-
-  it('leaves the additional directory alone under rootful Docker', () => {
-    const additional = existing('data', 0o755);
-    run(EngineType.Docker, { additional });
-    expect(modeOf(additional)).toBe(0o755);
-  });
-
-  it.each([
-    ['rootless Docker', EngineType.Docker, true],
-    ['Podman', EngineType.Podman, false]
-  ])('opens the additional directory for %s', (_label, engine, rootless) => {
-    const additional = existing('data', 0o755);
-    run(engine, { rootlessDocker: rootless, additional });
-    expect(modeOf(additional)).toBe(0o777);
-  });
-
-  it('does not create or chmod a user-chosen storage directory', () => {
-    const storage = path.join(root, 'custom');
-    run(EngineType.Podman, { storage, manage: false });
-    expect(fs.existsSync(storage)).toBe(false);
-
-    const existingCustom = existing('custom2', 0o750);
-    run(EngineType.Podman, { storage: existingCustom, manage: false });
-    expect(modeOf(existingCustom)).toBe(0o750);
-  });
 
   it('creates but never chmods directories off Linux', () => {
     const chmod = jest.spyOn(fs, 'chmodSync');
     const storage = path.join(root, 'storage');
-    const additional = existing('data', 0o755);
-    chmod.mockClear();
-    run(EngineType.Podman, { storage, additional, platform: 'darwin' });
+    run(EngineType.Podman, { storage, platform: 'darwin' });
     expect(fs.existsSync(storage)).toBe(true);
     expect(chmod).not.toHaveBeenCalled();
-  });
-
-  it('warns instead of failing when chmod is refused', () => {
-    jest.spyOn(fs, 'chmodSync').mockImplementation(() => {
-      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
-    });
-    expect(() =>
-      run(EngineType.Podman, { additional: path.join(root, 'nope') })
-    ).not.toThrow();
-    expect(log.warn).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -293,7 +249,7 @@ describe('buildLaunchEnv', () => {
       expect(script).not.toContain('--ServerApp.token');
     });
 
-    it('opens the additional directory for Podman but not rootful Docker', async () => {
+    it('keeps the permissions of the additional directory with every engine', async () => {
       const data = path.join(root, 'data');
       fs.mkdirSync(data);
       fs.chmodSync(data, 0o755);
@@ -304,7 +260,7 @@ describe('buildLaunchEnv', () => {
 
       settings[SettingType.engineType] = EngineType.Podman;
       await start();
-      expect(modeOf(data)).toBe(0o777);
+      expect(modeOf(data)).toBe(0o755);
       expect(launched[1].script).toContain(`"${data}":/data`);
     });
   }
