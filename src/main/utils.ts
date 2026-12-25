@@ -136,6 +136,11 @@ function findOneWordRange(name: string): string {
   return '';
 }
 
+/** A tab, a new line and other signs that nobody sees. */
+export function isControlSign(sign: string): boolean {
+  return sign < ' ' || sign === '\x7f';
+}
+
 /** Names that earlier versions replaced in a storage setting too. */
 const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
 
@@ -148,24 +153,27 @@ export function findShellSign(setting: string, engine: string): string {
   const quote = findQuotes(setting)?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
+  // The shells read these in many ways, and hardly any folder has one.
+  const controlSign = [...name].find(isControlSign);
+  if (controlSign) {
+    return controlSign;
+  }
   let signs: RegExp;
   if (process.platform === 'win32') {
     // cmd keeps a quoted "^" in some lines. But version 2.2.3 quit at its start
     // if there were quotes, because Windows can't create a folder with them.
-    signs = quote
-      ? /["%!^\r\n]|\$(?=[$&`'])/
-      : /["%!^\r\n]|\$(?=[$&`'])|[ \t]-(?=\S)/;
+    signs = quote ? /["%!^]|\$(?=[$&`'])/ : /["%!^]|\$(?=[$&`'])| -(?=\S)/;
   } else if (quote === "'") {
     signs = /'|\$(?=[$&`])/;
   } else if (quote === '"') {
-    signs = /["`]|\\(?=["$`\\\n])|\$(?=[\w{([@*#?!$&'-])/;
+    signs = /["`]|\\(?=["$`\\])|\$(?=[\w{([@*#?!$&'-])/;
   } else {
     // One "'" alone has no end, so version 2.2.3 did not start.
     // "<" and ">" were never read as a part of the name.
-    signs = /["`\\\n<>]|'(?=[^]*')|\$(?=[\w{([@*#?!$&'-])/;
+    signs = /["`\\<>]|'(?=[^]*')|\$(?=[\w{([@*#?!$&'-])/;
     // Nor was a name with a space. With one of these signs, the text after it
     // could become an option such as "-v /other".
-    const option = /[ \t]/.test(name) && /[{[*?;|&]|[ \t]'?-(?=\S)/.exec(name);
+    const option = name.includes(' ') && /[{[*?;|&]| '?-(?=\S)/.exec(name);
     if (option) {
       return option[0];
     }

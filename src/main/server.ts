@@ -22,6 +22,7 @@ import {
   hasOtherHome,
   hasUnreadHome,
   holdsHome,
+  isControlSign,
   quoteForShell
 } from './utils';
 
@@ -399,7 +400,8 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
   const hasDelayedExpansion =
-    !isTinyRange || `${storageDir}${additionalDirectory}`.includes('!');
+    !isTinyRange ||
+    `${tinyrangePath}${storageDir}${additionalDirectory}`.includes('!');
   const escape = (text: string) =>
     escapeForScript(text, isWin, hasDelayedExpansion);
   const quoteIfNeeded = (text: string) =>
@@ -429,7 +431,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     serverPort,
     token,
     cvmfsDisable: cvmfsMode,
-    tinyrangePath,
+    tinyrangePath: quoteIfNeeded(tinyrangePath),
     containerName,
     buildDir: quoteIfNeeded(`${storageDir}/build`),
     storageDir: quoteIfNeeded(storageDir),
@@ -764,9 +766,9 @@ function checkStorageSigns(
   if (sign && expandHome(setting) !== defaultFolder) {
     throw new Error(
       `The storage directory "${setting}" can't be used because of the sign ${
-        /[\r\n]/.test(sign)
-          ? 'for a new line'
-          : sign.replace(/^\s'?-/, '- after a space')
+        isControlSign(sign)
+          ? 'for a tab, a new line or something else that is not visible'
+          : sign.replace(/^ '?-/, '- after a space')
       } in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this sign, or leave the field empty for the default folder. If the sign is in the name of your home folder, let the path start with ${
         process.platform === 'win32' ? '%USERPROFILE%' : '~'
       } instead.${
@@ -940,7 +942,7 @@ function createLaunchScript(
   const notices: string[] = [];
   if (keptDisk) {
     notices.push(
-      `The desktop starts with a new home folder. The one from an earlier version was kept in "${keptDisk}". You can delete it if you don't need its files.`
+      `The desktop starts with a new home folder. The one from an earlier version was kept in "${keptDisk}". You can delete it if you don't need its files. Don't just move it back: the next start would delete it. The release notes of version 2.2.4 say how to use it again.`
     );
   }
   if (serverInfo.serverArgs && !additionalDirectory) {

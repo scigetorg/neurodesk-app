@@ -266,6 +266,7 @@ onLinux('folders of a launch', () => {
       expect(disks()).toEqual([kept, 'persist-starts-empty']);
       expect(fs.existsSync(at(`project/build/${kept}/old`))).toBe(true);
       expect(told()).toContain(kept);
+      expect(told()).toContain("Don't just move it back");
 
       save('new');
       await launch(engine, { storage: at('project') });
@@ -388,6 +389,31 @@ onLinux('folders of a launch', () => {
       );
       expect(execSync).not.toHaveBeenCalled();
       expect(fs.existsSync(`${folder}/build/persist`)).toBe(true);
+    });
+
+    it.each([
+      'a\tb',
+      'a\t',
+      'a\n',
+      'a\rb',
+      'a{\r1..1}',
+      'a{1..2..\f5}',
+      'a\x01',
+      'a\x7fb'
+    ])('refuses %j, which has a sign that nobody sees', async name => {
+      const before = fs.readdirSync(home);
+      for (const quote of ['', '"', "'"]) {
+        const storage = `${quote}${at(name)}${quote}`;
+        const start = launch(engine, { storage });
+        await expect(start).rejects.toThrow('not visible in it');
+        await expect(start).rejects.toThrow('enter the full path');
+      }
+      expect(fs.readdirSync(home)).toEqual(before);
+    });
+
+    it('allows a tab before the path', async () => {
+      await launch(engine, { storage: `\t ${at('project')}` });
+      expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
     });
 
     it('refuses the home folder of another user', async () => {
@@ -787,7 +813,6 @@ onLinux('an old storage setting', () => {
     ['/d/a{b..}', '/d/a{b..}'],
     ['/d/a<(b)', '/d/a/dev/fd/63'],
     ['/d/a -v /d/b', '/d/b'],
-    ['/d/a:/k\t-v /d/b', '/d/b'],
     ['/d/a:/k -e X=1 -v /d/b', '/d/b'],
     ['"/d/a -v /d/b"', '/d/a -v /d/b'],
     ['/d/a - b', null],
@@ -802,25 +827,20 @@ onLinux('an old storage setting', () => {
     ['{/d/a,-eX}', '/d/a'],
     ['"/d/a {b,c} & d"', '/d/a {b,c} & d'],
     ['/d/a{,b', '/d/a{,b'],
-    ["/d/a'b\rc'd", '/d/ab\rcd'],
     ["/d/a'b\u2028c'd", '/d/ab\u2028cd'],
-    ["/d/a'b\rc", null],
     ['/d/a (b) #1', null],
     ['"/d/a>b"', '/d/a>b'],
     ['/d/{storageDir}', '/d/{storageDir}'],
     ['/d/{storageMount}', '/d/neurodesktop-storage'],
     ['/d/a{1..2..5}', '/d/a1'],
     ['/d/a{1..5}', null],
+    ['/d/a{\u00a01..1}', '/d/a{\u00a01..1}'],
     ['/d/a{b..1}', '/d/a{b..1}'],
     [
       '/d/a{99999999999999999999..99999999999999999999}',
       '/d/a{99999999999999999999..99999999999999999999}'
     ],
     ['/d/a{1..1..99999999999999999999}', '/d/a{1..1..99999999999999999999}'],
-    ['"/d/a\nb"', '/d/a\nb'],
-    ['"/d/a\\\nb"', '/d/ab'],
-    ["'/d/a\r\nb'", '/d/a\r\nb'],
-    ['/d/a\rb', '/d/a\rb'],
     ['"/d/Anna\'s data"', "/d/Anna's data"],
     ['"/d/a\\b"', '/d/a\\b'],
     ['"/d/a\\\\b"', '/d/a\\b'],

@@ -381,6 +381,27 @@ describe('generateLaunchScript', () => {
       expect(script).toContain('/opt/tinyrange/tinyrange login');
     });
 
+    it.each([
+      ['linux', '/opt/R&D $(x)/tinyrange', '"/opt/R&D \\$(x)/tinyrange" login'],
+      [
+        'win32',
+        'C:/Users/R&D/tinyrange.exe',
+        '"C:/Users/R&D/tinyrange.exe" login'
+      ],
+      ['win32', 'C:/a b%c/tinyrange.exe', '"C:/a b%%c/tinyrange.exe" login'],
+      ['win32', 'C:/Me/tinyrange.exe', 'C:/Me/tinyrange.exe login'],
+      ['win32', 'C:/me!/tinyrange.exe', '"C:/me^!/tinyrange.exe" login']
+    ])('starts the program on %s from %s', (platform, tinyrangePath, start) => {
+      const script = generateLaunchScript(
+        baseParams({
+          engineType: EngineType.TinyRange,
+          platform: platform as NodeJS.Platform,
+          tinyrangePath
+        })
+      );
+      expect(script).toContain(start);
+    });
+
     it('includes --forward with port', () => {
       const script = generateLaunchScript(
         baseParams({
