@@ -3,23 +3,24 @@ name: Update Homebrew Cask for Sciget
 on:
   push:
     branches: [master]
-  pull_request:
-    branches: [master]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   update-homebrew-cask:
     runs-on: ubuntu-latest
+    environment: release-signing
     env:
       TAP_REPO: scigetorg/homebrew-sciget
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Get package info
         id: package-info
@@ -27,24 +28,25 @@ jobs:
           echo "version=$(python scripts/get_package_version.py --package_name neurodesk)" >> $GITHUB_OUTPUT
 
       - name: Check release exists
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         id: release-exists
         env:
           APP_VERSION: ${{ steps.package-info.outputs.version }}
         with:
           script: |
-            const releases = await github.rest.repos.listReleases({
-              owner: '${{ github.repository_owner }}',
-              repo: '${{ github.repository }}'.split('/')[1]
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100
             })
             const tagName = `v${process.env.APP_VERSION}`
-            const releaseWithTag = releases.data.find(release => release.tag_name === tagName && !release.draft && !release.prerelease)
+            const releaseWithTag = releases.find(release => release.tag_name === tagName && !release.draft && !release.prerelease)
             return releaseWithTag ? 'true' : 'false'
           result-encoding: string
 
       - name: Set up Homebrew
         if: steps.release-exists.outputs.result == 'true'
-        uses: Homebrew/actions/setup-homebrew@main
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # main
 
       - name: Check if cask exists in homebrew-cask
         if: steps.release-exists.outputs.result == 'true'
@@ -62,7 +64,7 @@ jobs:
           HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           APP_VERSION: ${{ steps.package-info.outputs.version }}
         run: |
-          set -eux
+          set -euo pipefail
           brew bump-cask-pr scigetapp \
             --version "${APP_VERSION}" \
             --no-browse \
@@ -74,12 +76,14 @@ jobs:
         env:
           APP_VERSION: ${{ steps.package-info.outputs.version }}
         run: |
-          set -eux
+          set -euo pipefail
           TAG="v${APP_VERSION}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
 
-          curl -fSL -o ScigetApp-arm64.dmg "${BASE_URL}/ScigetApp-Setup-macOS-arm64.dmg"
-          curl -fSL -o ScigetApp-x64.dmg "${BASE_URL}/ScigetApp-Setup-macOS-x64.dmg"
+          curl -fSL -o ScigetApp-arm64.dmg.tmp "${BASE_URL}/ScigetApp-Setup-macOS-arm64.dmg"
+          mv ScigetApp-arm64.dmg.tmp ScigetApp-arm64.dmg
+          curl -fSL -o ScigetApp-x64.dmg.tmp "${BASE_URL}/ScigetApp-Setup-macOS-x64.dmg"
+          mv ScigetApp-x64.dmg.tmp ScigetApp-x64.dmg
 
           echo "sha256_arm64=$(sha256sum ScigetApp-arm64.dmg | awk '{print $1}')" >> $GITHUB_OUTPUT
           echo "sha256_x64=$(sha256sum ScigetApp-x64.dmg | awk '{print $1}')" >> $GITHUB_OUTPUT
@@ -141,27 +145,31 @@ jobs:
       #     )"
 
       - name: Update custom tap (fallback)
-        if: always() && steps.release-exists.outputs.result == 'true'
+        if: "!cancelled() && steps.release-exists.outputs.result == 'true'"
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           APP_VERSION: ${{ steps.package-info.outputs.version }}
         run: |
-          set -eux
+          set -euo pipefail
           TAG="v${APP_VERSION}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
 
-          # Reuse existing DMGs or download fresh
+          # Reuse atomically completed DMGs or download fresh
           if [ ! -f ScigetApp-arm64.dmg ]; then
-            curl -fSL -o ScigetApp-arm64.dmg "${BASE_URL}/ScigetApp-Setup-macOS-arm64.dmg"
+            curl -fSL -o ScigetApp-arm64.dmg.tmp "${BASE_URL}/ScigetApp-Setup-macOS-arm64.dmg"
+            mv ScigetApp-arm64.dmg.tmp ScigetApp-arm64.dmg
           fi
           if [ ! -f ScigetApp-x64.dmg ]; then
-            curl -fSL -o ScigetApp-x64.dmg "${BASE_URL}/ScigetApp-Setup-macOS-x64.dmg"
+            curl -fSL -o ScigetApp-x64.dmg.tmp "${BASE_URL}/ScigetApp-Setup-macOS-x64.dmg"
+            mv ScigetApp-x64.dmg.tmp ScigetApp-x64.dmg
           fi
 
           SHA256_ARM64=$(sha256sum ScigetApp-arm64.dmg | awk '{print $1}')
           SHA256_X64=$(sha256sum ScigetApp-x64.dmg | awk '{print $1}')
 
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
+          AUTH_HEADER=$(printf 'x-access-token:%s' "${HOMEBREW_TAP_TOKEN}" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            clone "https://github.com/${TAP_REPO}.git" tap
           cd tap
 
           mkdir -p Casks
@@ -194,5 +202,6 @@ jobs:
           git add Casks/scigetapp.rb
           git diff --cached --quiet || {
             git commit -m "Update scigetapp to v${APP_VERSION}"
-            git push origin main
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+              push origin main
           }
