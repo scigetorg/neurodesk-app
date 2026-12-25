@@ -30,6 +30,7 @@ import {
   WorkspaceSettings
 } from '../config/settings';
 import { JupyterServer } from '../server';
+import { createDirectory } from '../utils';
 
 const onLinux = process.platform === 'linux' ? describe : describe.skip;
 
@@ -42,11 +43,18 @@ onLinux('folders of a launch', () => {
 
   beforeEach(() => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'folders-')));
-    for (const folder of ['project/private', '.ssh']) {
+    for (const folder of [
+      'project/private',
+      '.ssh',
+      '{volume_mount}',
+      "it's",
+      'a:b'
+    ]) {
       fs.mkdirSync(at(folder), { recursive: true });
     }
     fs.writeFileSync(at('project/notes.txt'), '', { mode: 0o600 });
     fs.symlinkSync('project', at('link'));
+    fs.symlinkSync('project/private', at('deep'));
     for (const folder of ['project/private', 'project', '.ssh', '']) {
       fs.chmodSync(at(folder), 0o700);
     }
@@ -120,19 +128,28 @@ onLinux('folders of a launch', () => {
       ['a link', () => at('link'), 'project'],
       ['a link with "/"', () => `${at('link')}/`, 'project'],
       ['a path from "~"', () => '~/project', 'project'],
+      ['a folder before a link', () => `${at('deep')}/..`, 'project'],
+      ['the home folder', () => home, ''],
+      [
+        'a name like a placeholder',
+        () => at('{volume_mount}'),
+        '{volume_mount}'
+      ],
+      ['a name with a quote', () => at("it's"), null],
+      ['a name with a colon', () => at('a:b'), null],
       ['a missing folder', () => at('gone'), null],
       ['a file', () => at('project/notes.txt'), null],
       ['a relative path', () => `project/../${path.basename(home)}`, null]
     ])('keeps all permissions with %s', async (_what, additional, mounted) => {
       await launch(engine, { additional: additional() });
       expect(allModes()).toEqual(['700', '700', '700', '700', '600']);
-      if (mounted) {
+      if (mounted !== null) {
         expect(script).toContain(`"${at(mounted)}":/data`);
       } else {
         expect(script).not.toContain(':/data');
         expect(showMessageBox).toHaveBeenCalledTimes(1);
         expect(showMessageBox.mock.calls[0][0].message).toContain(
-          `"${additional()}" was not found`
+          `The additional directory "${additional()}"`
         );
       }
     });
@@ -140,6 +157,11 @@ onLinux('folders of a launch', () => {
     it('keeps all permissions of a storage folder that the user chose', async () => {
       await launch(engine, { storage: at('project') });
       expect(allModes()).toEqual(['700', '700', '700', '700', '600']);
+      expect(script).toContain(`"${at('project')}":/neurodesktop-storage`);
+    });
+
+    it('mounts the storage folder before a link', async () => {
+      await launch(engine, { storage: `${at('deep')}/..` });
       expect(script).toContain(`"${at('project')}":/neurodesktop-storage`);
     });
 
@@ -160,6 +182,25 @@ onLinux('folders of a launch', () => {
       expect(showMessageBox).not.toHaveBeenCalled();
     });
 
+    it('starts when the new storage folder cannot be opened', async () => {
+      const realFs = jest.requireActual('fs');
+      const change = realFs.chmodSync;
+      jest.spyOn(realFs, 'chmodSync').mockImplementation((...args) => {
+        if (args[0] === at('neurodesktop-storage')) {
+          throw new Error('not supported');
+        }
+        change(...args);
+      });
+      await launch(engine);
+      expect(script).toContain(':/neurodesktop-storage');
+    });
+
+    it('mounts a storage folder that is new and also the additional directory', async () => {
+      await launch(engine, { additional: at('neurodesktop-storage') });
+      expect(script).toContain(`"${at('neurodesktop-storage')}":/data`);
+      expect(showMessageBox).not.toHaveBeenCalled();
+    });
+
     it('says when the desktop may not be able to use a folder', async () => {
       await launch(engine, { additional: at('project') });
       const isTold = ['rootless docker', 'podman'].includes(engine);
@@ -170,6 +211,16 @@ onLinux('folders of a launch', () => {
         );
       }
     });
+  });
+});
+
+onLinux('a new folder', () => {
+  it('keeps its mode if something else created it first', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-new-'));
+    fs.chmodSync(folder, 0o700);
+    createDirectory(folder, 0o777);
+    expect(fs.statSync(folder).mode & 0o777).toBe(0o700);
+    fs.rmdirSync(folder);
   });
 });
 

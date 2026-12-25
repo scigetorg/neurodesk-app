@@ -12,7 +12,9 @@ import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
 import {
+  createDirectory,
   expandHome,
+  findAdditionalDirectory,
   getFreePort,
   getUserDataDir,
   redactUrlForLog
@@ -778,37 +780,44 @@ export function prepareStorageDirectory(options: {
   storageDirectory: string;
 }): void {
   const { platform, engineType, rootlessDocker, storageDirectory } = options;
-  if (fs.existsSync(storageDirectory)) {
-    return;
-  }
-  fs.mkdirSync(storageDirectory, { recursive: true });
-  if (platform === 'linux') {
-    fs.chmodSync(
-      storageDirectory,
-      storageDirectoryModeForEngine(engineType, rootlessDocker)
-    );
-  }
+  createDirectory(
+    storageDirectory,
+    platform === 'linux'
+      ? storageDirectoryModeForEngine(engineType, rootlessDocker)
+      : undefined
+  );
 }
 
-/** The folder that the setting names, without links. '' if there is none. */
-export function findAdditionalDirectory(setting: string): string {
+/**
+ * The storage folder that the user chose. Docker drops "link/.." before it
+ * follows the link, and so would mount another folder.
+ */
+function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
-  if (!path.isAbsolute(folder)) {
-    return '';
+  const isClear = !folder.split(path.sep).includes('..');
+  return isClear ? folder : findAdditionalDirectory(folder) || folder;
+}
+
+/** Whether the launch script can hand a folder with this name to the engine. */
+function canMount(folder: string): boolean {
+  if (process.platform !== 'win32' && folder.includes(':')) {
+    return false;
   }
   try {
-    return fs.statSync(folder).isDirectory() ? fs.realpathSync(folder) : '';
+    validateHostPath(folder, process.platform, 'additional directory');
+    return true;
   } catch {
-    return '';
+    return false;
   }
 }
 
-function describeMissingFolder(setting: string): string[] {
-  return setting && !findAdditionalDirectory(setting)
-    ? [
-        `The additional directory "${setting}" was not found, so the desktop starts without it. You can change it in the settings.`
-      ]
-    : [];
+/** Say why the desktop starts without the folder that the setting names. */
+function describeMissingFolder(setting: string, found: string): string {
+  return `The additional directory "${setting}" ${
+    found
+      ? `can't be used, because the path "${found}" contains a special character`
+      : 'was not found'
+  }, so the desktop starts without it. You can change it in the settings.`;
 }
 
 function isOpenToEveryone(folder: string): boolean {
@@ -906,14 +915,11 @@ function createLaunchScript(
     SettingType.neurodesktopStorageDirectory
   ) as string;
   const storageDirectory = customStorageDirectory
-    ? expandHome(customStorageDirectory)
+    ? findStorageDirectory(customStorageDirectory)
     : getDefaultStorageDirectory(
         process.platform,
         parser.getDefaultStorageMount()
       );
-  // The "additional working directory" setting is the only host directory
-  // mounted into the container (at /data).
-  const additionalDirectory = findAdditionalDirectory(serverInfo.serverArgs);
   const rootlessDocker =
     engineType === EngineType.Docker && detectRootlessDocker();
   if (!customStorageDirectory) {
@@ -924,7 +930,14 @@ function createLaunchScript(
       storageDirectory
     });
   }
-  const notices = describeMissingFolder(serverInfo.serverArgs);
+  // The "additional working directory" setting is the only host directory
+  // mounted into the container (at /data).
+  const foundDirectory = findAdditionalDirectory(serverInfo.serverArgs);
+  const additionalDirectory = canMount(foundDirectory) ? foundDirectory : '';
+  const notices: string[] = [];
+  if (serverInfo.serverArgs && !additionalDirectory) {
+    notices.push(describeMissingFolder(serverInfo.serverArgs, foundDirectory));
+  }
   // Such a desktop runs as another user, so it can write only to folders that
   // are open to everyone.
   if (
@@ -1143,7 +1156,10 @@ export class JupyterServer {
       !this._info.imageVersion
         ? config.getWindowsCrumbleCrackerImage()
         : undefined;
-    showNotices(describeMissingFolder(this._info.serverArgs));
+    const directory = findAdditionalDirectory(this._info.serverArgs);
+    if (this._info.serverArgs && !directory) {
+      showNotices([describeMissingFolder(this._info.serverArgs, '')]);
+    }
     const result = await this._crumble.start(
       {
         image:
@@ -1161,7 +1177,7 @@ export class JupyterServer {
             process.platform,
             config.getDefaultStorageMount()
           ),
-        directory: findAdditionalDirectory(this._info.serverArgs),
+        directory,
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
         env: this._info.serverEnvVars,
         appTitle

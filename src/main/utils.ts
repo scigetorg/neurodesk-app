@@ -39,6 +39,50 @@ export function expandHome(folder: string): string {
   return folder.replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
 }
 
+/**
+ * The folder that the setting names, without links. '' if there is none.
+ * realpathSync() would drop "link/.." before it follows the link, and so find
+ * another folder. On Windows that is right, and the drive letter stays.
+ */
+export function findAdditionalDirectory(setting: string): string {
+  const folder = expandHome(setting || '');
+  if (!path.isAbsolute(folder)) {
+    return '';
+  }
+  try {
+    const found =
+      process.platform === 'win32'
+        ? fs.realpathSync(folder)
+        : fs.realpathSync.native(folder);
+    return fs.statSync(found).isDirectory() ? found : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Create a folder with the given mode. One that exists stays as it is, also if
+ * something else creates it at the same moment.
+ */
+export function createDirectory(directory: string, mode?: number): void {
+  fs.mkdirSync(path.dirname(directory), { recursive: true });
+  try {
+    fs.mkdirSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return;
+    }
+    throw error;
+  }
+  if (mode !== undefined) {
+    try {
+      fs.chmodSync(directory, mode);
+    } catch (error) {
+      log.warn(`Could not set the permissions of ${directory}: ${error}`);
+    }
+  }
+}
+
 export function getUserDataDir(): string {
   const userDataDir = app.getPath('userData');
 

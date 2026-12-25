@@ -4,7 +4,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { app, net } from 'electron';
 import log from 'electron-log';
-import { getLogFilePath, getUserHomeDir } from './utils';
+import {
+  findAdditionalDirectory,
+  getLogFilePath,
+  getUserHomeDir
+} from './utils';
 import { SettingType, TelemetryConsent, userSettings } from './config/settings';
 import { getNeurodesktopStoragePath } from './app';
 import { SERVER_TOKEN_PREFIX } from './server';
@@ -365,6 +369,14 @@ export function buildScrubList(): string[] {
   const serverArgs = userSettings.getValue(SettingType.serverArgs) as string;
   if (serverArgs && !scrubList.includes(serverArgs)) {
     scrubList.push(serverArgs);
+  }
+
+  // The launch log names the folder that a link leads to.
+  const additionalDir = findAdditionalDirectory(
+    userSettings.getValue(SettingType.serverArgs)
+  );
+  if (additionalDir && !scrubList.includes(additionalDir)) {
+    scrubList.push(additionalDir);
   }
 
   // Scrub longest paths first so nested paths are replaced cleanly.

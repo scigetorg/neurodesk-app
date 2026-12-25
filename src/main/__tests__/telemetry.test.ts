@@ -14,6 +14,7 @@ import {
   sanitizeProperties,
   scrubString
 } from '../telemetry';
+import * as utils from '../utils';
 
 // Mock electron modules
 jest.mock('electron', () => ({
@@ -269,6 +270,14 @@ describe('buildScrubList', () => {
     expect(list).toContain('/Users/testuser');
     expect(list).toContain('/Users/testuser/neurodesktop-storage');
     expect(list).toContain('/Users/testuser/mydata');
+  });
+
+  it('includes the folder that a linked additional directory leads to', () => {
+    const find = jest
+      .spyOn(utils, 'findAdditionalDirectory')
+      .mockReturnValue('/mnt/project-name');
+    expect(buildScrubList()).toContain('/mnt/project-name');
+    find.mockRestore();
   });
 });
 
