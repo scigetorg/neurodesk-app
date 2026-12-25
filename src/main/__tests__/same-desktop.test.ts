@@ -1,11 +1,13 @@
 /** A launch must not end a desktop that runs in another window. */
 import { EngineType, SettingType, userSettings } from '../config/settings';
 import { JupyterServer, JupyterServerFactory } from '../server';
+import { SessionWindow } from '../sessionwindow/sessionwindow';
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execFile: jest.fn()
 }));
+jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 import { execFile } from 'child_process';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -56,6 +58,37 @@ describe('two launches of one desktop', () => {
     removals[0]();
     await second;
     expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['the window is closed', 'the app quits'])(
+    'starts nothing after the wait if %s',
+    async reason => {
+      const first = await factory.createServer(options);
+      first.server.stop();
+      let isWanted = true;
+      const second = factory.createServer(options, undefined, () => isWanted);
+      await flush();
+      if (reason === 'the app quits') {
+        void factory.dispose();
+      } else {
+        isWanted = false;
+      }
+      removals.forEach(remove => remove());
+      await expect(second).rejects.toThrow('cancelled');
+      expect(start).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('ends the desktop of a window that goes back to the welcome page', () => {
+    const window = {
+      _progressView: { clearChildProcessLog: jest.fn() },
+      _hideProgressView: jest.fn(),
+      _updateContentView: jest.fn(),
+      _disposeSession: jest.fn(async () => undefined),
+      _server: {}
+    };
+    (SessionWindow.prototype as any)._showWelcomeView.call(window);
+    expect(window._disposeSession).toHaveBeenCalled();
   });
 
   it('lets only one of two waiting launches go on', async () => {

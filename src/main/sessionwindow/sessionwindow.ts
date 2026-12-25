@@ -138,7 +138,8 @@ export class SessionWindow implements IDisposable {
     try {
       const server = await this.serverFactory.createServer(
         serverOptions,
-        progressView
+        progressView,
+        () => !this._window.isDestroyed() && !this._disposePromise
       );
       this._server = server;
       await server.server.started;
@@ -1079,6 +1080,11 @@ export class SessionWindow implements IDisposable {
 
     this._contentViewType = ContentViewType.Welcome;
     this._updateContentView();
+
+    // A desktop that JupyterLab could not load from still runs.
+    if (this._server) {
+      void this._disposeSession();
+    }
   }
 
   private _closeSession() {

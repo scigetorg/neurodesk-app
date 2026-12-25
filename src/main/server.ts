@@ -8,7 +8,13 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { IDisposable } from './tokens';
-import { expandHome, getFreePort, getUserDataDir } from './utils';
+import {
+  createDirectory,
+  expandHome,
+  findAdditionalDirectory,
+  getFreePort,
+  getUserDataDir
+} from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
@@ -651,17 +657,29 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
-/** The folder that the setting names, without links. '' if there is none. */
-export function findAdditionalDirectory(setting: string): string {
+/** The user's variables, in which PATH can use the inherited one: {PATH}. */
+function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
+  const variables = { ...serverEnvVars };
+  if (process.env.PATH && 'PATH' in variables) {
+    variables.PATH = variables.PATH.replace('{PATH}', () => process.env.PATH);
+  }
+  return variables;
+}
+
+/**
+ * The storage folder that the user chose. Docker drops "link/.." before it
+ * follows the link, and so would mount another folder. TinyRange clears a
+ * folder below this one, so that path stays as it is.
+ */
+function findStorageDirectory(setting: string, isTinyRange: boolean): string {
   const folder = expandHome(setting);
-  if (!path.isAbsolute(folder)) {
-    return '';
-  }
-  try {
-    return fs.statSync(folder).isDirectory() ? fs.realpathSync(folder) : '';
-  } catch {
-    return '';
-  }
+  const isClear = isTinyRange || !folder.split(path.sep).includes('..');
+  return isClear ? folder : findAdditionalDirectory(folder) || folder;
+}
+
+/** Docker and Podman read a ":" in a folder name as the end of the name. */
+function canMount(folder: string): boolean {
+  return process.platform === 'win32' || !folder.includes(':');
 }
 
 /**
@@ -670,7 +688,7 @@ export function findAdditionalDirectory(setting: string): string {
  */
 function runsAsOtherUser(
   engineType: EngineType,
-  serverEnvVars: KeyValueMap = {}
+  serverEnvVars: KeyValueMap
 ): boolean {
   if (process.platform !== 'linux') {
     return false;
@@ -685,7 +703,7 @@ function runsAsOtherUser(
       {
         encoding: 'utf8',
         timeout: 5000,
-        env: { ...process.env, ...serverEnvVars }
+        env: { ...process.env, ...withPath(serverEnvVars) }
       }
     ).includes('rootless');
   } catch {
@@ -766,17 +784,14 @@ function createLaunchScript(
     SettingType.neurodesktopStorageDirectory
   );
   const storageDirectory = customStorageDirectory
-    ? expandHome(customStorageDirectory)
+    ? findStorageDirectory(customStorageDirectory, isTinyRange)
     : getDefaultStorageDirectory(
         process.platform,
         parser.getDefaultStorageMount()
       );
   const isOtherUser = runsAsOtherUser(engineType, serverInfo.serverEnvVars);
-  if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
-    fs.mkdirSync(storageDirectory, { recursive: true });
-    if (isOtherUser) {
-      fs.chmodSync(storageDirectory, 0o777);
-    }
+  if (!customStorageDirectory) {
+    createDirectory(storageDirectory, isOtherUser ? 0o777 : undefined);
   }
 
   if (isTinyRange) {
@@ -792,11 +807,14 @@ function createLaunchScript(
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  const additionalDirectory = findAdditionalDirectory(serverInfo.serverArgs);
+  const foundDirectory = findAdditionalDirectory(serverInfo.serverArgs);
+  const additionalDirectory = canMount(foundDirectory) ? foundDirectory : '';
   const notices: string[] = [];
   if (serverInfo.serverArgs && !additionalDirectory) {
     notices.push(
-      `The additional directory "${serverInfo.serverArgs}" was not found, so the desktop starts without it. You can change it in the settings.`
+      `The additional directory "${serverInfo.serverArgs}" ${
+        foundDirectory ? 'has a ":" in its path' : 'was not found'
+      }, so the desktop starts without it. You can change it in the settings.`
     );
   }
   if (isOtherUser) {
@@ -1012,15 +1030,7 @@ export class JupyterServer {
           'desktop-workspaces'
         );
 
-        const serverEnvVars = { ...this._info.serverEnvVars };
-
-        // allow modifying PATH without replacing by using {PATH} variable
-        if (process.env.PATH && 'PATH' in serverEnvVars) {
-          serverEnvVars.PATH = serverEnvVars.PATH.replace(
-            '{PATH}',
-            process.env.PATH
-          );
-        }
+        const serverEnvVars = withPath(this._info.serverEnvVars);
 
         const execOptions = {
           cwd: os.tmpdir(),
@@ -1531,7 +1541,8 @@ export interface IServerFactory {
    */
   createServer: (
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    isWanted?: () => boolean
   ) => Promise<JupyterServerFactory.IFactoryItem>;
 
   /**
@@ -1600,10 +1611,12 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    * server creation.
    *
    * @param opts the Jupyter server options.
+   * @param isWanted whether the desktop is still wanted after a wait.
    */
   async createServer(
     opts?: JupyterServer.IOptions,
-    progressView?: ProgressView
+    progressView?: ProgressView,
+    isWanted: () => boolean = () => true
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
     log.info('~ createServer', opts);
@@ -1617,6 +1630,9 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       same = this._findSameDesktop(opts)
     ) {
       await this._waitForEnd(same);
+    }
+    if (this._disposePromise || !isWanted()) {
+      throw new Error('The launch was cancelled');
     }
     item =
       unused && !unused.used ? unused : this._createServer(opts, progressView);
