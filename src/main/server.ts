@@ -748,7 +748,8 @@ function engineEnv(serverEnvVars: KeyValueMap): NodeJS.ProcessEnv {
 function checkStorageSigns(
   setting: string,
   defaultFolder: string,
-  serverEnvVars: KeyValueMap
+  serverEnvVars: KeyValueMap,
+  engine: EngineType
 ): void {
   if (hasOtherHome(setting, serverEnvVars)) {
     throw new Error(
@@ -760,7 +761,7 @@ function checkStorageSigns(
       `The storage directory "${setting}" can't be used, because it names no folder. Open the settings and enter the full path of a folder, or leave the field empty for the default folder.`
     );
   }
-  const sign = findShellSign(setting);
+  const sign = findShellSign(setting, engine);
   if (sign && expandHome(setting) !== defaultFolder) {
     throw new Error(
       `The storage directory "${setting}" can't be used because of the sign ${
@@ -774,10 +775,11 @@ function checkStorageSigns(
 function findStorageDirectory(
   setting: string,
   defaultFolder: string,
-  serverEnvVars: KeyValueMap
+  serverEnvVars: KeyValueMap,
+  engine: EngineType
 ): string {
   const folder = expandHome(setting);
-  checkStorageSigns(setting, defaultFolder, serverEnvVars);
+  checkStorageSigns(setting, defaultFolder, serverEnvVars, engine);
   const clear = folder && dropParentSteps(folder);
   if (folder && !clear) {
     throw new Error(
@@ -910,7 +912,8 @@ function createLaunchScript(
     ? findStorageDirectory(
         customStorageDirectory,
         defaultFolder,
-        serverInfo.serverEnvVars
+        serverInfo.serverEnvVars,
+        engineType
       )
     : defaultFolder;
   const isOtherUser = runsAsOtherUser(engineType, serverInfo.serverEnvVars);

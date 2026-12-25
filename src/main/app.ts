@@ -277,7 +277,7 @@ function createNeurodesktopStorage() {
   // The launch refuses settings that can mean two folders.
   const isClear =
     storagePath.trim() &&
-    !findShellSign(setting) &&
+    !findShellSign(setting, userSettings.getValue(SettingType.engineType)) &&
     !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
   if (isClear && !fs.existsSync(storagePath)) {
     try {

@@ -617,15 +617,16 @@ describe('an old storage setting on Windows', () => {
     ['C:\\a"&calc&"b', 'C:\\a"&calc&"b', '"'],
     ['%DATA%\\x', '%DATA%\\x', '%'],
     ['C:\\a^b', 'C:\\a^b', '^'],
-    ['"C:\\a!b"', 'C:\\a!b', '!']
+    ['"C:\\a!b"', 'C:\\a!b', '!'],
+    ['"C:\\a\nb"', 'C:\\a\nb', '\n']
   ])('is read as before or refused (%j)', (setting, name, sign) => {
     expect(expandHome(setting)).toBe(name);
-    expect(findShellSign(setting)).toBe(sign);
+    expect(findShellSign(setting, 'docker')).toBe(sign);
   });
 
   it('may be in a home folder with any name', () => {
     jest.spyOn(app, 'getPath').mockReturnValue('C:\\Users\\50% me!^');
-    expect(findShellSign('~\\data')).toBe('');
+    expect(findShellSign('~\\data', 'docker')).toBe('');
     expect(expandHome('~\\data')).toBe('C:\\Users\\50% me!^\\data');
   });
 });
@@ -683,7 +684,20 @@ onLinux('an old storage setting', () => {
     ["'/d/a{1..1}'", '/d/a{1..1}'],
     ['/d/a{b..}', '/d/a{b..}'],
     ['/d/a<(b)', '/d/a/dev/fd/63'],
-    ['/d/{storageDir}', 'another build folder with TinyRange'],
+    ['/d/{storageDir}', '/d/{storageDir}'],
+    ['/d/{storageMount}', '/d/neurodesktop-storage'],
+    ['/d/a{1..2..5}', '/d/a1'],
+    ['/d/a{1..5}', null],
+    ['/d/a{b..1}', '/d/a{b..1}'],
+    [
+      '/d/a{99999999999999999999..99999999999999999999}',
+      '/d/a{99999999999999999999..99999999999999999999}'
+    ],
+    ['/d/a{1..1..99999999999999999999}', '/d/a{1..1..99999999999999999999}'],
+    ['"/d/a\nb"', '/d/a\nb'],
+    ['"/d/a\\\nb"', '/d/ab'],
+    ["'/d/a\r\nb'", '/d/a\r\nb'],
+    ['/d/a\rb', '/d/a\rb'],
     ['"/d/Anna\'s data"', "/d/Anna's data"],
     ['"/d/a\\b"', '/d/a\\b'],
     ['"/d/a\\\\b"', '/d/a\\b'],
@@ -698,7 +712,14 @@ onLinux('an old storage setting', () => {
   ])('%s still means the same folder or is refused', (setting, before) => {
     jest.spyOn(app, 'getPath').mockReturnValue('/h/me');
     const isSame = before === null || expandHome(setting) === before;
-    expect(findShellSign(setting) === '').toBe(isSame);
+    expect(findShellSign(setting, 'docker') === '').toBe(isSame);
     jest.restoreAllMocks();
+  });
+
+  it('is refused only with TinyRange if that used another build folder', () => {
+    const refusing = ['docker', 'podman', 'tinyrange'].filter(engine =>
+      findShellSign('/d/{storageDir}', engine)
+    );
+    expect(refusing).toEqual(['tinyrange']);
   });
 });

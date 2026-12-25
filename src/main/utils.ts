@@ -36,7 +36,7 @@ export function getUserHomeDir(): string {
 
 // Spaces before the path were left to the shell too.
 const SPACES = /^[ \t]+/;
-const QUOTED = /^(["'])(.+)\1$/;
+const QUOTED = /^(["'])([^]+)\1$/;
 
 function withoutQuotes(setting: string): string {
   return setting.replace(SPACES, '').replace(QUOTED, '$2');
@@ -74,15 +74,48 @@ export function hasOtherHome(
   );
 }
 
+const RANGE = /\{([-+]?\d+|[a-z])\.\.([-+]?\d+|[a-z])(?:\.\.([-+]?\d+))?\}/gi;
+
+/**
+ * A range that bash replaces by one word, such as "{1..1}". It leaves a range
+ * with a number of more than 64 bits as it is. With more words than one,
+ * version 2.2.3 could not start.
+ */
+function findOneWordRange(name: string): string {
+  const isNumber = (text: string) => /\d/.test(text);
+  for (const [range, first, last, step] of name.matchAll(RANGE)) {
+    // The bash of macOS knows no steps.
+    if (
+      isNumber(first) !== isNumber(last) ||
+      (step && process.platform === 'darwin')
+    ) {
+      continue;
+    }
+    const [from, to, by] = [first, last, step ?? '1'].map(text =>
+      isNumber(text)
+        ? BigInt(text.replace('+', ''))
+        : BigInt(text.charCodeAt(0))
+    );
+    const isShort = [from, to, by].every(
+      value => BigInt.asIntN(64, value) === value
+    );
+    const size = (value: bigint) => (value < 0 ? -value : value);
+    if (isShort && (from === to || size(by) > size(to - from))) {
+      return range;
+    }
+  }
+  return '';
+}
+
 /** Names that earlier versions replaced in a storage setting too. */
-const PLACEHOLDER = /\{(storageDir|storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
+const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
 
 /**
  * A sign in a storage setting for which the shell of version 2.2.3 may have
  * found another folder. '' if that version used the name as it is, or could not
  * start with it at all. The name of the home folder was never read.
  */
-export function findShellSign(setting: string): string {
+export function findShellSign(setting: string, engine: string): string {
   const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
@@ -90,18 +123,25 @@ export function findShellSign(setting: string): string {
   if (process.platform === 'win32') {
     signs = /["%!^\r\n]|\$(?=[$&`'])/;
   } else if (quote === "'") {
-    signs = /['\r\n]|\$(?=[$&`])/;
+    signs = /'|\$(?=[$&`])/;
   } else if (quote === '"') {
-    signs = /["`\r\n]|\\(?=["$`\\])|\$(?=[\w{([@*#?!$&'-])/;
+    signs = /["`]|\\(?=["$`\\\n])|\$(?=[\w{([@*#?!$&'-])/;
   } else {
     // One "'" alone has no end, so version 2.2.3 did not start.
-    // "{1..1}" and "<(" stand for something else too.
-    signs = /["`\\\r\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>](?=\()|\{(?=([-+]?\d+\.\.[-+]?\d+|[a-z]\.\.[a-z])(\.\.[-+]?\d+)?\})/i;
+    signs = /["`\\\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>](?=\()/;
     if (name === path && name.startsWith('~')) {
       return '~';
     }
+    const range = findOneWordRange(name);
+    if (range) {
+      return range;
+    }
   }
-  return (signs.exec(name) ?? PLACEHOLDER.exec(name))?.[0] ?? '';
+  const sign = (signs.exec(name) ?? PLACEHOLDER.exec(name))?.[0] ?? '';
+  // Only the build folder of TinyRange had this name replaced.
+  return !sign && engine === 'tinyrange' && name.includes('{storageDir}')
+    ? '{storageDir}'
+    : sign;
 }
 
 /** Whether the path has a ".." in it. "\\" is part of a name except on Windows. */
