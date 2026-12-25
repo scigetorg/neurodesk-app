@@ -34,6 +34,7 @@ import { IDisposable, IRect, IVersionContainer } from '../tokens';
 import { IApplication } from '../app';
 import { SettingsDialog } from '../settingsdialog/settingsdialog';
 import { RemoteServerSelectDialog } from '../remoteserverselectdialog/remoteserverselectdialog';
+import { showNotice } from '../noticedialog/noticedialog';
 import { escapeHtml, ProgressView } from '../progressview/progressview';
 import { appData } from '../config/appdata';
 import { SessionConfig } from '../config/sessionconfig';
@@ -230,11 +231,9 @@ export class SessionWindow implements IDisposable {
       } catch (error) {
         // The next launch of this desktop tries again.
         if (!this._window.isDestroyed()) {
-          dialog.showMessageBox({
-            type: 'error',
-            message: 'The desktop could not be stopped',
-            detail: `It may still be running. ${error}`
-          });
+          showNotice('The desktop could not be stopped', [
+            `It may still be running. ${error}`
+          ]);
         }
       } finally {
         this._server = null;

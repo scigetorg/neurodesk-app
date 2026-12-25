@@ -15,7 +15,13 @@ import log from 'electron-log';
 import * as yaml from 'js-yaml';
 import * as semver from 'semver';
 import * as fs from 'fs';
-import { clearSession, customRelaunch, expandHome, isDarkTheme } from './utils';
+import {
+  clearSession,
+  customRelaunch,
+  expandHome,
+  findAdditionalDirectory,
+  isDarkTheme
+} from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -24,7 +30,6 @@ import {
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
   LogLevel,
-  resolveWorkingDirectory,
   SettingType,
   StartupMode,
   TelemetryConsent,
@@ -666,10 +671,9 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.SetDefaultWorkingDirectory,
       (event, path: string) => {
         try {
-          const resolved = resolveWorkingDirectory(path, false);
-          const stat = fs.lstatSync(resolved);
-          if (stat.isDirectory()) {
-            userSettings.setValue(SettingType.defaultWorkingDirectory, path);
+          const found = findAdditionalDirectory(path);
+          if (found || !path) {
+            userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,
               'SUCCESS'

@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
+import { showNotice } from './noticedialog/noticedialog';
 import { IDisposable } from './tokens';
 import {
   createDirectory,
@@ -720,7 +721,7 @@ function isOpenToEveryone(folder: string): boolean {
 }
 
 function describeClosedFolder(folder: string, engineType: EngineType): string {
-  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx ${quoteForShell(
+  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
 }
@@ -733,13 +734,15 @@ const shownNotices = new Set<string>();
 
 /** Show each notice once, and let the launch go on. */
 function showNotices(notices: string[]): void {
-  const message = notices.filter(notice => !shownNotices.has(notice));
+  const message = [...new Set(notices)].filter(
+    notice => !shownNotices.has(notice)
+  );
   if (message.length === 0) {
     return;
   }
   message.forEach(notice => shownNotices.add(notice));
   log.warn(message.join('\n'));
-  dialog.showMessageBox({ type: 'warning', message: message.join('\n\n') });
+  showNotice('Folders', message);
 }
 
 /**
@@ -813,7 +816,9 @@ function createLaunchScript(
   if (serverInfo.serverArgs && !additionalDirectory) {
     notices.push(
       `The additional directory "${serverInfo.serverArgs}" ${
-        foundDirectory ? 'has a ":" in its path' : 'was not found'
+        foundDirectory
+          ? 'has a ":" in its path'
+          : 'was not found or is not a folder'
       }, so the desktop starts without it. You can change it in the settings.`
     );
   }
@@ -1240,13 +1245,16 @@ export class JupyterServer {
                 }
               );
             }
-            execFile(
-              'taskkill',
-              ['/PID', String(this._nbServer.pid), '/T', '/F'],
-              {
-                shell: 'cmd.exe'
-              }
-            );
+            // Windows can give the ID of an ended process to another one.
+            if (typeof this._nbServer.exitCode !== 'number') {
+              execFile(
+                'taskkill',
+                ['/PID', String(this._nbServer.pid), '/T', '/F'],
+                {
+                  shell: 'cmd.exe'
+                }
+              );
+            }
             if (this._info.engine === EngineType.TinyRange) {
               resolve();
             } else {
@@ -1779,8 +1787,14 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     opts?: JupyterServer.IOptions
   ): JupyterServerFactory.IFactoryItem | undefined {
     const engine = userSettings.getValue(SettingType.engineType);
-    const nameOf = (configName?: string) =>
-      configName && requireContainerEntry(configName).containerName;
+    const nameOf = (configName?: string) => {
+      try {
+        return configName && requireContainerEntry(configName).containerName;
+      } catch {
+        // The catalog no longer has this desktop.
+        return configName;
+      }
+    };
     return this._servers.find(
       ({ used, server: { info } }) =>
         used &&

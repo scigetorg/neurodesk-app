@@ -524,8 +524,7 @@ export class ContainerConfigParser {
   }
 
   /**
-   * Get TinyRange -E prelude for a given platform. When an additional
-   * directory is mounted, the /data ownership fixup is appended to it.
+   * Get TinyRange -E prelude for a given platform.
    */
   public getTinyrangePrelude(
     context: VariableContext,
