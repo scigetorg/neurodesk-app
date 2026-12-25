@@ -760,6 +760,7 @@ function checkStorageSigns(
   const sign = findShellSign(setting, engine);
   const quoted = `"${setting.trim()}"`;
   const canBeQuoted =
+    !isControlSign(sign) &&
     path.isAbsolute(expandHome(setting)) &&
     !findShellSign(quoted, engine) &&
     !hasUnreadHome(quoted, engine);

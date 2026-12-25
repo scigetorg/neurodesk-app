@@ -144,6 +144,9 @@ export function isControlSign(sign: string): boolean {
 /** Names that earlier versions replaced in a storage setting too. */
 const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
 
+/** bash also replaces the "~" in a name such as "a=~/b" or "a=b:~/c". */
+const ASSIGNED_HOME = /^[a-z_]\w*(\[[^]*\])?\+?=([^]*:)?~/i;
+
 /**
  * A sign in a storage setting for which the shell of version 2.2.3 may have
  * found another folder. '' if that version used the name as it is, or could not
@@ -181,7 +184,7 @@ export function findShellSign(setting: string, engine: string): string {
     if (/^[{-]/.test(path)) {
       return path[0];
     }
-    if (name === path && name.startsWith('~')) {
+    if (name === path && (name.startsWith('~') || ASSIGNED_HOME.test(name))) {
       return '~';
     }
     const range = findOneWordRange(name);

@@ -407,6 +407,7 @@ onLinux('folders of a launch', () => {
         const start = launch(engine, { storage });
         await expect(start).rejects.toThrow('not visible in it');
         await expect(start).rejects.toThrow('enter the full path');
+        await expect(start).rejects.not.toThrow('put double quotes');
       }
       expect(fs.readdirSync(home)).toEqual(before);
     });
@@ -421,6 +422,15 @@ onLinux('folders of a launch', () => {
         '"~root" can\'t be used because of the sign ~ in it'
       );
     });
+
+    it.each(['a=~/b', 'a+=~', 'a[1]=~/b', 'a=b:~/c'])(
+      'refuses %j, in which bash replaced the home folder',
+      async storage => {
+        await expect(launch(engine, { storage })).rejects.toThrow(
+          'because of the sign ~ in it'
+        );
+      }
+    );
 
     it('tells when quotes help', async () => {
       const folder = at('R & D {a,b} -v');
