@@ -688,6 +688,16 @@ export function setupCliSymlinks(options: ISetupCliSymlinksOptions): void {
   }
 }
 
+/**
+ * Windows looks for a program in the current folder first, and that can be the
+ * folder of an opened file. With this variable it uses only the PATH.
+ */
+export function ignoreProgramsInCurrentFolder(): void {
+  if (process.platform === 'win32') {
+    process.env.NoDefaultCurrentDirectoryInExePath = '1';
+  }
+}
+
 export function customRelaunch(): void {
   // Pass PID and argv as positional parameters rather than interpolating
   // process.argv into a shell string (prevents command injection via filenames).

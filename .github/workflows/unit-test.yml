@@ -73,4 +73,4 @@ jobs:
           yarn install --frozen-lockfile
 
       - name: Run tests
-        run: yarn test --ci --forceExit image-download-script pull-progress create-directory desktop-on-this-system launch-script container-config-parser container-name
+        run: yarn test --ci --forceExit image-download-script pull-progress create-directory current-folder desktop-on-this-system launch-script container-config-parser container-name
