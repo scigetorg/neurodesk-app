@@ -231,12 +231,16 @@ export function describeRefusedDirectory(setting: string): string {
  * could reach a folder that has taken the place of the new one.
  */
 export function createDirectory(directory: string, mode?: number): void {
-  fs.mkdirSync(path.dirname(directory), { recursive: true });
   try {
     fs.lstatSync(directory);
     return;
   } catch {
     // It doesn't exist yet.
+  }
+  const parent = path.dirname(directory);
+  // Windows refuses to create a drive, such as C:/, also if it exists.
+  if (!fs.existsSync(parent)) {
+    fs.mkdirSync(parent, { recursive: true });
   }
   const umask = mode === undefined ? undefined : process.umask(0);
   try {
