@@ -52,6 +52,15 @@ export class ImageDownloadError extends Error {}
 /** A desktop runs, or may still run, so that it cannot be started again. */
 export class DesktopRunningError extends Error {}
 
+/**
+ * A TinyRange launch clears a folder in the storage folder. Only a launch that
+ * names its desktop may do that, so files and folders do not start one.
+ */
+export const TINYRANGE_NEEDS_CARD =
+  'With TinyRange, a desktop starts only from its card on the welcome page. ' +
+  'Start it there, then open your file in the desktop. ' +
+  'Or choose another container engine in the settings.';
+
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
 
@@ -679,31 +688,6 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
-/** What a TinyRange launch would delete, except for TinyRange's own files. */
-export function findFilesToClear(storageDirectory: string): string[] {
-  const folder = path.join(storageDirectory, 'build', 'persist');
-  let entries: fs.Dirent[];
-  try {
-    if (!fs.lstatSync(folder).isDirectory()) {
-      // A link or a file, which the launch would delete too.
-      return [folder];
-    }
-    entries = fs.readdirSync(folder, { withFileTypes: true });
-  } catch {
-    // Nothing there, or the launch cannot delete it either.
-    return [];
-  }
-  return entries
-    .filter(entry =>
-      entry.isDirectory()
-        ? entry.name !== 'runtimeCache'
-        : !/^(neurodeskHome_persist\.img|\d+\.nbd\.sock|\.DS_Store)$/.test(
-            entry.name
-          )
-    )
-    .map(entry => path.join(folder, entry.name));
-}
-
 /**
  * The host directories that a desktop can see: its storage folder, and the
  * additional directory if the user has set one.
@@ -982,6 +966,12 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         try {
+          if (
+            this._info.engine === EngineType.TinyRange &&
+            !this._options.containerConfigName
+          ) {
+            throw new Error(TINYRANGE_NEEDS_CARD);
+          }
           // A restart repeats the first launch. With a refreshed catalog, a new
           // script could replace the container of another window.
           this._launch ??= createLaunchScript(

@@ -288,102 +288,60 @@ describe('a session window', () => {
       }
     );
 
-    describe('with TinyRange, which clears its folder at every start', () => {
-      const persist = (...parts: string[]) =>
-        at('vm', 'build', 'persist', ...parts);
+    describe('with TinyRange, which clears a folder at every start', () => {
+      const keep = at('storage/build/persist/keep.ipynb');
 
       beforeEach(() => {
-        fs.mkdirSync(at('vm/build'), { recursive: true });
-        fs.writeFileSync(at('vm/a.ipynb'), '{}');
+        fs.mkdirSync(path.dirname(keep), { recursive: true });
+        fs.writeFileSync(keep, '{}');
+        for (const settings of [userSettings, WorkspaceSettings.prototype]) {
+          jest
+            .spyOn(settings, 'getValue')
+            .mockImplementation((key: SettingType) =>
+              key === SettingType.engineType
+                ? EngineType.TinyRange
+                : key === SettingType.neurodesktopStorageDirectory
+                ? at('storage')
+                : ''
+            );
+        }
       });
 
-      afterEach(() => fs.rmSync(at('vm'), { recursive: true }));
+      afterEach(() => fs.rmSync(at('storage/build'), { recursive: true }));
 
-      const put = (...names: string[]) => {
-        for (const name of names) {
-          fs.mkdirSync(path.dirname(persist(name)), { recursive: true });
-          fs.writeFileSync(persist(name), '{}');
-        }
-      };
-
-      async function open(names: string[], engine = EngineType.TinyRange) {
-        jest.spyOn(userSettings, 'getValue').mockImplementation(
-          (key: SettingType) =>
-            ({
-              [SettingType.engineType]: engine,
-              [SettingType.neurodesktopStorageDirectory]: at('vm')
-            }[key as string] ?? '')
-        );
+      it.each([
+        ['a file', () => [at('storage/a.ipynb')]],
+        ['a folder', () => [at('storage')]],
+        ['a file in it', () => [keep]],
+        ['nothing', () => []]
+      ])('starts nothing for %s', async (_what, names) => {
         const session = createSession();
-        session._createSessionForLocal = jest.fn(async () => undefined);
-        await session.openSession(
-          SessionConfig.createFromArgs({
-            ...parseArgs(names),
-            cwd: at('vm')
-          } as any)
-        );
-        await new Promise(resolve => setImmediate(resolve));
-        return {
-          started: session._createSessionForLocal.mock.calls.length > 0,
-          detail: showMessage.mock.calls[0]?.[1].detail
-        };
-      }
-
-      it.each([
-        ['the file itself', ['build/persist/keep.ipynb']],
-        ['the folder', ['build/persist']],
-        ['another file', ['a.ipynb']],
-        ['a file and the folder', ['a.ipynb', 'build/persist']],
-        ['two folders', ['.', 'build/persist']]
-      ])('keeps a file in it when the user opens %s', async (_what, names) => {
-        put('keep.ipynb');
-        const { started, detail } = await open(names);
-        expect(started).toBe(false);
-        expect(detail).toContain(persist('keep.ipynb'));
+        const running = { server: { stop: jest.fn() } };
+        session._server = running;
+        const config =
+          SessionConfig.createLocalForFilesOrFolders(names()) ??
+          SessionConfig.createLocal();
+        await session.openSession(config);
+        session.handleOpenFilesOrFolders(names());
+        session._window.contentView = { addChildView: jest.fn() };
+        session._window.on = jest.fn();
+        session._contentViewType = 'lab';
+        session._sessionConfig = config;
+        session.load();
+        expect(showMessage).toHaveBeenCalledTimes(names().length ? 3 : 2);
+        expect(showMessage.mock.calls[0][1].detail).toContain('TinyRange');
+        expect(running.server.stop).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+        expect(execFile).not.toHaveBeenCalled();
+        expect(fs.existsSync(keep)).toBe(true);
       });
 
-      it.each(['folder/keep.ipynb', 'neurodeskHome_persist.img/keep.ipynb'])(
-        'keeps %s',
-        async name => {
-          put(name);
-          expect((await open(['a.ipynb'])).started).toBe(false);
-        }
-      );
-
-      it('keeps the folder when it is a link', async () => {
-        fs.symlinkSync(at('vm'), persist());
-        const { started, detail } = await open(['build/persist/a.ipynb']);
-        expect(started).toBe(false);
-        expect(detail).toContain(persist());
-      });
-
-      it('finds the folder through a linked build folder', async () => {
-        put('keep.ipynb');
-        fs.renameSync(at('vm/build'), at('vm/disks'));
-        fs.symlinkSync(at('vm/disks'), at('vm/build'));
-        expect((await open(['a.ipynb'])).started).toBe(false);
-      });
-
-      it.each([
-        ['no folder', []],
-        [
-          "only TinyRange's own files",
-          [
-            'neurodeskHome_persist.img',
-            '4242.nbd.sock',
-            'runtimeCache/0a1b/kernel'
-          ]
-        ]
-      ])('starts with %s', async (_what, names) => {
-        put(...names);
-        expect(await open(['a.ipynb'])).toEqual({ started: true });
-      });
-
-      it('does not matter to Docker', async () => {
-        put('keep.ipynb');
-        expect(
-          await open(['build/persist/keep.ipynb'], EngineType.Docker)
-        ).toEqual({ started: true });
+      it('clears nothing when the server gets such a launch', async () => {
+        const item = await new JupyterServerFactory().createServer({
+          workingDirectory: at('storage')
+        });
+        await expect(item.server.started).rejects.toThrow('TinyRange');
+        expect(fs.existsSync(keep)).toBe(true);
       });
     });
 
@@ -704,7 +662,12 @@ describe('a session window', () => {
     ])(
       'leaves it alone (%s, then %s)',
       async (_first, _second, first, second) => {
-        for (const engine of [EngineType.Docker, EngineType.TinyRange]) {
+        // Only a card starts a TinyRange desktop.
+        const engines =
+          first === card
+            ? [EngineType.Docker, EngineType.TinyRange]
+            : [EngineType.Docker];
+        for (const engine of engines) {
           jest
             .spyOn(WorkspaceSettings.prototype, 'getValue')
             .mockImplementation(key =>
