@@ -104,6 +104,7 @@ test('a storage folder before a link is that folder, or nothing starts', async (
     expect(start.mock.calls[0][0].storage).toBe(path.join(root, 'project'));
     settings[setting] = `${root}/link/../gone`;
     await expect(session().start()).rejects.toThrow("can't be used");
+    expect(CrumbleCracker).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
   } finally {
     fs.rmSync(root, { recursive: true });

@@ -757,7 +757,14 @@ export class JupyterApplication implements IApplication, IDisposable {
         try {
           const found = findDirectory(dirPath);
           if (found || !dirPath) {
-            userSettings.setValue(SettingType.defaultWorkingDirectory, found);
+            // The home folder of a CrumbleCracker desktop belongs to this name,
+            // so a folder keeps the name that the user gave it.
+            const isLink =
+              found && !fs.lstatSync(expandHome(dirPath)).isDirectory();
+            userSettings.setValue(
+              SettingType.defaultWorkingDirectory,
+              isLink ? found : dirPath
+            );
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,
               'SUCCESS'

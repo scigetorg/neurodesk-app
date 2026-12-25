@@ -377,7 +377,8 @@ export function buildScrubList(): string[] {
     findDirectory(storagePath),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
   ]) {
-    if (folder && !scrubList.includes(folder)) {
+    // Without the "/" of the disk, which is in every path.
+    if (folder.length > 1 && !scrubList.includes(folder)) {
       scrubList.push(folder);
     }
   }

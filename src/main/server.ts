@@ -1147,6 +1147,15 @@ export class JupyterServer {
         'CrumbleCracker binary is missing. Install a bundled app or set NEURODESK_CC_BINARY for development.'
       );
     }
+    // A refused folder must end the launch before the backend runs.
+    const storage =
+      findStorageDirectory(
+        userSettings.getValue(SettingType.neurodesktopStorageDirectory)
+      ) ||
+      getDefaultStorageDirectory(
+        process.platform,
+        config.getDefaultStorageMount()
+      );
     const name =
       'workspace-' +
       createHash('sha256')
@@ -1182,14 +1191,7 @@ export class JupyterServer {
         name,
         port: this._info.port,
         storageMount: config.getDefaultStorageMount(),
-        storage:
-          findStorageDirectory(
-            userSettings.getValue(SettingType.neurodesktopStorageDirectory)
-          ) ||
-          getDefaultStorageDirectory(
-            process.platform,
-            config.getDefaultStorageMount()
-          ),
+        storage,
         directory,
         cvmfs: process.env.NEURODESK_CC_CVMFS !== '0',
         env: this._info.serverEnvVars,

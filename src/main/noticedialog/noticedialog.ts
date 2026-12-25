@@ -46,5 +46,9 @@ export function showNotice(title: string, messages: string[]): void {
 
 /** An open notice would keep the app running without its other windows. */
 export function closeNotices(): void {
-  openNotices.forEach(window => window.close());
+  openNotices.forEach(window => {
+    if (!window.isDestroyed()) {
+      window.close();
+    }
+  });
 }
