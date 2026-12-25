@@ -155,7 +155,10 @@ describe('removing the container', () => {
       const server = Object.create(JupyterServer.prototype);
       server._info = { engine: `node "${engine}"`, containerName: 'test' };
       server._launch = { label: 'this-launch' };
-      server._nbServer = {};
+      // A script that has just ended, so that taskkill fails. No system gives
+      // out this process ID.
+      server._nbServer = { pid: 2 ** 22 + 1 };
+      setTimeout(() => (server._nbServer.exitCode = 0), 200);
       try {
         if (message) {
           await expect(server.stop()).rejects.toThrow(message);

@@ -1510,12 +1510,12 @@ export class JupyterServer {
   private _removeContainer(endLauncher = ''): Promise<void> {
     const { engine } = this._info;
     const list = `${engine} ps -aq --filter "label=${this._launch?.label}"`;
-    // "for" does not pass on a failure of its command, and leaves the exit code
-    // of taskkill as it is when there is no container.
+    // "for" does not pass on a failure of its command, and fails by itself when
+    // there is no container.
     const remove =
       process.platform === 'win32'
-        ? `ver >NUL & for /f %i in ('${list} ^|^| echo failed') do ` +
-          `(if %i==failed (exit 1) else ${engine} rm -f %i)`
+        ? `(for /f %i in ('${list} ^|^| echo failed') do (if %i==failed ` +
+          `(exit 1) else (${engine} rm -f %i || exit 1))) & exit 0`
         : `ids=$(${list}) && { [ -z "$ids" ] || ${engine} rm -f $ids; }`;
     return new Promise<void>((resolve, reject) => {
       execFile(

@@ -108,8 +108,9 @@ describe('JupyterServer.stop', () => {
     }
 
     const removal =
-      `ver >NUL & for /f %i in ('podman ps -aq --filter "label=this-launch" ` +
-      "^|^| echo failed') do (if %i==failed (exit 1) else podman rm -f %i)";
+      `(for /f %i in ('podman ps -aq --filter "label=this-launch" ` +
+      "^|^| echo failed') do (if %i==failed (exit 1) else " +
+      '(podman rm -f %i || exit 1))) & exit 0';
     expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
       `taskkill /PID 1234 /T /F >NUL 2>&1 & ${removal}`,
       // The script may have started the container after a failed taskkill.
