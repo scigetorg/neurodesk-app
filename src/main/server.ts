@@ -758,13 +758,15 @@ function createLaunchScript(
   }
 
   if (isTinyRange) {
-    const buildDir = path.join(storageDirectory, 'build');
-    if (fs.existsSync(buildDir)) {
-      fs.rmSync(path.join(buildDir, 'persist'), {
-        recursive: true,
-        force: true
-      });
-      log.info(`Removed TinyRange buildDir due to port change: ${buildDir}`);
+    // Only what TinyRange made: the user can keep notebooks in this folder.
+    const persistDir = path.join(storageDirectory, 'build', 'persist');
+    if (fs.existsSync(persistDir)) {
+      for (const name of fs.readdirSync(persistDir)) {
+        if (/_persist\.img$|^\d+\.nbd\.sock$/.test(name)) {
+          fs.rmSync(path.join(persistDir, name), { force: true });
+        }
+      }
+      log.info(`Removed TinyRange's disks due to port change: ${persistDir}`);
     }
   }
 

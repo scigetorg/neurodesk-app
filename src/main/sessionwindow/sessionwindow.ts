@@ -208,7 +208,10 @@ export class SessionWindow implements IDisposable {
           this._sessionConfig.partition
         );
       } else {
-        const problem = this._describeUnreachable(this._sessionConfig, false);
+        const problem = this._describeUnreachable(
+          this._sessionConfig,
+          this._sessionConfig.isFromCommandLine
+        );
         if (problem) {
           this._showWelcomeView();
           this._showUnreachable(problem);
@@ -967,12 +970,7 @@ export class SessionWindow implements IDisposable {
       desktop,
       userSettings.getValue(SettingType.serverArgs)
     );
-    // TinyRange keeps its disks there, and a launch clears the folder.
-    const cleared = `${mounts[0].jupyterFolder}/build/persist/`;
-    const unreachable = chosen.filter(file => {
-      const jupyterPath = toJupyterPath(file, mounts);
-      return !jupyterPath || `${jupyterPath}/`.startsWith(cleared);
-    });
+    const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));
     if (unreachable.length === 0) {
       return undefined;
     }

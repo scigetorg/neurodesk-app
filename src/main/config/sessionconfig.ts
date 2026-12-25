@@ -12,6 +12,20 @@ import {
 } from './settings';
 import { ICLIArguments } from '../tokens';
 
+/** path.resolve(), but ".." after a link leads where the system goes. */
+function resolvePath(folder: string, filePath: string): string {
+  if (filePath.split(/[\\/]/).includes('..')) {
+    try {
+      return fs.realpathSync.native(
+        path.isAbsolute(filePath) ? filePath : folder + path.sep + filePath
+      );
+    } catch {
+      // It does not exist.
+    }
+  }
+  return path.resolve(folder, filePath);
+}
+
 export class SessionConfig {
   x: number = 0;
   y: number = 0;
@@ -26,6 +40,8 @@ export class SessionConfig {
   containerConfigName: string = '';
   imageVersion: string = '';
   lastOpened: Date = new Date();
+  /** Whether the user named the folder or files when the app started. */
+  isFromCommandLine = false;
 
   url: URL;
   token: string;
@@ -104,7 +120,7 @@ export class SessionConfig {
     try {
       let skipFilePaths = false;
       if (workingDir) {
-        workingDir = path.resolve(cliArgs.cwd, workingDir as string);
+        workingDir = resolvePath(cliArgs.cwd, workingDir as string);
         if (!fs.existsSync(workingDir as string)) {
           workingDir = null;
           skipFilePaths = true;
@@ -114,13 +130,13 @@ export class SessionConfig {
       if (!skipFilePaths) {
         for (let filePath of cliArgs._) {
           if (workingDir) {
-            filePath = path.resolve(workingDir as string, filePath.toString());
+            filePath = resolvePath(workingDir as string, filePath.toString());
             if (fs.existsSync(filePath)) {
               const relPath = path.relative(workingDir as string, filePath);
               fileOrFolders.push(relPath);
             }
           } else {
-            filePath = path.resolve(cliArgs.cwd, filePath.toString());
+            filePath = resolvePath(cliArgs.cwd, filePath.toString());
             fileOrFolders.push(filePath);
           }
         }
@@ -133,13 +149,13 @@ export class SessionConfig {
       return;
     }
 
-    if (workingDir) {
-      return SessionConfig.createLocal(workingDir as string, fileOrFolders);
-    } else {
-      return fileOrFolders.length > 0
-        ? SessionConfig.createLocalForFilesOrFolders(fileOrFolders)
-        : SessionConfig.createLocal();
+    const sessionConfig = workingDir
+      ? SessionConfig.createLocal(workingDir as string, fileOrFolders)
+      : SessionConfig.createLocalForFilesOrFolders(fileOrFolders);
+    if (sessionConfig) {
+      sessionConfig.isFromCommandLine = true;
     }
+    return sessionConfig;
   }
 
   get isRemote(): boolean {
@@ -169,7 +185,7 @@ export class SessionConfig {
   // Not the resolved directory: that is the home folder when this one is a link
   // or missing, and another file with the same name may be there.
   private _absolutePath(filePath: string): string {
-    return path.resolve(
+    return resolvePath(
       this.workingDirectory || this.resolvedWorkingDirectory,
       filePath
     );

@@ -286,18 +286,69 @@ describe('a session window', () => {
       }
     );
 
-    it('does not open a file that the launch would delete', async () => {
-      const file = at('storage/build/persist/a.ipynb');
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, '{}');
-      const session = createSession();
-      session._createSessionForLocal = jest.fn(async () => undefined);
-      for (const chosen of [file, path.dirname(file)]) {
-        showMessage.mockClear();
-        await session.handleOpenFilesOrFolders([chosen]);
-        expect(showMessage.mock.calls[0]?.[1].detail).toContain(chosen);
+    it.each([EngineType.Docker, EngineType.TinyRange])(
+      "opens a file next to TinyRange's disks, and keeps it (%s)",
+      async engine => {
+        const folder = at('storage/build/persist');
+        fs.mkdirSync(folder, { recursive: true });
+        for (const name of ['a.ipynb', 'home_persist.img', '42.nbd.sock']) {
+          fs.writeFileSync(path.join(folder, name), '{}');
+        }
+        jest
+          .spyOn(WorkspaceSettings.prototype, 'getValue')
+          .mockImplementation(key =>
+            key === SettingType.engineType ? engine : ''
+          );
+        const { attach, opened } = createLab({
+          'neurodesktop-storage/build/persist/a.ipynb': 'the chosen file'
+        });
+        const session = createSession();
+        attach(session);
+        session.handleOpenFilesOrFolders([path.join(folder, 'a.ipynb')]);
+        await waitFor(() => opened.length > 0);
+        expect(opened).toEqual(['the chosen file']);
+        expect(fs.readdirSync(folder).sort()).toEqual(
+          engine === EngineType.TinyRange
+            ? ['a.ipynb']
+            : ['42.nbd.sock', 'a.ipynb', 'home_persist.img']
+        );
       }
+    );
+
+    it('checks the default folder when the command line names it', () => {
+      jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
+      const session = createSession();
+      session._window.contentView = { addChildView: jest.fn() };
+      session._window.on = jest.fn();
+      session._contentViewType = 'lab';
+      session._createSessionForLocal = jest.fn(async () => undefined);
+      session._sessionConfig = SessionConfig.createFromArgs({
+        _: [at('other')],
+        $0: '',
+        cwd: directory,
+        workingDir: undefined
+      });
+      session.load();
+      expect(showMessage.mock.calls[0]?.[1].detail).toContain(at('other'));
       expect(session._createSessionForLocal).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [undefined, 'via/../a.ipynb'],
+      ['via/..', 'a.ipynb'],
+      ['via', '../a.ipynb']
+    ])('goes up from where a link leads (%s, %s)', (workingDir, file) => {
+      fs.rmSync(at('storage/via'), { force: true });
+      fs.symlinkSync(at('extra/deep'), at('storage/via'));
+      const config = SessionConfig.createFromArgs({
+        _: [file],
+        $0: '',
+        cwd: at('storage'),
+        workingDir
+      });
+      expect(config?.filesToOpen).toEqual([
+        fs.realpathSync(at('extra/a.ipynb'))
+      ]);
     });
 
     it.each([
