@@ -61,6 +61,23 @@ function createTempFile(
   return tmpFilePath;
 }
 
+/**
+ * cmd.exe reads a batch file in an older encoding, which would change folder
+ * names, and "chcp 65001" ends such a script. So the file gets variables for
+ * all other text, which keep it as it is.
+ */
+export function toBatchFile(
+  script: string
+): { script: string; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const ascii = script.replace(/[^\0-\x7f]+/g, text => {
+    const name = `SCIGET_TEXT_${Object.keys(env).length}`;
+    env[name] = text;
+    return `%${name}%`;
+  });
+  return { script: ascii, env };
+}
+
 export interface INfsMountInfo {
   server: string;
   exportPath: string;
@@ -299,6 +316,20 @@ export function formatContainerError(
   return details ? `${prefix}:\n${details}` : prefix;
 }
 
+/** Text for between double quotes in the launch script. */
+function escapeForScript(
+  text: string,
+  isWin: boolean,
+  hasDelayedExpansion: boolean
+): string {
+  if (!isWin) {
+    return text.replace(/[\\"$`]/g, '\\$&');
+  }
+  const escaped = text.replace(/%/g, '%%');
+  // cmd reads "!" and "^" a second time, but only in a command with a "!".
+  return hasDelayedExpansion ? escaped.replace(/[\^!]/g, '^$&') : escaped;
+}
+
 /**
  * Pure function that generates the launch script content.
  *
@@ -350,10 +381,16 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  const buildDir = `${storageDir}/build`;
-  const additionalDir = isWin
-    ? additionalDirectory.replace(/\\/g, '/')
-    : additionalDirectory;
+  const hasDelayedExpansion =
+    !isTinyRange || `${storageDir}${additionalDirectory}`.includes('!');
+  const escape = (text: string) =>
+    escapeForScript(text, isWin, hasDelayedExpansion);
+  const quoteIfNeeded = (text: string) =>
+    /^[\w@+:./~-]*$/.test(text) ? text : `"${escape(text)}"`;
+  // Already escaped, for between double quotes.
+  const additionalDir = escape(
+    isWin ? additionalDirectory.replace(/\\/g, '/') : additionalDirectory
+  );
 
   // Docker and Podman publish the host port onto the container's fixed
   // Jupyter port; TinyRange forwards the host port and serves on it directly.
@@ -377,8 +414,8 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     cvmfsDisable: cvmfsMode,
     tinyrangePath,
     containerName,
-    buildDir,
-    storageDir,
+    buildDir: quoteIfNeeded(`${storageDir}/build`),
+    storageDir: quoteIfNeeded(storageDir),
     additionalDir,
     volumeMount,
     macAddress,
@@ -479,7 +516,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         ${hostGatewayResolveWin}
         where ${engineType} >nul 2>nul
           if %ERRORLEVEL% neq 0 (
-              echo "${engineType} command not found, running ${launchCmd}"
+              echo "${engineType} command not found"
               ${launchCmd}
           )
         FOR /F "usebackq delims=" %%i IN (\`${engineType} image inspect ${imageName} --format="exists" 2^>nul\`) DO SET IMAGE_EXISTS=%%i
@@ -518,21 +555,21 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
         echo "[neurodesk-app] Port: ${strPort}"
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep '${additionalDir
+            ? `echo "[neurodesk-app] Additional dir mount info: $(mount | grep "${additionalDir
                 .split('/')
                 .slice(0, 3)
-                .join('/')}' 2>/dev/null || echo 'no mount found')"`
+                .join('/')}" 2>/dev/null || echo 'no mount found')"`
             : ''
         }
         ${
           additionalDir
-            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld '${additionalDir}' 2>&1)"`
+            ? `echo "[neurodesk-app] Additional dir accessible: $(ls -ld "${additionalDir}" 2>&1)"`
             : ''
         }
         ${
           isNfsAdditionalDirectory && additionalDir
             ? `
-        if ! timeout 5 ls -ld '${additionalDir}' &>/dev/null; then
+        if ! timeout 5 ls -ld "${additionalDir}" &>/dev/null; then
           echo "[neurodesk-app] ERROR: Additional directory not accessible (NFS mount may be stale)" >&2
           exit 1
         fi
@@ -698,7 +735,12 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string; notices: string[] } {
+): {
+  scriptPath: string;
+  scriptEnv: Record<string, string>;
+  containerName: string;
+  notices: string[];
+} {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
@@ -812,7 +854,8 @@ function createLaunchScript(
   });
 
   const ext = isWin ? 'bat' : 'sh';
-  const scriptPath = createTempFile(`launch.${ext}`, script);
+  const file = isWin ? toBatchFile(script) : { script, env: {} };
+  const scriptPath = createTempFile(`launch.${ext}`, file.script);
 
   log.info(`Server launch script:\n${script}`);
 
@@ -820,7 +863,7 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o755);
   }
 
-  return { scriptPath, containerName, notices };
+  return { scriptPath, scriptEnv: file.env, containerName, notices };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -940,10 +983,12 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         let containerName: string;
+        let scriptEnv: Record<string, string>;
         let notices: string[];
         try {
           ({
             scriptPath: launchScriptPath,
+            scriptEnv,
             containerName,
             notices
           } = createLaunchScript(
@@ -986,7 +1031,8 @@ export class JupyterServer {
               process.env.JLAB_DESKTOP_CONFIG_DIR || getUserDataDir(),
             JUPYTERLAB_WORKSPACES_DIR:
               process.env.JLAB_DESKTOP_WORKSPACES_DIR || jlabWorkspacesDir,
-            ...serverEnvVars
+            ...serverEnvVars,
+            ...scriptEnv
           },
           timeout: 500000000,
           maxBuffer: 1024 * 1024 * 10 // increase max buffer to 10 MB

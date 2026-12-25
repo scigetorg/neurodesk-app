@@ -177,8 +177,6 @@ export class ContainerConfigParser {
    * Substitute variables in a string with actual values
    */
   private substituteVariables(text: string, context: VariableContext): string {
-    let result = text;
-
     // Replace all placeholders with actual values
     const substitutions: { [key: string]: string } = {
       '{port}': context.port,
@@ -200,14 +198,11 @@ export class ContainerConfigParser {
         context.containerName || this.containerConfig.containerName || ''
     };
 
-    for (const [placeholder, value] of Object.entries(substitutions)) {
-      result = result.replace(
-        new RegExp(placeholder.replace(/[{}]/g, '\\$&'), 'g'),
-        value
-      );
-    }
-
-    return result;
+    // In one pass, so that a path can contain "$&" or "{port}".
+    return text.replace(
+      /\{\w+\}/g,
+      placeholder => substitutions[placeholder] ?? placeholder
+    );
   }
 
   /**

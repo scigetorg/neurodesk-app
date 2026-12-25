@@ -305,17 +305,11 @@ export function setupCliSymlinks(options: ISetupCliSymlinksOptions): void {
 }
 
 export function customRelaunch(): void {
-  const script = `while kill -0 ${process.pid} 2>/dev/null; do
-    sleep 0.1
-    done
-    ${process.argv.join(' ')} & disown
-    exit
-  `;
-  spawn('sh', ['-c', `"${script}"`], {
-    shell: true,
+  // The arguments can be names of files, so the shell must not read them.
+  const script =
+    'while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; exec "$@"';
+  spawn('sh', ['-c', script, String(process.pid), ...process.argv], {
     detached: true,
     stdio: 'ignore'
   });
-  // Exit the parent process
-  // process.exit();
 }
