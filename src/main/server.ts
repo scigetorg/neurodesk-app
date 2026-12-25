@@ -47,6 +47,12 @@ const SERVER_LAUNCH_TIMEOUT = 40 * 60000; // milliseconds
 const JUPYTER_STARTUP_TIMEOUT = 10 * 60000; // 10 min for Jupyter to start after container is up
 const SERVER_RESTART_LIMIT = 1; // max server restarts
 
+/**
+ * Where every engine command runs, the launch script too. A relative entry in
+ * the PATH of the user would else lead to another engine.
+ */
+const ENGINE_DIR = os.tmpdir();
+
 function waitForDeadline(deadline: { value: number }): Promise<boolean> {
   return new Promise(resolve => {
     const check = () => {
@@ -279,6 +285,7 @@ export function detectSharedHost(
   try {
     const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
       encoding: 'utf-8',
+      cwd: ENGINE_DIR,
       env,
       timeout: 5000
     });
@@ -311,7 +318,12 @@ export function resolveContainerName(
           isLinux ? 'timeout 30 ' : ''
         }${engineType} rm -f ${containerName} &>/dev/null`;
   try {
-    execSync(rmCmd, { encoding: 'utf-8', env, timeout: 35000 });
+    execSync(rmCmd, {
+      encoding: 'utf-8',
+      cwd: ENGINE_DIR,
+      env,
+      timeout: 35000
+    });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.debug(
@@ -801,6 +813,7 @@ function runsAsOtherUser(
       {
         encoding: 'utf8',
         timeout: 5000,
+        cwd: ENGINE_DIR,
         env: engineEnv(serverEnvVars)
       }
     ).includes('rootless');
@@ -1174,7 +1187,7 @@ export class JupyterServer {
         const serverEnvVars = withPath(this._info.serverEnvVars);
 
         const execOptions = {
-          cwd: os.tmpdir(),
+          cwd: ENGINE_DIR,
           shell: isWin ? 'cmd.exe' : '/bin/bash',
           env: {
             ...process.env,
@@ -1443,6 +1456,7 @@ export class JupyterServer {
         `${this._info.engine} rm -f ${this._info.containerName}`,
         {
           shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/bash',
+          cwd: ENGINE_DIR,
           env: engineEnv(this._info.serverEnvVars),
           timeout: 10000
         },

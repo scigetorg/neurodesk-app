@@ -278,6 +278,7 @@ onLinux('folders of a launch', () => {
       );
       expect(engineCalls).toHaveLength(engine === 'tinyrange' ? 0 : 2);
       for (const [, options] of engineCalls) {
+        expect(options.cwd).toBe(os.tmpdir());
         expect(options.env.DOCKER_HOST).toBe('tcp://other');
       }
     });
@@ -521,7 +522,8 @@ onLinux('variables for the engine', () => {
     (execFile as any).mockClear();
     (execFile as any).mockImplementation((...args: any[]) => args.pop()(null));
     await server._removeContainer();
-    expect((execFile as any).mock.calls[0][1].env).toEqual(isSet);
+    const [, options] = (execFile as any).mock.calls[0];
+    expect(options).toMatchObject({ cwd: os.tmpdir(), env: isSet });
   });
 });
 
