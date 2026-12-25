@@ -716,8 +716,13 @@ function prepareTinyRangeDisk(
     fs.renameSync(disk, keptDisk);
   }
   fs.mkdirSync(buildDir, { recursive: true });
-  if (!fs.existsSync(marker)) {
-    fs.writeFileSync(marker, DISK_MARKER);
+  try {
+    fs.writeFileSync(marker, DISK_MARKER, { flag: 'wx' });
+  } catch (error) {
+    // Something else has this name, and stays as it is.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error;
+    }
   }
   return keptDisk;
 }
@@ -736,6 +741,11 @@ function checkStorageSigns(
   if (hasOtherHome(setting, serverEnvVars)) {
     throw new Error(
       `The storage directory "${setting}" can't be used, because the environment variables in the settings name another home folder. Open the settings and enter the full path of the folder.`
+    );
+  }
+  if (!expandHome(setting).trim()) {
+    throw new Error(
+      `The storage directory "${setting}" can't be used, because it names no folder. Open the settings and enter the full path of a folder, or leave the field empty for the default folder.`
     );
   }
   const sign = findShellSign(setting);

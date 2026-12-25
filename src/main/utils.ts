@@ -35,10 +35,11 @@ export function getUserHomeDir(): string {
 }
 
 // Spaces before the path were left to the shell too.
-const QUOTED = /^[ \t]*(["'])(.+)\1$/;
+const SPACES = /^[ \t]+/;
+const QUOTED = /^(["'])(.+)\1$/;
 
 function withoutQuotes(setting: string): string {
-  return setting.replace(QUOTED, '$2').replace(/^[ \t]+/, '');
+  return setting.replace(SPACES, '').replace(QUOTED, '$2');
 }
 
 function homeAtStart(): RegExp {
@@ -74,7 +75,7 @@ export function hasOtherHome(
 }
 
 /** Names that earlier versions replaced in a storage setting too. */
-const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
+const PLACEHOLDER = /\{(storageDir|storageMount|additionalDir|imageRegistry|volume_mount|macAddress|podmanNetworkOpts|containerName)\}/;
 
 /**
  * A sign in a storage setting for which the shell of version 2.2.3 may have
@@ -82,7 +83,7 @@ const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|ma
  * start with it at all. The name of the home folder was never read.
  */
 export function findShellSign(setting: string): string {
-  const quote = QUOTED.exec(setting)?.[1];
+  const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
   let signs: RegExp;
@@ -94,7 +95,8 @@ export function findShellSign(setting: string): string {
     signs = /["`\r\n]|\\(?=["$`\\])|\$(?=[\w{([@*#?!$&'-])/;
   } else {
     // One "'" alone has no end, so version 2.2.3 did not start.
-    signs = /["`\\\r\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])/;
+    // "{1..1}" and "<(" stand for something else too.
+    signs = /["`\\\r\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>](?=\()|\{(?=([-+]?\d+\.\.[-+]?\d+|[a-z]\.\.[a-z])(\.\.[-+]?\d+)?\})/i;
     if (name === path && name.startsWith('~')) {
       return '~';
     }

@@ -306,6 +306,10 @@ onLinux('folders of a launch', () => {
       fs.writeFileSync(at('project/build/persist/old'), '');
       const notes = at('project/build/persist-starts-empty');
       fs.writeFileSync(notes, 'existing notes');
+      fs.mkdirSync(at('other/build'), { recursive: true });
+      fs.symlinkSync(at('gone'), at('other/build/persist-starts-empty'));
+      await launch(engine, { storage: at('other') });
+      expect(fs.existsSync(at('gone'))).toBe(false);
       await launch(engine, { storage: at('project') });
       await launch(engine, { storage: '~/project' });
       expect(fs.readFileSync(notes, 'utf8')).toBe('existing notes');
@@ -315,11 +319,14 @@ onLinux('folders of a launch', () => {
       expect(disks).toHaveLength(1);
     });
 
-    it.each(['""', "''"])('refuses %s as a folder', async storage => {
-      await expect(launch(engine, { storage })).rejects.toThrow(
-        "can't be used"
-      );
-    });
+    it.each(['""', "''", ' ', '" "', " '\t'"])(
+      'refuses %s as a folder',
+      async storage => {
+        await expect(launch(engine, { storage })).rejects.toThrow(
+          "can't be used"
+        );
+      }
+    );
 
     it.each([
       '{storageMount}',
@@ -665,8 +672,16 @@ onLinux('an old storage setting', () => {
     ['/d/a^b', '/d/a^b'],
     [' \t/d/ab', '/d/ab'],
     [' "/d/a b"', '/d/a b'],
+    ['" /d/ab"', ' /d/ab'],
+    ['" ~/ab"', ' ~/ab'],
     ['/d/{port}', '/d/{port}'],
     ['/d/a{b,c}', null],
+    ['/d/a{1..1}', '/d/a1'],
+    ['/d/a{b..b}c', '/d/abc'],
+    ["'/d/a{1..1}'", '/d/a{1..1}'],
+    ['/d/a{b..}', '/d/a{b..}'],
+    ['/d/a<(b)', '/d/a/dev/fd/63'],
+    ['/d/{storageDir}', 'another build folder with TinyRange'],
     ['"/d/Anna\'s data"', "/d/Anna's data"],
     ['"/d/a\\b"', '/d/a\\b'],
     ['"/d/a\\\\b"', '/d/a\\b'],

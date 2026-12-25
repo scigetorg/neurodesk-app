@@ -5,6 +5,7 @@ import * as path from 'path';
 import { app, net } from 'electron';
 import log from 'electron-log';
 import {
+  dropParentSteps,
   findAdditionalDirectory,
   findDirectory,
   getLogFilePath,
@@ -365,10 +366,14 @@ export function buildScrubList(): string[] {
     scrubList.push(workingDir);
   }
 
+  // The launch uses the storage folder without "..".
+  const clearPath = dropParentSteps(storagePath);
   // The launch log names the additional directory, and the folders that links
   // lead to.
   for (const folder of [
     findDirectory(storagePath),
+    clearPath,
+    findDirectory(clearPath),
     userSettings.getValue(SettingType.neurodesktopStorageDirectory),
     userSettings.getValue(SettingType.serverArgs),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
