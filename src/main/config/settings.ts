@@ -137,11 +137,11 @@ export class UserSettings {
 
       defaultWorkingDirectory: new Setting<string>(''),
       neurodesktopStorageDirectory: new Setting<string>(''),
-      serverArgs: new Setting<string>('', { wsOverridable: true }),
-      overrideDefaultServerArgs: new Setting<boolean>(false, {
-        wsOverridable: true
-      }),
-      serverEnvVars: new Setting<KeyValueMap>({}, { wsOverridable: true }),
+      // The launch settings are the user's own. A folder that is opened must
+      // not change what the desktop gets access to.
+      serverArgs: new Setting<string>(''),
+      overrideDefaultServerArgs: new Setting<boolean>(false),
+      serverEnvVars: new Setting<KeyValueMap>({}),
       engineType: new Setting<EngineType>(EngineType.Docker),
       startupMode: new Setting<StartupMode>(StartupMode.WelcomePage),
       cvmfsMode: new Setting<CvmfsMode>(CvmfsMode.Stream),
@@ -269,11 +269,8 @@ export class WorkspaceSettings extends UserSettings {
       }
     }
 
-    // Write when there is something to persist, or when a previous file needs
-    // to be cleared. mkdir is unconditional: recursive mode is a no-op when the
-    // directory already exists, and an existsSync guard first only opens a
-    // TOCTOU race (CodeQL js/file-system-race, CWE-367).
-    if (Object.keys(wsSettings).length > 0 || fs.existsSync(wsSettingsPath)) {
+    // A file without such settings belongs to the folder and stays as it is.
+    if (Object.keys(wsSettings).length > 0) {
       fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
       fs.writeFileSync(wsSettingsPath, JSON.stringify(wsSettings, null, 2));
     }

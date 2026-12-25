@@ -1,4 +1,4 @@
-import { ChildProcess, execFile, execSync } from 'child_process';
+import { ChildProcess, execFile, execFileSync, execSync } from 'child_process';
 import { dialog } from 'electron';
 import { ArrayExt } from '@lumino/algorithm';
 import log from 'electron-log';
@@ -8,13 +8,12 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { expandHome, getFreePort, getUserDataDir } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
   KeyValueMap,
-  resolveWorkingDirectory,
   SettingType,
   userSettings,
   WorkspaceSettings
@@ -504,7 +503,6 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   } else {
     if (isTinyRange) {
       script = `
-        umask 000
         ${launchCmd}
         `;
     } else {
@@ -616,6 +614,79 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
+/** The folder that the setting names, without links. '' if there is none. */
+export function findAdditionalDirectory(setting: string): string {
+  const folder = expandHome(setting);
+  if (!path.isAbsolute(folder)) {
+    return '';
+  }
+  try {
+    return fs.statSync(folder).isDirectory() ? fs.realpathSync(folder) : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Whether files of the desktop belong to another user ID than that of the
+ * user. Such a desktop can write only to folders that are open to everyone.
+ */
+function runsAsOtherUser(
+  engineType: EngineType,
+  serverEnvVars: KeyValueMap = {}
+): boolean {
+  if (process.platform !== 'linux') {
+    return false;
+  }
+  if (engineType !== EngineType.Docker) {
+    return engineType === EngineType.Podman;
+  }
+  try {
+    return execFileSync(
+      'docker',
+      ['info', '--format', '{{json .SecurityOptions}}'],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        env: { ...process.env, ...serverEnvVars }
+      }
+    ).includes('rootless');
+  } catch {
+    return false;
+  }
+}
+
+function isOpenToEveryone(folder: string): boolean {
+  try {
+    return (fs.statSync(folder).mode & 0o7) === 0o7;
+  } catch {
+    return true;
+  }
+}
+
+function describeClosedFolder(folder: string, engineType: EngineType): string {
+  return `The desktop may not be able to open or save files in "${folder}", because ${engineType} runs it as another user. The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx ${quoteForShell(
+    folder
+  )} - other users of this computer may then get access to the folder too.`;
+}
+
+function quoteForShell(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+const shownNotices = new Set<string>();
+
+/** Show each notice once, and let the launch go on. */
+function showNotices(notices: string[]): void {
+  const message = notices.filter(notice => !shownNotices.has(notice));
+  if (message.length === 0) {
+    return;
+  }
+  message.forEach(notice => shownNotices.add(notice));
+  log.warn(message.join('\n'));
+  dialog.showMessageBox({ type: 'warning', message: message.join('\n\n') });
+}
+
 /**
  * Resolve the host-side inputs (settings, paths, OS probing), hand them to
  * generateLaunchScript and write the result to a temp file.
@@ -627,7 +698,7 @@ function createLaunchScript(
   token: string,
   containerConfigName: string,
   imageVersion?: string
-): { scriptPath: string; containerName: string } {
+): { scriptPath: string; containerName: string; notices: string[] } {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
@@ -652,15 +723,16 @@ function createLaunchScript(
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
-  const storageDirectory =
-    customStorageDirectory ||
-    getDefaultStorageDirectory(
-      process.platform,
-      parser.getDefaultStorageMount()
-    );
+  const storageDirectory = customStorageDirectory
+    ? expandHome(customStorageDirectory)
+    : getDefaultStorageDirectory(
+        process.platform,
+        parser.getDefaultStorageMount()
+      );
+  const isOtherUser = runsAsOtherUser(engineType, serverInfo.serverEnvVars);
   if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
     fs.mkdirSync(storageDirectory, { recursive: true });
-    if (process.platform === 'linux') {
+    if (isOtherUser) {
       fs.chmodSync(storageDirectory, 0o777);
     }
   }
@@ -678,11 +750,18 @@ function createLaunchScript(
 
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
-  let additionalDirectory = '';
-  if (serverInfo.serverArgs) {
-    additionalDirectory = resolveWorkingDirectory(serverInfo.serverArgs);
-    if (process.platform === 'linux') {
-      fs.chmodSync(additionalDirectory, 0o777);
+  const additionalDirectory = findAdditionalDirectory(serverInfo.serverArgs);
+  const notices: string[] = [];
+  if (serverInfo.serverArgs && !additionalDirectory) {
+    notices.push(
+      `The additional directory "${serverInfo.serverArgs}" was not found, so the desktop starts without it. You can change it in the settings.`
+    );
+  }
+  if (isOtherUser) {
+    for (const folder of [storageDirectory, additionalDirectory]) {
+      if (folder && !isOpenToEveryone(folder)) {
+        notices.push(describeClosedFolder(folder, engineType));
+      }
     }
   }
 
@@ -741,7 +820,7 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o755);
   }
 
-  return { scriptPath, containerName };
+  return { scriptPath, containerName, notices };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -861,8 +940,13 @@ export class JupyterServer {
 
         let launchScriptPath: string;
         let containerName: string;
+        let notices: string[];
         try {
-          ({ scriptPath: launchScriptPath, containerName } = createLaunchScript(
+          ({
+            scriptPath: launchScriptPath,
+            containerName,
+            notices
+          } = createLaunchScript(
             this._info,
             this._info.engine,
             this._info.port,
@@ -875,6 +959,7 @@ export class JupyterServer {
           return;
         }
         this._info.containerName = containerName;
+        showNotices(notices);
 
         const jlabWorkspacesDir = path.join(
           this._info.workingDirectory,

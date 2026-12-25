@@ -131,15 +131,12 @@ conditionalRunArgs:
 # TinyRange -E prelude (env vars + fuse/permission setup before server args).
 # It opens the -E quote that tinyrangePostArgs closes, so the two are only
 # emitted together with the default server args.
+# The desktop user gets the IDs of the host user, as with Docker. Commands that
+# change permissions must not run on the mounted folders: they change the
+# folders on the host, and TinyRange follows links there.
 tinyrangePrelude:
-  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R 1000:1000 /{storageMount}; chmod -R 777 /{storageMount};'
-  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R "$(id -u)":"$(id -g)" /{storageMount}; chmod -R 777 /{storageMount};'
-
-# Appended to the TinyRange prelude when an additional directory is mounted at
-# /data. TinyRange has no --user, so the mount is owned by root until fixed.
-tinyrangeAdditionalDirPrelude:
-  windows: ' find /data -maxdepth 1 -exec chown 1000:1000 {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
-  unix: ' find /data -maxdepth 1 -exec chown "$(id -u)":"$(id -g)" {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
+  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse;'
+  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "chmod 777 /dev/fuse;'
 
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # For Docker/Podman, {serverPort} resolves to {containerPort} (8888).

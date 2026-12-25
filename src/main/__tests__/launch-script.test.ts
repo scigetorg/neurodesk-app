@@ -106,9 +106,6 @@ describe('YAML storage mount', () => {
     expect(script).toContain(`${hostPath}:/app-storage`);
     expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
     expect(script).not.toContain(':/neurodesktop-storage');
-    if (engineType === EngineType.TinyRange) {
-      expect(script).toContain('chmod -R 777 /app-storage');
-    }
   });
 
   it('keeps a custom host directory and uses the configured container target', () => {
@@ -767,64 +764,32 @@ describe('generateLaunchScript', () => {
     });
   });
 
-  // ── TinyRange /data permissions ──
+  // ── Permissions of the user's folders ──
   //
-  // TinyRange mounts the working directory as root, so the jovyan user cannot
-  // write to it until the -E prelude fixes ownership. -maxdepth 1 keeps this
-  // bounded — a recursive chown over a large working dir stalls startup.
+  // TinyRange passes chmod and chown on to the host and follows links there,
+  // so the desktop user gets the IDs of the host user instead.
 
-  describe('TinyRange /data permissions', () => {
-    it('fixes ownership and mode of /data when a working dir is mounted', () => {
+  it.each(['linux', 'darwin', 'win32'])(
+    'changes no permissions on the mounted folders with TinyRange (%s)',
+    platform => {
       const script = generateLaunchScript(
         baseParams({
           engineType: EngineType.TinyRange,
+          platform,
+          // generateLaunchScript checks that the folder exists.
           additionalDirectory: '/tmp'
         })
       );
-      expect(script).toContain('find /data -maxdepth 1 -exec chown');
-      expect(script).toContain('find /data -maxdepth 1 -exec chmod 777');
-      // Failures must not abort the prelude — the mount may be read-only.
-      expect(script).toContain('2>/dev/null || true');
-    });
-
-    it('omits the /data fixups when no working dir is mounted', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          engineType: EngineType.TinyRange,
-          additionalDirectory: ''
-        })
+      expect(script).toContain('"/tmp":/data');
+      expect(script).toContain('chmod 777 /dev/fuse');
+      expect(script.replace('chmod 777 /dev/fuse', '')).not.toMatch(
+        /chmod|chown|umask/
       );
-      expect(script).not.toContain('/data');
-    });
-
-    it('omits the /data fixups when default server args are overridden', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          engineType: EngineType.TinyRange,
-          additionalDirectory: '/tmp',
-          overrideDefaultServerArgs: true
-        })
-      );
-      expect(script).not.toContain('find /data');
-    });
-
-    it('always fixes /neurodesktop-storage ownership', () => {
-      const script = generateLaunchScript(
-        baseParams({ engineType: EngineType.TinyRange })
-      );
-      expect(script).toContain('chown -R');
-      expect(script).toContain('chmod -R 777 /neurodesktop-storage');
-    });
-  });
-
-  // ── TinyRange ownership IDs per platform ──
-  //
-  // `id -u` / `id -g` do not exist on Windows, so the uid/gid must be the
-  // literal 1000:1000 there. Emitting the shell substitution on Windows makes
-  // chown fail and leaves the mounts root-owned.
+    }
+  );
 
   describe('TinyRange uid/gid per platform', () => {
-    it('uses literal 1000:1000 on Windows', () => {
+    it('keeps the IDs of the image on Windows', () => {
       const script = generateLaunchScript(
         baseParams({
           engineType: EngineType.TinyRange,
@@ -834,8 +799,6 @@ describe('generateLaunchScript', () => {
           additionalDirectory: '/tmp'
         })
       );
-      expect(script).toContain('chown -R 1000:1000 /neurodesktop-storage');
-      expect(script).toContain('-exec chown 1000:1000 {} +');
       expect(script).not.toContain('id -u');
       expect(script).not.toContain('id -g');
     });
@@ -850,9 +813,8 @@ describe('generateLaunchScript', () => {
           })
         );
         expect(script).toContain(
-          'chown -R "$(id -u)":"$(id -g)" /neurodesktop-storage'
+          '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "'
         );
-        expect(script).toContain('-exec chown "$(id -u)":"$(id -g)" {} +');
         expect(script).not.toContain('1000:1000');
       }
     });

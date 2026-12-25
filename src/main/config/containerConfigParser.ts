@@ -64,9 +64,6 @@ export interface BaseContainerConfig {
   tinyrangePrelude?: {
     [platform: string]: string;
   };
-  tinyrangeAdditionalDirPrelude?: {
-    [platform: string]: string;
-  };
   defaultServerArgs?: string[];
   tinyrangePostArgs?: string;
   containerPort?: string;
@@ -377,11 +374,7 @@ export class ContainerConfigParser {
       // The TinyRange prelude opens the -E quote that tinyrangePostArgs
       // closes, so it only makes sense alongside the server args.
       if (isTinyRange) {
-        const prelude = this.getTinyrangePrelude(
-          context,
-          platformType,
-          options.additionalDir
-        );
+        const prelude = this.getTinyrangePrelude(context, platformType);
         if (prelude) {
           args.push(prelude);
         }
@@ -541,19 +534,13 @@ export class ContainerConfigParser {
    */
   public getTinyrangePrelude(
     context: VariableContext,
-    platform?: PlatformType,
-    additionalDir?: string
+    platform?: PlatformType
   ): string | null {
     const platformType = platform || this.getPlatform();
     if (!this.baseContainerConfig.tinyrangePrelude?.[platformType]) {
       return null;
     }
-    let prelude = this.baseContainerConfig.tinyrangePrelude[platformType];
-    const additionalDirPrelude = this.baseContainerConfig
-      .tinyrangeAdditionalDirPrelude?.[platformType];
-    if (additionalDir && additionalDirPrelude) {
-      prelude += additionalDirPrelude;
-    }
+    const prelude = this.baseContainerConfig.tinyrangePrelude[platformType];
     return this.substituteVariables(prelude, context);
   }
 

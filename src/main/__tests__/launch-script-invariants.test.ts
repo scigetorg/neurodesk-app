@@ -329,15 +329,14 @@ describe('launch script invariants', () => {
       ).not.toContain('OLLAMA_HOST');
     });
 
-    it('passes NB_UID/NB_GID to Docker/Podman only', () => {
-      // TinyRange fixes ownership through its -E chown prelude instead.
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.Docker }))
-      ).toContain('-e NB_UID=');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.TinyRange }))
-      ).not.toContain('-e NB_UID=');
-    });
+    it.each(Object.values(EngineType))(
+      'gives the desktop user the IDs of the host user (%s)',
+      engineType => {
+        expect(generateLaunchScript(baseParams({ engineType }))).toContain(
+          '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)"'
+        );
+      }
+    );
   });
 
   // ── Syntax validation ──

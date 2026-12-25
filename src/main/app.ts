@@ -15,7 +15,7 @@ import log from 'electron-log';
 import * as yaml from 'js-yaml';
 import * as semver from 'semver';
 import * as fs from 'fs';
-import { clearSession, customRelaunch, isDarkTheme } from './utils';
+import { clearSession, customRelaunch, expandHome, isDarkTheme } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -245,7 +245,7 @@ export function getNeurodesktopStoragePath(): string {
     SettingType.neurodesktopStorageDirectory
   );
   if (custom) {
-    return custom;
+    return expandHome(custom);
   }
   return getDefaultStorageDirectory(
     process.platform,
@@ -255,12 +255,14 @@ export function getNeurodesktopStoragePath(): string {
 }
 
 function createNeurodesktopStorage() {
+  // The launch creates the default folder, because its mode depends on the
+  // engine.
+  if (!userSettings.getValue(SettingType.neurodesktopStorageDirectory)) {
+    return;
+  }
   const storagePath = getNeurodesktopStoragePath();
   if (!fs.existsSync(storagePath)) {
     fs.mkdirSync(storagePath, { recursive: true });
-    if (process.platform === 'linux') {
-      fs.chmodSync(storagePath, 0o777);
-    }
   }
 }
 

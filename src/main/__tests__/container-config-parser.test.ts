@@ -294,14 +294,12 @@ describe('ContainerConfigParser', () => {
       expect(prelude).toContain('NEURODESKTOP_VERSION=');
       expect(prelude).toContain('CVMFS_DISABLE=');
       expect(prelude).toContain('GRANT_SUDO=yes');
-      expect(prelude).toContain('chown -R');
-      expect(prelude).toContain('chmod -R 777 /neurodesktop-storage');
+      expect(prelude).toContain('-e NB_UID="$(id -u)" -e NB_GID="$(id -g)"');
     });
 
-    it('uses literal uid on windows', () => {
+    it('keeps the IDs of the image on windows', () => {
       const ctx = makeContext();
       const prelude = parser.getTinyrangePrelude(ctx, 'windows');
-      expect(prelude).toContain('chown -R 1000:1000');
       expect(prelude).not.toContain('id -u');
     });
 
@@ -473,8 +471,6 @@ describe('ContainerConfigParser', () => {
         '--volume neurodeskHome,20480,/home,persist',
         '--auto-scale',
         'chmod 777 /dev/fuse',
-        'chown -R',
-        'chmod -R 777 /neurodesktop-storage',
         '-e NEURODESKTOP_VERSION=',
         '-e CVMFS_DISABLE=',
         '-e GRANT_SUDO=yes',
@@ -556,25 +552,6 @@ describe('ContainerConfigParser', () => {
       expect(
         parser.getConditionalRunArgs(EngineType.TinyRange, 'unix', '2404')
       ).toHaveLength(0);
-    });
-  });
-
-  // ── TinyRange /data prelude ──
-
-  describe('tinyrangeAdditionalDirPrelude', () => {
-    it('fixes /data ownership when a directory is mounted', () => {
-      const prelude = parser.getTinyrangePrelude(
-        makeContext(),
-        'unix',
-        '/mnt/scratch'
-      );
-      expect(prelude).toContain('find /data -maxdepth 1 -exec chown');
-      expect(prelude).toContain('find /data -maxdepth 1 -exec chmod 777');
-    });
-
-    it('leaves the prelude alone when nothing is mounted at /data', () => {
-      const prelude = parser.getTinyrangePrelude(makeContext(), 'unix');
-      expect(prelude).not.toContain('/data');
     });
   });
 
