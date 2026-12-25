@@ -439,6 +439,11 @@ describe('a session window', () => {
         ],
         ['a file address', () => uri('extra/a.ipynb'), 'extra/a.ipynb'],
         [
+          'a file address with .. after a link',
+          () => `${uri('shortcut')}/../a.ipynb`,
+          'extra/a.ipynb'
+        ],
+        [
           'a special name',
           () => uri('storage/x y#%41.ipynb'),
           'an unusual name'
