@@ -86,6 +86,7 @@ describe('JupyterServer.stop', () => {
       } else {
         setTimeout(() => {
           ended = execFileMock.mock.calls.length === 1;
+          (server as any)._nbServer.exitCode = 1;
           (execFileMock.mock.calls[0] as any)[3]();
         });
       }
@@ -97,7 +98,7 @@ describe('JupyterServer.stop', () => {
       engine: EngineType.Podman,
       containerName: 'neurodeskapp'
     };
-    (server as any)._nbServer = { pid: 1234 };
+    (server as any)._nbServer = { pid: 1234, exitCode: null };
 
     const original = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -114,5 +115,31 @@ describe('JupyterServer.stop', () => {
       'taskkill',
       'podman rm -f neurodeskapp'
     ]);
+  });
+
+  it('counts as running while the launcher cannot be ended on Windows', async () => {
+    const launcher = { pid: 1234, exitCode: null as number | null };
+    execFileMock.mockImplementation((...args) => {
+      const [callback] = args.slice(-1);
+      callback(args[0] === 'taskkill' ? new Error('timeout') : null, '', '');
+    });
+    const server = Object.create(JupyterServer.prototype) as JupyterServer;
+    (server as any)._info = {
+      engine: EngineType.Docker,
+      containerName: 'neurodeskapp'
+    };
+    (server as any)._nbServer = launcher;
+
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      await expect(server.stop()).rejects.toThrow('could not be stopped');
+      expect(server.stopped).not.toBe(true);
+      launcher.exitCode = 1;
+      await server.stop();
+      expect(server.stopped).toBe(true);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
   });
 });

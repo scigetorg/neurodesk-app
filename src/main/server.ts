@@ -9,13 +9,12 @@ import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { EventTypeMain } from './eventtypes';
 import { IDisposable } from './tokens';
-import { getFreePort, getUserDataDir } from './utils';
+import { getFreePort, getUserDataDir, getUserHomeDir } from './utils';
 
 export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
 import {
   EngineType,
   KeyValueMap,
-  resolveWorkingDirectory,
   SettingType,
   userSettings,
   WorkspaceSettings
@@ -28,10 +27,12 @@ import {
   PlatformType,
   VariableContext
 } from './config/containerConfigParser';
-import { IContainerMount } from './config/containerMounts';
+import { IContainerCatalogEntry } from './config/containerCatalogSchema';
+import { canonicalDirectory, IContainerMount } from './config/containerMounts';
 import { getDefaultStorageDirectory } from './config/storageMount';
 import {
   defaultContainerId,
+  getContainerCatalog,
   requireContainerEntry
 } from './config/catalogInstance';
 
@@ -405,7 +406,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const escape = (text: string) =>
     escapeForScript(text, isWin, hasDelayedExpansion);
   const quoteIfNeeded = (text: string) =>
-    /^[\w@+=:,./~-]*$/.test(text) ? text : `"${escape(text)}"`;
+    /^[\w@+:./~-]*$/.test(text) ? text : `"${escape(text)}"`;
   // Already escaped, for between double quotes.
   const additionalDir = escape(
     isWin ? additionalDirectory.replace(/\\/g, '/') : additionalDirectory
@@ -713,16 +714,22 @@ function resolveTinyrangePath(isWin: boolean): string {
   ).replace(/\\/g, '/');
 }
 
+function isDirectory(directory: string): boolean {
+  try {
+    return fs.statSync(directory).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The host directories that a desktop can see: its storage folder, and the
  * additional directory if the user has set one.
  */
 export function getContainerMounts(
-  containerConfigName: string,
+  storageMount: string,
   additionalDirectory: string
 ): IContainerMount[] {
-  const storageMount = requireContainerEntry(containerConfigName)
-    .defaultStorageMount;
   const mounts = [
     {
       hostDirectory:
@@ -731,9 +738,10 @@ export function getContainerMounts(
       jupyterFolder: storageMount
     }
   ];
-  if (additionalDirectory) {
+  // Without it, no other folder takes its place.
+  if (additionalDirectory && isDirectory(additionalDirectory)) {
     mounts.push({
-      hostDirectory: resolveWorkingDirectory(additionalDirectory),
+      hostDirectory: additionalDirectory,
       jupyterFolder: 'data'
     });
   }
@@ -755,7 +763,7 @@ function createLaunchScript(
   engineType: EngineType,
   port: number,
   token: string,
-  containerConfigName: string,
+  containerEntry: IContainerCatalogEntry,
   imageVersion?: string
 ): ILaunch {
   const isWin = process.platform === 'win32';
@@ -766,30 +774,41 @@ function createLaunchScript(
     'config/baseContainerConfig.yml'
   );
   log.debug(
-    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${containerConfigName}`
+    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${serverInfo.containerConfigName}`
   );
 
   const parser = new ContainerConfigParser(
     baseContainerConfigPath,
-    requireContainerEntry(containerConfigName),
+    containerEntry,
     imageVersion
   );
 
   if (!parser.isValid) {
-    throw new Error(`Invalid container config: ${containerConfigName}`);
+    throw new Error(
+      `Invalid container config: ${serverInfo.containerConfigName}`
+    );
   }
 
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
-  const mounts = getContainerMounts(containerConfigName, serverInfo.serverArgs);
-  const storageDirectory = mounts[0].hostDirectory;
-  if (!customStorageDirectory && !fs.existsSync(storageDirectory)) {
-    fs.mkdirSync(storageDirectory, { recursive: true });
+  const configuredMounts = getContainerMounts(
+    containerEntry.defaultStorageMount,
+    serverInfo.serverArgs
+  );
+  const configuredStorage = configuredMounts[0].hostDirectory;
+  if (!customStorageDirectory && !fs.existsSync(configuredStorage)) {
+    fs.mkdirSync(configuredStorage, { recursive: true });
     if (process.platform === 'linux') {
-      fs.chmodSync(storageDirectory, 0o777);
+      fs.chmodSync(configuredStorage, 0o777);
     }
   }
+  // The launch and the later search for a file use exactly these.
+  const mounts = configuredMounts.map(mount => ({
+    ...mount,
+    hostDirectory: canonicalDirectory(mount.hostDirectory)
+  }));
+  const storageDirectory = mounts[0].hostDirectory;
 
   if (isTinyRange) {
     const buildDir = path.join(storageDirectory, 'build');
@@ -805,7 +824,15 @@ function createLaunchScript(
   // The "additional working directory" setting is the only host directory
   // mounted into the container (at /data).
   const additionalDirectory = mounts[1]?.hostDirectory ?? '';
-  if (additionalDirectory && process.platform === 'linux') {
+  if (serverInfo.serverArgs && !additionalDirectory) {
+    log.warn('The additional directory does not exist, so it is not mounted.');
+  }
+  if (
+    additionalDirectory &&
+    process.platform === 'linux' &&
+    // Other users must not get access to everything in the home directory.
+    additionalDirectory !== canonicalDirectory(getUserHomeDir())
+  ) {
     fs.chmodSync(additionalDirectory, 0o777);
   }
 
@@ -915,6 +942,18 @@ async function waitUntilServerIsUp(
   });
 }
 
+/** Send a signal to a process group. Returns false when it has ended. */
+function signalGroup(
+  id: number | undefined,
+  signal: NodeJS.Signals | 0
+): boolean {
+  try {
+    return id !== undefined && process.kill(-id, signal);
+  } catch {
+    return false;
+  }
+}
+
 export class JupyterServer {
   constructor(options: JupyterServer.IOptions, progressView: ProgressView) {
     this._options = options;
@@ -925,6 +964,9 @@ export class JupyterServer {
     // Automatic sessions and file or folder launches name no config.
     this._info.containerConfigName =
       this._options.containerConfigName || defaultContainerId();
+    this._containerEntry = getContainerCatalog().getEntry(
+      this._info.containerConfigName
+    );
     this._info.imageVersion = this._options.imageVersion;
 
     const wsSettings = new WorkspaceSettings(workingDir);
@@ -939,6 +981,17 @@ export class JupyterServer {
 
   get info(): JupyterServer.IInfo {
     return this._info;
+  }
+
+  /**
+   * What this server launches. It stays the same when the catalog changes, as
+   * the check for a conflict and the launch must mean the same container.
+   */
+  get containerEntry(): IContainerCatalogEntry {
+    this._containerEntry ??= requireContainerEntry(
+      this._info.containerConfigName
+    );
+    return this._containerEntry;
   }
 
   /**
@@ -1004,7 +1057,7 @@ export class JupyterServer {
             this._info.engine,
             this._info.port,
             this._info.token,
-            this._info.containerConfigName,
+            this.containerEntry,
             this._info.imageVersion
           );
           this._info.containerName = this._launch.containerName;
@@ -1063,6 +1116,7 @@ export class JupyterServer {
         // Not execFile: it kills the script once its output exceeds a limit,
         // which a long download with live progress would reach.
         this._nbServer = spawn(launchScriptPath, [], execOptions);
+        this._launcherEnded = false;
         this._nbServer.stdout!.setEncoding('utf8');
         this._nbServer.stderr!.setEncoding('utf8');
 
@@ -1274,6 +1328,7 @@ export class JupyterServer {
         };
 
         this._nbServer.on('exit', (code, signal) => {
+          this._launcherEnded = isWin || !signalGroup(this._nbServer.pid, 0);
           // The engine's last message can still be on its way. A process that
           // the script left behind can hold the output open, so wait briefly.
           const wasStarted = started;
@@ -1322,7 +1377,7 @@ export class JupyterServer {
 
     this._stopServer = new Promise<void>((resolve, reject) => {
       if (this._nbServer !== undefined) {
-        const removeContainer = (shell: string) => {
+        const removeContainer = (shell: string, launcherError?: Error) => {
           // Removing the container also stops Jupyter. An HTTP shutdown request
           // here races with rm -f and can fail with "socket hang up".
           execFile(
@@ -1340,6 +1395,8 @@ export class JupyterServer {
                     }`
                   )
                 );
+              } else if (launcherError) {
+                reject(launcherError);
               } else {
                 resolve();
               }
@@ -1351,9 +1408,10 @@ export class JupyterServer {
           resolve();
         } else {
           // A script that still runs could start the container again.
-          this._killLauncher(() =>
+          this._killLauncher(error =>
             removeContainer(
-              process.platform === 'win32' ? 'cmd.exe' : '/bin/bash'
+              process.platform === 'win32' ? 'cmd.exe' : '/bin/bash',
+              error
             )
           );
         }
@@ -1413,44 +1471,69 @@ export class JupyterServer {
     });
   }
 
-  /** Stop the launch script and everything that it started. */
-  private _killLauncher(ended: () => void = () => undefined): void {
-    // A script that has ended is left alone, as another program may have its
-    // process ID by now.
-    const { pid, exitCode, signalCode } = this._nbServer;
-    if (!pid || (exitCode ?? signalCode ?? null) !== null) {
+  /**
+   * Stop the launch script and everything that it started. The error says that
+   * some of it may still run.
+   */
+  private _killLauncher(
+    ended: (error?: Error) => void = () => undefined
+  ): void {
+    const launcher = this._nbServer;
+    const { pid } = launcher;
+    if (!pid || this._launcherEnded) {
+      // Another program may have its process ID by now.
       ended();
       return;
     }
+    const waitUntil = (
+      isEnded: () => boolean,
+      timeout: number,
+      done: (isEnded: boolean) => void
+    ) => {
+      if (isEnded()) {
+        this._launcherEnded = true;
+        done(true);
+      } else if (timeout <= 0) {
+        done(false);
+      } else {
+        setTimeout(() => waitUntil(isEnded, timeout - 50, done), 50);
+      }
+    };
+    const finish = (isEnded: boolean) =>
+      ended(
+        isEnded
+          ? undefined
+          : new DesktopRunningError(
+              'The launch could not be stopped, so the desktop may still start. Try again.'
+            )
+      );
     if (process.platform === 'win32') {
+      // The script waits for all that it starts, so it is the last to end.
+      const isEnded = () =>
+        (launcher.exitCode ?? launcher.signalCode ?? null) !== null;
+      if (isEnded()) {
+        finish(true);
+        return;
+      }
       // kill() would only end cmd.exe.
       execFile(
         'taskkill',
         ['/PID', String(pid), '/T', '/F'],
         { shell: 'cmd.exe', timeout: LAUNCHER_KILL_TIMEOUT },
-        ended
+        () => waitUntil(isEnded, 1000, finish)
       );
       return;
     }
-    const signalGroup = (signal: NodeJS.Signals | 0) => {
-      try {
-        return process.kill(-pid, signal);
-      } catch {
-        return false;
+    signalGroup(pid, 'SIGTERM');
+    const isEnded = () => !signalGroup(pid, 0);
+    waitUntil(isEnded, LAUNCHER_KILL_TIMEOUT, isTerminated => {
+      if (isTerminated) {
+        finish(true);
+        return;
       }
-    };
-    const deadline = Date.now() + LAUNCHER_KILL_TIMEOUT;
-    const check = (isRunning: boolean) => {
-      if (!isRunning) {
-        ended();
-      } else if (Date.now() < deadline) {
-        setTimeout(() => check(signalGroup(0)), 50);
-      } else {
-        signalGroup('SIGKILL');
-        setTimeout(ended, 200);
-      }
-    };
-    check(signalGroup('SIGTERM'));
+      signalGroup(pid, 'SIGKILL');
+      waitUntil(isEnded, 1000, finish);
+    });
   }
 
   private _cleanupListeners(): void {
@@ -1471,6 +1554,9 @@ export class JupyterServer {
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;
   private _launch?: ILaunch;
+  private _containerEntry?: IContainerCatalogEntry;
+  /** Whether nothing that the launch script started runs any more. */
+  private _launcherEnded = false;
   private _info: JupyterServer.IInfo = {
     type: 'local',
     engine: null,
@@ -1832,12 +1918,9 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
    * one data folder, which a launch clears.
    */
   private _findConflict(server: JupyterServer): JupyterServer | undefined {
-    // The catalog can change after a launch, so a launched name comes first.
-    const containerName = (info: JupyterServer.IInfo) =>
+    const containerName = ({ info, containerEntry }: JupyterServer) =>
       info.containerName ??
-      getUserScopedContainerName(
-        requireContainerEntry(info.containerConfigName).containerName
-      );
+      getUserScopedContainerName(containerEntry.containerName);
     return this._servers.find(
       ({ server: other, used }) =>
         used &&
@@ -1845,7 +1928,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
         !other.stopped &&
         other.info.engine === server.info.engine &&
         (server.info.engine === EngineType.TinyRange ||
-          containerName(other.info) === containerName(server.info))
+          containerName(other) === containerName(server))
     )?.server;
   }
 

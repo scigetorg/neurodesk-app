@@ -368,7 +368,10 @@ describe('ending a launch', () => {
     await started;
     expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(true);
     mockChild.pid = undefined;
-    expect(kill.mock.calls).toEqual([[-4242, 'SIGTERM']]);
+    expect(kill.mock.calls[0]).toEqual([-4242, 'SIGTERM']);
+    expect(new Set(kill.mock.calls.map(([id]) => id))).toEqual(
+      new Set([-4242])
+    );
     expect(engine).not.toHaveBeenCalled();
   });
 });

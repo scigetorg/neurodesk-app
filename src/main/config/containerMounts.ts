@@ -9,6 +9,21 @@ export interface IContainerMount {
 }
 
 /**
+ * The directory that a path leads to now, so that a link that changes later
+ * does not matter. A mapped Windows drive keeps its letter.
+ */
+export function canonicalDirectory(directory: string): string {
+  try {
+    return process.platform === 'win32'
+      ? fs.realpathSync(directory)
+      : fs.realpathSync.native(directory);
+  } catch {
+    // The engine creates it.
+    return directory;
+  }
+}
+
+/**
  * The path under which Jupyter shows a host file or folder, or undefined when
  * the desktop cannot see it. Links are resolved first, because a link that
  * leads out of a mount leads nowhere, or somewhere else, in the container.

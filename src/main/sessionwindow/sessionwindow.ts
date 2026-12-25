@@ -977,13 +977,13 @@ export class SessionWindow implements IDisposable {
       ? [folder]
       : []
     ).filter(file => fs.existsSync(file));
-    const desktop = defaultContainerId();
-    if (chosen.length === 0 || !getContainerCatalog().getEntry(desktop)) {
+    const desktop = getContainerCatalog().getEntry(defaultContainerId());
+    if (chosen.length === 0 || !desktop) {
       // Nothing to check, or the launch itself will fail and say why.
       return undefined;
     }
     const mounts = getContainerMounts(
-      desktop,
+      desktop.defaultStorageMount,
       userSettings.getValue(SettingType.serverArgs)
     );
     const unreachable = chosen.filter(file => !toJupyterPath(file, mounts));

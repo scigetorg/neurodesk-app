@@ -54,6 +54,7 @@ import {
   LaunchCancelledError
 } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
+import { toJupyterPath } from '../config/containerMounts';
 import { SessionConfig } from '../config/sessionconfig';
 import * as fs from 'fs';
 import * as http from 'http';
@@ -346,6 +347,44 @@ describe('a session window', () => {
       });
     });
 
+    it('opens the file that was chosen when the storage link changes', async () => {
+      fs.symlinkSync(at('storage'), at('storage-link'));
+      useFolders(at('storage-link'), '');
+      const { server } = await new JupyterServerFactory().createServer({
+        workingDirectory: at('storage')
+      });
+      await server.started;
+      fs.unlinkSync(at('storage-link'));
+      fs.symlinkSync(at('extra'), at('storage-link'));
+      const mounts = server.info.mounts!;
+      expect(toJupyterPath(at('extra/a.ipynb'), mounts)).toBeUndefined();
+      expect(toJupyterPath(at('storage/a.ipynb'), mounts)).toBe(
+        'neurodesktop-storage/a.ipynb'
+      );
+    });
+
+    it.each([
+      ['is missing', 'gone', undefined],
+      ['is the home folder', 'home', 'home'],
+      ['is a link', 'shortcut', 'extra/deep']
+    ])(
+      'leaves the home folder private when the additional directory %s',
+      async (_what, additional, mounted) => {
+        fs.mkdirSync(at('home'), { recursive: true });
+        fs.chmodSync(at('home'), 0o700);
+        jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
+        useFolders(at('storage'), at(additional));
+        const { server } = await new JupyterServerFactory().createServer({
+          workingDirectory: at('storage')
+        });
+        await server.started;
+        expect(fs.statSync(at('home')).mode & 0o777).toBe(0o700);
+        expect(
+          server.info.mounts!.slice(1).map(({ hostDirectory }) => hostDirectory)
+        ).toEqual(mounted ? [at(mounted)] : []);
+      }
+    );
+
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
       const session = createSession();
@@ -440,7 +479,11 @@ describe('a session window', () => {
         ['a file address', () => uri('extra/a.ipynb'), 'extra/a.ipynb'],
         [
           'a file address with .. after a link',
-          () => `${uri('shortcut')}/../a.ipynb`,
+          () =>
+            `${uri('shortcut').replace(
+              'file://',
+              'FILE://LOCALHOST'
+            )}/../a.ipynb`,
           'extra/a.ipynb'
         ],
         [
@@ -765,6 +808,29 @@ describe('a session window', () => {
       expect(scripts[1]).toBe(scripts[0]);
       expect(server.info.containerName).toBe(containerName);
       expect(execSync).not.toHaveBeenCalled();
+    });
+
+    it('removes no container that the check did not cover', async () => {
+      const catalog = createCatalog('late.json');
+      setContainerCatalog(catalog);
+      const factory = new JupyterServerFactory();
+      const { server } = await factory.createServer(card);
+      await server.started;
+      server.info.containerName = `neurodesktop-${os.userInfo().uid}`;
+      jest.spyOn(utils, 'getFreePort').mockImplementation(async () => {
+        await catalog.refresh();
+        return 18888;
+      });
+      (execSync as jest.Mock).mockClear();
+      const other = await factory.createServer(file);
+      await other.server.started;
+      expect(catalog.getIds()).toEqual(['neuroimaging']);
+      expect(other.server.info.containerName).toContain('neurodeskapp');
+      expect(
+        (execSync as jest.Mock).mock.calls.filter(([command]) =>
+          command.includes(server.info.containerName)
+        )
+      ).toEqual([]);
     });
 
     it('starts a desktop that has a container of its own', async () => {

@@ -79,6 +79,46 @@ describe('stopping a failed launch', () => {
   });
 });
 
+(isWin ? describe.skip : describe)(
+  'stopping after the script has ended',
+  () => {
+    it.each([
+      ['also ends what it left behind', ''],
+      ['ends what does not react', "process.on('SIGTERM', () => {});"]
+    ])(
+      '%s',
+      async (_what, setup) => {
+        const directory = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'left-behind-')
+        );
+        const marker = path.join(directory, 'ready');
+        const child = `${setup} require('fs').writeFileSync('${marker}', String(process.pid)); setInterval(() => {}, 1000)`;
+        const script = spawn(
+          process.execPath,
+          [
+            '-e',
+            `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(
+              child
+            )}], { stdio: 'ignore' }).unref();
+           setInterval(() => require('fs').existsSync('${marker}') && process.exit(), 20)`
+          ],
+          { detached: true }
+        );
+        await new Promise(resolve => script.once('exit', resolve));
+        const pid = Number(fs.readFileSync(marker, 'utf8'));
+        const server = Object.create(JupyterServer.prototype);
+        server._info = { engine: 'true', containerName: 'test-container' };
+        server._nbServer = script;
+        await server.stop();
+        expect(server.stopped).toBe(true);
+        expect(() => process.kill(pid, 0)).toThrow();
+        fs.rmSync(directory, { recursive: true });
+      },
+      15000
+    );
+  }
+);
+
 describe('launch script when the image is not on the machine', () => {
   let directory: string;
   let callsFile: string;
