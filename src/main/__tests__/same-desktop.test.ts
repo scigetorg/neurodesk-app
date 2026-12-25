@@ -1,5 +1,6 @@
 /** A launch must not end a desktop that runs in another window. */
 import { EngineType, SettingType, userSettings } from '../config/settings';
+import * as containerCatalog from '../config/catalogInstance';
 import { JupyterServer, JupyterServerFactory } from '../server';
 import { SessionWindow } from '../sessionwindow/sessionwindow';
 
@@ -89,6 +90,44 @@ describe('two launches of one desktop', () => {
     };
     (SessionWindow.prototype as any)._showWelcomeView.call(window);
     expect(window._disposeSession).toHaveBeenCalled();
+  });
+
+  it('keeps a session that starts while the old one is stopping', async () => {
+    let finish: () => void;
+    const window: any = {
+      _labView: null,
+      _server: {
+        server: { stop: () => new Promise<void>(done => (finish = done)) }
+      },
+      _window: {
+        contentView: { removeChildView: jest.fn() },
+        isDestroyed: () => false
+      },
+      _wsSettings: { save: jest.fn() }
+    };
+    const disposed = (SessionWindow.prototype as any)._disposeSession.call(
+      window
+    );
+    const server = (window._server = {});
+    const labView = (window._labView = { dispose: jest.fn(), view: {} });
+    finish();
+    await disposed;
+    expect(labView.dispose).not.toHaveBeenCalled();
+    expect(window).toMatchObject({ _labView: labView, _server: server });
+  });
+
+  it('finds a running desktop whose catalog entry was renamed', async () => {
+    const entry = jest.spyOn(containerCatalog, 'requireContainerEntry');
+    await factory.createServer(options);
+    entry.mockImplementation(name => {
+      if (name === 'neurodesk') {
+        throw new Error('unknown');
+      }
+      return { containerName: 'neurodeskapp' } as any;
+    });
+    await expect(
+      factory.createServer({ ...options, containerConfigName: 'renamed' })
+    ).rejects.toThrow('already running in another window');
   });
 
   it('lets only one of two waiting launches go on', async () => {

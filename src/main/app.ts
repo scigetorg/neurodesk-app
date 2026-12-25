@@ -19,7 +19,7 @@ import {
   clearSession,
   customRelaunch,
   expandHome,
-  findAdditionalDirectory,
+  findDirectory,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -671,7 +671,7 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.SetDefaultWorkingDirectory,
       (event, path: string) => {
         try {
-          const found = findAdditionalDirectory(path);
+          const found = findDirectory(path);
           if (found || !path) {
             userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(

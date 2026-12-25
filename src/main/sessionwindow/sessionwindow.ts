@@ -222,12 +222,13 @@ export class SessionWindow implements IDisposable {
         return clearSession(this._labView.view.webContents.session);
       }
     } else {
-      if (!this._server?.server) {
+      const stopped = this._server;
+      if (!stopped?.server) {
         return;
       }
 
       try {
-        await this._server.server.stop();
+        await stopped.server.stop();
       } catch (error) {
         // The next launch of this desktop tries again.
         if (!this._window.isDestroyed()) {
@@ -236,8 +237,12 @@ export class SessionWindow implements IDisposable {
           ]);
         }
       } finally {
-        this._server = null;
-        if (this._labView) {
+        // Another session may have started while this one was stopping.
+        const isCurrent = this._server === stopped;
+        if (isCurrent) {
+          this._server = null;
+        }
+        if (isCurrent && this._labView) {
           if (!this._window.isDestroyed()) {
             this._window.contentView.removeChildView(this._labView.view);
           }

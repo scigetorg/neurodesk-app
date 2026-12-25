@@ -11,8 +11,10 @@ import { showNotice } from './noticedialog/noticedialog';
 import { IDisposable } from './tokens';
 import {
   createDirectory,
+  describeRefusedDirectory,
   expandHome,
   findAdditionalDirectory,
+  findDirectory,
   getFreePort,
   getUserDataDir
 } from './utils';
@@ -669,13 +671,13 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
 
 /**
  * The storage folder that the user chose. Docker drops "link/.." before it
- * follows the link, and so would mount another folder. TinyRange clears a
- * folder below this one, so that path stays as it is.
+ * follows the link, and so would mount another folder. TinyRange keeps the path
+ * that it always got.
  */
 function findStorageDirectory(setting: string, isTinyRange: boolean): string {
   const folder = expandHome(setting);
   const isClear = isTinyRange || !folder.split(path.sep).includes('..');
-  return isClear ? folder : findAdditionalDirectory(folder) || folder;
+  return isClear ? folder : findDirectory(folder) || folder;
 }
 
 /** Docker and Podman read a ":" in a folder name as the end of the name. */
@@ -798,8 +800,12 @@ function createLaunchScript(
   }
 
   if (isTinyRange) {
-    const buildDir = path.join(storageDirectory, 'build');
-    if (fs.existsSync(buildDir)) {
+    // "link/.." can mean two folders, before or after the link. Clear neither.
+    const buildDir = findDirectory(`${storageDirectory}/build`);
+    if (
+      buildDir &&
+      buildDir === findDirectory(path.join(storageDirectory, 'build'))
+    ) {
       fs.rmSync(path.join(buildDir, 'persist'), {
         recursive: true,
         force: true
@@ -818,7 +824,7 @@ function createLaunchScript(
       `The additional directory "${serverInfo.serverArgs}" ${
         foundDirectory
           ? 'has a ":" in its path'
-          : 'was not found or is not a folder'
+          : describeRefusedDirectory(serverInfo.serverArgs)
       }, so the desktop starts without it. You can change it in the settings.`
     );
   }
@@ -1645,6 +1651,8 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     item =
       unused && !unused.used ? unused : this._createServer(opts, progressView);
     item.used = true;
+    // The catalog can change while the desktop runs.
+    item.desktopName = this._getDesktopName(opts);
 
     item.server.start().catch(error => {
       log.error('~ Failed to start server', error);
@@ -1787,22 +1795,23 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     opts?: JupyterServer.IOptions
   ): JupyterServerFactory.IFactoryItem | undefined {
     const engine = userSettings.getValue(SettingType.engineType);
-    const nameOf = (configName?: string) => {
-      try {
-        return configName && requireContainerEntry(configName).containerName;
-      } catch {
-        // The catalog no longer has this desktop.
-        return configName;
-      }
-    };
+    const name = this._getDesktopName(opts);
     return this._servers.find(
-      ({ used, server: { info } }) =>
+      ({ desktopName, used, server: { info } }) =>
         used &&
         info.engine === engine &&
-        (engine === EngineType.TinyRange ||
-          nameOf(info.containerConfigName) ===
-            nameOf(opts?.containerConfigName))
+        (engine === EngineType.TinyRange || desktopName === name)
     );
+  }
+
+  private _getDesktopName(opts?: JupyterServer.IOptions): string | undefined {
+    const configName = opts?.containerConfigName;
+    try {
+      return configName && requireContainerEntry(configName).containerName;
+    } catch {
+      // The catalog no longer has this desktop.
+      return configName;
+    }
   }
 
   /** Wait for a desktop that is ending. One that runs is left alone. */
@@ -1855,6 +1864,9 @@ export namespace JupyterServerFactory {
      * Whether the server is currently used.
      */
     used: boolean;
+
+    /** The container name in the catalog at the start of a used server. */
+    desktopName?: string;
 
     /**
      * A promise that is created when the server is closing

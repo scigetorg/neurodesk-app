@@ -55,6 +55,7 @@ onLinux('folders of a launch', () => {
     fs.writeFileSync(at('project/notes.txt'), '', { mode: 0o600 });
     fs.symlinkSync('project', at('link'));
     fs.symlinkSync('project/private', at('deep'));
+    fs.symlinkSync('.', at('home-link'));
     for (const folder of ['project/private', 'project', '.ssh', '']) {
       fs.chmodSync(at(folder), 0o700);
     }
@@ -128,7 +129,12 @@ onLinux('folders of a launch', () => {
       ['a link with "/"', () => `${at('link')}/`, 'project'],
       ['a path from "~"', () => '~/project', 'project'],
       ['a folder before a link', () => `${at('deep')}/..`, 'project'],
-      ['the home folder', () => home, ''],
+      ['the home folder', () => home, null],
+      ['the home folder from "~"', () => `~/../${path.basename(home)}`, null],
+      ['a path back to the home folder', () => `${at('project')}/..`, null],
+      ['a link to the home folder', () => at('home-link'), null],
+      ['the folder above the home folder', () => `${home}/..`, null],
+      ['the whole disk', () => home + '/..'.repeat(20), null],
       [
         'a name like a placeholder',
         () => at('{volume_mount}'),
@@ -151,18 +157,45 @@ onLinux('folders of a launch', () => {
       }
     });
 
+    it('does not share the home folder under another name', async () => {
+      const realFs = jest.requireActual('fs');
+      const stat = realFs.statSync;
+      jest
+        .spyOn(realFs, 'statSync')
+        .mockImplementation((file, options) =>
+          stat(file === at('project') ? home : file, options)
+        );
+      await launch(engine, { additional: at('project') });
+      expect(script).not.toContain(':/data');
+      expect(told()).toContain('would share your whole home folder');
+    });
+
     it('keeps all permissions of a storage folder that the user chose', async () => {
       await launch(engine, { storage: at('project') });
       expect(allModes()).toEqual(['700', '700', '700', '700', '600']);
       expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
     });
 
-    if (engine !== 'tinyrange') {
-      it('mounts the storage folder before a link', async () => {
-        await launch(engine, { storage: `${at('deep')}/..` });
+    it('clears only the old TinyRange disk in the storage folder', async () => {
+      fs.mkdirSync(at('project/build/persist'), { recursive: true });
+      await launch(engine, { storage: at('link') });
+      expect(fs.existsSync(at('project/build'))).toBe(true);
+      expect(fs.existsSync(at('project/build/persist'))).toBe(
+        engine !== 'tinyrange'
+      );
+    });
+
+    it('keeps the files of both folders that a path over a link can mean', async () => {
+      for (const folder of ['build', 'project/build']) {
+        fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
+      }
+      await launch(engine, { storage: `${at('deep')}/..` });
+      if (engine !== 'tinyrange') {
         expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
-      });
-    }
+      }
+      expect(fs.existsSync(at('build/persist'))).toBe(true);
+      expect(fs.existsSync(at('project/build/persist'))).toBe(true);
+    });
 
     it.each(['700', '777'])(
       'keeps the mode of an existing default storage folder (%s)',

@@ -196,10 +196,11 @@ describe('buildScrubList', () => {
     expect(list).toContain('/Users/testuser/mydata');
   });
 
-  it('includes the folder that a linked additional directory leads to', () => {
-    const find = jest
-      .spyOn(utils, 'findAdditionalDirectory')
-      .mockReturnValue('/mnt/project-name');
+  it.each([
+    ['findAdditionalDirectory' as const, 'additional directory'],
+    ['findDirectory' as const, 'storage folder']
+  ])('includes the folder that a link leads to (%s: %s)', name => {
+    const find = jest.spyOn(utils, name).mockReturnValue('/mnt/project-name');
     expect(buildScrubList()).toContain('/mnt/project-name');
     find.mockRestore();
   });
