@@ -58,3 +58,53 @@ it.each([
   },
   30000
 );
+
+(process.platform === 'win32' ? it : it.skip)(
+  'the command line launcher starts the app next to it',
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-'));
+    try {
+      const app = path.join(root, 'app folder');
+      const cwd = path.join(root, 'current');
+      for (const folder of [app, cwd]) {
+        fs.mkdirSync(folder);
+        fs.copyFileSync(process.execPath, path.join(folder, 'ScigetApp.exe'));
+      }
+      const launcher = path.join(app, 'scigetapp.cmd');
+      fs.copyFileSync(
+        path.join(__dirname, '../../../dist-resources/win/scigetapp.cmd'),
+        launcher
+      );
+      const env: NodeJS.ProcessEnv = {};
+      for (const [name, value] of Object.entries(process.env)) {
+        env[name.toLowerCase() === 'path' ? 'Path' : name] = value;
+      }
+      env.Path = `${app};${env.Path}`;
+      const script = path.join(root, 'show.js');
+      fs.writeFileSync(
+        script,
+        'console.log(JSON.stringify([process.execPath, ...process.argv.slice(2)]))'
+      );
+      for (const name of [
+        'scigetapp.cmd',
+        '"scigetapp.cmd"',
+        `"${launcher}"`
+      ]) {
+        const line = `"${name} "${script}" "a b" "c & d""`;
+        const [exe, ...args] = JSON.parse(
+          execFileSync('cmd.exe', ['/d', '/s', '/c', line], {
+            cwd,
+            env,
+            encoding: 'utf8',
+            windowsVerbatimArguments: true
+          })
+        );
+        expect(path.basename(path.dirname(exe))).toBe('app folder');
+        expect(args).toEqual(['a b', 'c & d']);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  },
+  60000
+);
