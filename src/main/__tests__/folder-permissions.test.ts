@@ -185,12 +185,16 @@ onLinux('folders of a launch', () => {
       );
     });
 
-    it('keeps the files of both folders that a path over a link can mean', async () => {
+    it('uses the storage folder before a link, or none', async () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
       }
-      await launch(engine, { storage: `${at('deep')}/..` });
-      if (engine !== 'tinyrange') {
+      const launched = launch(engine, { storage: `${at('deep')}/..` });
+      if (engine === 'tinyrange') {
+        await expect(launched).rejects.toThrow();
+        expect(script).toBe('');
+      } else {
+        await launched;
         expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
       }
       expect(fs.existsSync(at('build/persist'))).toBe(true);

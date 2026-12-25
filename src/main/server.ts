@@ -670,14 +670,24 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
 }
 
 /**
- * The storage folder that the user chose. Docker drops "link/.." before it
- * follows the link, and so would mount another folder. TinyRange keeps the path
- * that it always got.
+ * The storage folder that the user chose. "link/.." can mean two folders, before
+ * or after the link, and the engines drop it before they follow the link.
  */
 function findStorageDirectory(setting: string, isTinyRange: boolean): string {
   const folder = expandHome(setting);
-  const isClear = isTinyRange || !folder.split(path.sep).includes('..');
-  return isClear ? folder : findDirectory(folder) || folder;
+  if (!folder.split(/[\\/]/).includes('..')) {
+    return folder;
+  }
+  const found = findDirectory(folder);
+  // TinyRange clears a folder in it, so it must be clear which one is meant.
+  const isClear =
+    !isTinyRange || found === findDirectory(path.normalize(folder));
+  if (!found || !isClear) {
+    throw new Error(
+      `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
+    );
+  }
+  return found;
 }
 
 /** Docker and Podman read a ":" in a folder name as the end of the name. */
@@ -800,12 +810,8 @@ function createLaunchScript(
   }
 
   if (isTinyRange) {
-    // "link/.." can mean two folders, before or after the link. Clear neither.
-    const buildDir = findDirectory(`${storageDirectory}/build`);
-    if (
-      buildDir &&
-      buildDir === findDirectory(path.join(storageDirectory, 'build'))
-    ) {
+    const buildDir = path.join(storageDirectory, 'build');
+    if (fs.existsSync(buildDir)) {
       fs.rmSync(path.join(buildDir, 'persist'), {
         recursive: true,
         force: true

@@ -223,6 +223,7 @@ export class SessionWindow implements IDisposable {
       }
     } else {
       const stopped = this._server;
+      const labView = this._labView;
       if (!stopped?.server) {
         return;
       }
@@ -238,11 +239,10 @@ export class SessionWindow implements IDisposable {
         }
       } finally {
         // Another session may have started while this one was stopping.
-        const isCurrent = this._server === stopped;
-        if (isCurrent) {
+        if (this._server === stopped) {
           this._server = null;
         }
-        if (isCurrent && this._labView) {
+        if (labView && this._labView === labView) {
           if (!this._window.isDestroyed()) {
             this._window.contentView.removeChildView(this._labView.view);
           }
@@ -307,6 +307,9 @@ export class SessionWindow implements IDisposable {
     detail?: string,
     showAnimation?: boolean
   ) {
+    if (this._window.isDestroyed()) {
+      return;
+    }
     if (!this._progressViewVisible) {
       this._window.contentView.addChildView(this._progressView.view.view);
       this._progressViewVisible = true;
@@ -319,6 +322,9 @@ export class SessionWindow implements IDisposable {
   }
 
   private _setProgress(title: string, detail: string, showAnimation: boolean) {
+    if (this._window.isDestroyed()) {
+      return;
+    }
     this._progressView.setProgress(title, detail, showAnimation);
   }
 

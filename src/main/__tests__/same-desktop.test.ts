@@ -92,28 +92,45 @@ describe('two launches of one desktop', () => {
     expect(window._disposeSession).toHaveBeenCalled();
   });
 
-  it('keeps a session that starts while the old one is stopping', async () => {
-    let finish: () => void;
+  it.each(['local', 'remote'])(
+    'keeps a %s session that starts while the old one is stopping',
+    async type => {
+      let finish: () => void;
+      const window: any = {
+        _labView: null,
+        _server: {
+          server: { stop: () => new Promise<void>(done => (finish = done)) }
+        },
+        _window: {
+          contentView: { removeChildView: jest.fn() },
+          isDestroyed: () => false
+        },
+        _wsSettings: { save: jest.fn() }
+      };
+      const disposed = (SessionWindow.prototype as any)._disposeSession.call(
+        window
+      );
+      if (type === 'local') {
+        window._server = {};
+      }
+      const server = type === 'local' ? window._server : null;
+      const labView = (window._labView = { dispose: jest.fn(), view: {} });
+      finish();
+      await disposed;
+      expect(labView.dispose).not.toHaveBeenCalled();
+      expect(window).toMatchObject({ _labView: labView, _server: server });
+    }
+  );
+
+  it('shows nothing more in a window that is closed', () => {
     const window: any = {
-      _labView: null,
-      _server: {
-        server: { stop: () => new Promise<void>(done => (finish = done)) }
-      },
-      _window: {
-        contentView: { removeChildView: jest.fn() },
-        isDestroyed: () => false
-      },
-      _wsSettings: { save: jest.fn() }
+      _progressView: { setProgress: jest.fn() },
+      _window: { isDestroyed: () => true }
     };
-    const disposed = (SessionWindow.prototype as any)._disposeSession.call(
-      window
-    );
-    const server = (window._server = {});
-    const labView = (window._labView = { dispose: jest.fn(), view: {} });
-    finish();
-    await disposed;
-    expect(labView.dispose).not.toHaveBeenCalled();
-    expect(window).toMatchObject({ _labView: labView, _server: server });
+    for (const show of ['_showProgressView', '_setProgress']) {
+      (SessionWindow.prototype as any)[show].call(window, 'Failed');
+    }
+    expect(window._progressView.setProgress).not.toHaveBeenCalled();
   });
 
   it('finds a running desktop whose catalog entry was renamed', async () => {

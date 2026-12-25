@@ -365,12 +365,15 @@ export function buildScrubList(): string[] {
     scrubList.push(workingDir);
   }
 
-  // The launch log names the folders that links lead to.
+  // The launch log names the additional directory, and the folders that links
+  // lead to.
   for (const folder of [
     findDirectory(storagePath),
+    userSettings.getValue(SettingType.serverArgs),
     findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
   ]) {
-    if (folder && !scrubList.includes(folder)) {
+    // Without the "/" of the disk, which is in every path.
+    if (folder?.length > 1 && !scrubList.includes(folder)) {
       scrubList.push(folder);
     }
   }
