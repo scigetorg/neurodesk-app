@@ -41,6 +41,7 @@ import {
   findShellSign,
   hasOtherHome,
   hasParentStep,
+  hasUnreadHome,
   writtenForms
 } from '../utils';
 
@@ -339,7 +340,7 @@ onLinux('folders of a launch', () => {
       fs.mkdirSync(at('project/build/persist'), { recursive: true });
       const start = launch(engine, { storage });
       await (engine === 'tinyrange'
-        ? expect(start).rejects.toThrow('the quotes')
+        ? expect(start).rejects.toThrow('did not find your home')
         : start);
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
@@ -393,6 +394,19 @@ onLinux('folders of a launch', () => {
       await expect(launch(engine, { storage: '~root' })).rejects.toThrow(
         '"~root" can\'t be used because of the sign ~ in it'
       );
+    });
+
+    it('tells when quotes help', async () => {
+      const folder = at('R & D {a,b} -v');
+      fs.mkdirSync(folder);
+      await expect(launch(engine, { storage: folder })).rejects.toThrow(
+        'put double quotes around the whole path'
+      );
+      await expect(launch(engine, { storage: at('a$b') })).rejects.toThrow(
+        /start with ~ instead\.$/
+      );
+      await launch(engine, { storage: `"${folder}"` });
+      expect(script).toContain(`"${folder}":/neurodesktop-storage`);
     });
 
     it.each(["Anna's data", 'cost$', '"Anna\'s data"'])(
@@ -667,6 +681,9 @@ describe('an old storage setting on Windows', () => {
     ['"C:\\a!b"', 'C:\\a!b', '!'],
     ['"C:\\a\nb"', 'C:\\a\nb', '\n'],
     ['C:\\a - b', 'C:\\a - b', ''],
+    ["'data'", "'data'", ''],
+    ["'~'", "'~'", ''],
+    ["'a -v b'", "'a -v b'", ' -'],
     ['"C:\\a -v b"', 'C:\\a -v b', ''],
     ['C:\\a -v b', 'C:\\a -v b', ' -']
   ])('is read as before or refused (%j)', (setting, name, sign) => {
@@ -700,6 +717,14 @@ describe('an old storage setting on Windows', () => {
       );
     }
   );
+
+  it('with ~ was no home folder for TinyRange', () => {
+    expect(hasUnreadHome('~\\data', 'tinyrange')).toBe(true);
+    expect(hasUnreadHome('~', 'tinyrange')).toBe(true);
+    expect(hasUnreadHome('~\\data', 'docker')).toBe(false);
+    expect(hasUnreadHome('%USERPROFILE%\\data', 'tinyrange')).toBe(false);
+    expect(hasUnreadHome("'~'", 'tinyrange')).toBe(false);
+  });
 
   it('may be in a home folder with any name', () => {
     jest.spyOn(app, 'getPath').mockReturnValue('C:\\Users\\50% me!^');
@@ -769,6 +794,18 @@ onLinux('an old storage setting', () => {
     ['/d/a b', null],
     ['/d/a<<', ''],
     ['/d/a>b', ''],
+    ['/d/a {-i,-v} /d/b', '/d/b'],
+    ['/d/a [x]', ''],
+    ["/d/a:/k '-eX", '/d/a'],
+    ['-e{-i,-v}', '-e-i'],
+    ['"-data"', '-data'],
+    ['{/d/a,-eX}', '/d/a'],
+    ['"/d/a {b,c} & d"', '/d/a {b,c} & d'],
+    ['/d/a{,b', '/d/a{,b'],
+    ["/d/a'b\rc'd", '/d/ab\rcd'],
+    ["/d/a'b\u2028c'd", '/d/ab\u2028cd'],
+    ["/d/a'b\rc", null],
+    ['/d/a (b) #1', null],
     ['"/d/a>b"', '/d/a>b'],
     ['/d/{storageDir}', '/d/{storageDir}'],
     ['/d/{storageMount}', '/d/neurodesktop-storage'],

@@ -36,10 +36,17 @@ export function getUserHomeDir(): string {
 
 // Spaces before the path were left to the shell too.
 const SPACES = /^[ \t]+/;
-const QUOTED = /^(["'])([^]+)\1$/;
+
+/** cmd reads a "'" as a part of the name. */
+function findQuotes(setting: string): RegExpExecArray | null {
+  return (process.platform === 'win32'
+    ? /^(")([^]+)\1$/
+    : /^(["'])([^]+)\1$/
+  ).exec(setting.replace(SPACES, ''));
+}
 
 function withoutQuotes(setting: string): string {
-  return setting.replace(SPACES, '').replace(QUOTED, '$2');
+  return findQuotes(setting)?.[2] ?? setting.replace(SPACES, '');
 }
 
 function homeAtStart(): RegExp {
@@ -75,18 +82,20 @@ export function hasOtherHome(
 }
 
 /**
- * Whether quotes kept the shell of version 2.2.3 from reading the home folder.
- * TinyRange then used a folder with the name "~" in the temporary folder.
- * Docker and Podman did not start, and Windows can't have such a folder.
+ * Whether the shell of version 2.2.3 left the home folder at the start unread:
+ * cmd a "~", the other shells one in quotes. TinyRange then used a folder with
+ * the name "~" in the temporary folder. Docker and Podman did not start.
  */
-export function hasQuotedHome(setting: string, engine: string): boolean {
-  const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
+export function hasUnreadHome(setting: string, engine: string): boolean {
+  const quote = findQuotes(setting)?.[1];
   const [home] = homeAtStart().exec(withoutQuotes(setting)) ?? [''];
-  return (
-    engine === 'tinyrange' &&
-    process.platform !== 'win32' &&
-    (quote === "'" ? home !== '' : quote === '"' && home === '~')
-  );
+  const isUnread =
+    process.platform === 'win32'
+      ? home === '~'
+      : quote === "'"
+      ? home !== ''
+      : quote === '"' && home === '~';
+  return engine === 'tinyrange' && isUnread;
 }
 
 const RANGE = /\{([-+]?\d+|[a-z])\.\.([-+]?\d+|[a-z])(?:\.\.([-+]?\d+))?\}/gi;
@@ -136,7 +145,7 @@ const PLACEHOLDER = /\{(storageMount|additionalDir|imageRegistry|volume_mount|ma
  * start with it at all. The name of the home folder was never read.
  */
 export function findShellSign(setting: string, engine: string): string {
-  const quote = QUOTED.exec(setting.replace(SPACES, ''))?.[1];
+  const quote = findQuotes(setting)?.[1];
   const path = withoutQuotes(setting);
   const name = path.replace(homeAtStart(), '');
   let signs: RegExp;
@@ -151,10 +160,19 @@ export function findShellSign(setting: string, engine: string): string {
   } else if (quote === '"') {
     signs = /["`]|\\(?=["$`\\\n])|\$(?=[\w{([@*#?!$&'-])/;
   } else {
-    // One "'" alone has no end, so version 2.2.3 did not start. It also did not
-    // start with a space, unless an option such as "-v /other" came after it.
+    // One "'" alone has no end, so version 2.2.3 did not start.
     // "<" and ">" were never read as a part of the name.
-    signs = /["`\\\n]|'(?=.*')|\$(?=[\w{([@*#?!$&'-])|[<>]|[ \t]-(?=\S)/;
+    signs = /["`\\\n<>]|'(?=[^]*')|\$(?=[\w{([@*#?!$&'-])/;
+    // Nor was a name with a space. With one of these signs, the text after it
+    // could become an option such as "-v /other".
+    const option = /[ \t]/.test(name) && /[{[*?;|&]|[ \t]'?-(?=\S)/.exec(name);
+    if (option) {
+      return option[0];
+    }
+    // At the start, braces and "-" could do the same without a space.
+    if (/^[{-]/.test(path)) {
+      return path[0];
+    }
     if (name === path && name.startsWith('~')) {
       return '~';
     }

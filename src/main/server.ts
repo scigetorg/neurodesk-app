@@ -20,7 +20,7 @@ import {
   getFreePort,
   getUserDataDir,
   hasOtherHome,
-  hasQuotedHome,
+  hasUnreadHome,
   holdsHome,
   quoteForShell
 } from './utils';
@@ -745,9 +745,9 @@ function checkStorageSigns(
       `The storage directory "${setting}" can't be used, because the environment variables in the settings name another home folder. Open the settings and enter the full path of the folder.`
     );
   }
-  if (hasQuotedHome(setting, engine)) {
+  if (hasUnreadHome(setting, engine)) {
     throw new Error(
-      `The storage directory "${setting}" can't be used, because earlier versions could not find your home folder inside the quotes and used another folder. Open the settings and enter the full path of the folder.`
+      `The storage directory "${setting}" can't be used, because earlier versions did not find your home folder with it and used another folder. Open the settings and enter the full path of the folder.`
     );
   }
   if (!expandHome(setting).trim()) {
@@ -756,13 +756,24 @@ function checkStorageSigns(
     );
   }
   const sign = findShellSign(setting, engine);
+  const quoted = `"${setting.trim()}"`;
+  const canBeQuoted =
+    path.isAbsolute(expandHome(setting)) &&
+    !findShellSign(quoted, engine) &&
+    !hasUnreadHome(quoted, engine);
   if (sign && expandHome(setting) !== defaultFolder) {
     throw new Error(
       `The storage directory "${setting}" can't be used because of the sign ${
         /[\r\n]/.test(sign)
           ? 'for a new line'
-          : sign.replace(/^\s-/, '- after a space')
-      } in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this sign, or leave the field empty for the default folder. If the sign is in the name of your home folder, let the path start with ~ instead.`
+          : sign.replace(/^\s'?-/, '- after a space')
+      } in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this sign, or leave the field empty for the default folder. If the sign is in the name of your home folder, let the path start with ${
+        process.platform === 'win32' ? '%USERPROFILE%' : '~'
+      } instead.${
+        canBeQuoted
+          ? ' If it belongs to the name of the folder, put double quotes around the whole path.'
+          : ''
+      }`
     );
   }
 }

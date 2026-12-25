@@ -23,7 +23,7 @@ import {
   findDirectory,
   findShellSign,
   hasOtherHome,
-  hasQuotedHome,
+  hasUnreadHome,
   isDarkTheme
 } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
@@ -280,7 +280,7 @@ function createNeurodesktopStorage() {
   const isClear =
     storagePath.trim() &&
     !findShellSign(setting, engine) &&
-    !hasQuotedHome(setting, engine) &&
+    !hasUnreadHome(setting, engine) &&
     !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
   if (isClear && !fs.existsSync(storagePath)) {
     try {
