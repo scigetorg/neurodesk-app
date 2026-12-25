@@ -37,6 +37,7 @@ import {
 } from './config/containerConfigParser';
 import { getDefaultStorageDirectory } from './config/storageMount';
 import { requireContainerEntry } from './config/catalogInstance';
+import { IContainerCatalogEntry } from './config/containerCatalogSchema';
 
 export { getDefaultStorageDirectory } from './config/storageMount';
 
@@ -396,7 +397,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const escape = (text: string) =>
     escapeForScript(text, isWin, hasDelayedExpansion);
   const quoteIfNeeded = (text: string) =>
-    /^[\w@+:./~-]*$/.test(text) ? text : `"${escape(text)}"`;
+    /^[\w@+:./-]*$/.test(text) ? text : `"${escape(text)}"`;
   // Already escaped, for between double quotes.
   const additionalDir = escape(
     isWin ? additionalDirectory.replace(/\\/g, '/') : additionalDirectory
@@ -671,24 +672,23 @@ function withPath(serverEnvVars: KeyValueMap = {}): KeyValueMap {
 }
 
 /**
- * The storage folder that the user chose. "link/.." can mean two folders, before
- * or after the link, and the engines drop it before they follow the link.
+ * The storage folder that the user chose. "link/.." can mean two folders: the
+ * engines drop it before they follow the link, the system does so afterwards.
+ * Such a path is used only if both are the same folder.
  */
-function findStorageDirectory(setting: string, isTinyRange: boolean): string {
+function findStorageDirectory(setting: string): string {
   const folder = expandHome(setting);
   if (!folder.split(/[\\/]/).includes('..')) {
     return folder;
   }
+  const normalized = path.normalize(folder);
   const found = findDirectory(folder);
-  // TinyRange clears a folder in it, so it must be clear which one is meant.
-  const isClear =
-    !isTinyRange || found === findDirectory(path.normalize(folder));
-  if (!found || !isClear) {
+  if (!found || found !== findDirectory(normalized)) {
     throw new Error(
       `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
     );
   }
-  return found;
+  return normalized;
 }
 
 /** Docker and Podman read a ":" in a folder name as the end of the name. */
@@ -771,7 +771,7 @@ function createLaunchScript(
   engineType: EngineType,
   port: number,
   token: string,
-  containerConfigName: string,
+  containerEntry: IContainerCatalogEntry,
   imageVersion?: string
 ): {
   scriptPath: string;
@@ -787,24 +787,26 @@ function createLaunchScript(
     'config/baseContainerConfig.yml'
   );
   log.debug(
-    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${containerConfigName}`
+    `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${serverInfo.containerConfigName}`
   );
 
   const parser = new ContainerConfigParser(
     baseContainerConfigPath,
-    requireContainerEntry(containerConfigName),
+    containerEntry,
     imageVersion
   );
 
   if (!parser.isValid) {
-    throw new Error(`Invalid container config: ${containerConfigName}`);
+    throw new Error(
+      `Invalid container config: ${serverInfo.containerConfigName}`
+    );
   }
 
   const customStorageDirectory = userSettings.getValue(
     SettingType.neurodesktopStorageDirectory
   );
   const storageDirectory = customStorageDirectory
-    ? findStorageDirectory(customStorageDirectory, isTinyRange)
+    ? findStorageDirectory(customStorageDirectory)
     : getDefaultStorageDirectory(
         process.platform,
         parser.getDefaultStorageMount()
@@ -814,9 +816,12 @@ function createLaunchScript(
     createDirectory(storageDirectory, isOtherUser ? 0o777 : undefined);
   }
 
-  // Version 2.2.3 found no folder to clear if the setting began with "~". So
-  // the desktop's home folder was kept there, and it must stay.
-  if (isTinyRange && !customStorageDirectory?.startsWith('~')) {
+  // Version 2.2.3 found no folder to clear if the setting began with "~" or
+  // had other signs for the shell. So the desktop's home folder was kept there and must stay.
+  const isExpanded =
+    customStorageDirectory &&
+    expandHome(customStorageDirectory) !== customStorageDirectory;
+  if (isTinyRange && !isExpanded) {
     const buildDir = path.join(storageDirectory, 'build');
     if (fs.existsSync(buildDir)) {
       fs.rmSync(path.join(buildDir, 'persist'), {
@@ -1007,6 +1012,21 @@ export class JupyterServer {
         //   return;
         // }
         // this._info.engine = getEngineType() || EngineType.Podman;
+        if (!this._info.containerConfigName) {
+          reject('containerConfigName is required to launch a session');
+          return;
+        }
+        // Before anything waits: the catalog can change, and the factory has
+        // just checked that no other window runs a desktop with this name.
+        let containerEntry: IContainerCatalogEntry;
+        try {
+          containerEntry = requireContainerEntry(
+            this._info.containerConfigName
+          );
+        } catch (error) {
+          reject(error);
+          return;
+        }
         this._info.port = port || this._options.port || (await getFreePort());
         this._info.token =
           token || this._options.token || this._generateToken();
@@ -1017,11 +1037,6 @@ export class JupyterServer {
 
         log.debug('token', this._info.token);
         log.info(`ServerApp.port=${this._info.port}`);
-
-        if (!this._info.containerConfigName) {
-          reject('containerConfigName is required to launch a session');
-          return;
-        }
 
         let launchScriptPath: string;
         let containerName: string;
@@ -1038,7 +1053,7 @@ export class JupyterServer {
             this._info.engine,
             this._info.port,
             this._info.token,
-            this._info.containerConfigName,
+            containerEntry,
             this._info.imageVersion
           ));
         } catch (error) {

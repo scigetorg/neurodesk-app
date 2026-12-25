@@ -34,9 +34,29 @@ export function getUserHomeDir(): string {
   return app.getPath('home');
 }
 
-/** Replace a "~" at the start, as a shell does. */
-export function expandHome(folder: string): string {
-  return folder.replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
+/**
+ * Replace a "~" at the start, as a shell does. Version 2.2.3 let the shell read
+ * the storage setting, so an old one can also have quotes around it, variables
+ * or "\ ". A folder that really has such a name goes first.
+ */
+export function expandHome(setting: string): string {
+  const folder = setting
+    .replace(/^(["'])(.*)\1$/, '$2')
+    .replace(/^~(?=$|[\\/])/, () => getUserHomeDir());
+  if (fs.existsSync(folder)) {
+    return folder;
+  }
+  if (process.platform === 'win32') {
+    // No name can have these, and in a batch file they end the name.
+    return folder
+      .replace(/%(\w+)%/g, (text, name) => process.env[name] ?? text)
+      .replace(/["\r\n]/g, '');
+  }
+  return folder.replace(
+    /\\(.)|\$(?:(\w+)|{(\w+)})/g,
+    (text, escaped, name, inBraces) =>
+      escaped ?? process.env[name ?? inBraces] ?? text
+  );
 }
 
 /**
@@ -77,19 +97,22 @@ function folderId(folder: string): string {
 export function holdsHome(folder: string): boolean {
   const id = folderId(folder);
   const home = getUserHomeDir();
-  let parent = findDirectory(home) || home;
-  for (;;) {
-    if (
-      path.relative(parent, folder) === '' ||
-      (id && id === folderId(parent))
-    ) {
-      return true;
+  // If the home folder is a link, the folders above both names lead to it.
+  for (let parent of [findDirectory(home) || home, home]) {
+    for (;;) {
+      if (
+        path.relative(parent, folder) === '' ||
+        (id && id === folderId(parent))
+      ) {
+        return true;
+      }
+      if (path.dirname(parent) === parent) {
+        break;
+      }
+      parent = path.dirname(parent);
     }
-    if (path.dirname(parent) === parent) {
-      return false;
-    }
-    parent = path.dirname(parent);
   }
+  return false;
 }
 
 /**
@@ -115,6 +138,12 @@ export function describeRefusedDirectory(setting: string): string {
  */
 export function createDirectory(directory: string, mode?: number): void {
   fs.mkdirSync(path.dirname(directory), { recursive: true });
+  try {
+    fs.lstatSync(directory);
+    return;
+  } catch {
+    // It doesn't exist yet.
+  }
   const umask = mode === undefined ? undefined : process.umask(0);
   try {
     fs.mkdirSync(directory, mode);

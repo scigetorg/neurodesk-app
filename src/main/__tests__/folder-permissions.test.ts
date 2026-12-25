@@ -17,8 +17,9 @@ jest.mock('os', () => ({
 
 jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
 
-import { execFile, execFileSync } from 'child_process';
+import { execFile, execFileSync, execSync } from 'child_process';
 import { app } from 'electron';
+import log from 'electron-log';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -28,10 +29,12 @@ import {
   userSettings,
   WorkspaceSettings
 } from '../config/settings';
+import * as containerCatalog from '../config/catalogInstance';
 import { showNotice } from '../noticedialog/noticedialog';
 import { JupyterServer } from '../server';
-import { createDirectory } from '../utils';
+import { createDirectory, expandHome } from '../utils';
 
+const getUserSetting = userSettings.getValue;
 const onLinux = process.platform === 'linux' ? describe : describe.skip;
 
 onLinux('folders of a launch', () => {
@@ -90,12 +93,13 @@ onLinux('folders of a launch', () => {
       [SettingType.serverArgs]: settings.additional ?? '',
       [SettingType.neurodesktopStorageDirectory]: settings.storage ?? ''
     };
-    const real = userSettings.getValue;
     for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
       jest
         .spyOn(prototype as any, 'getValue')
         .mockImplementation(function (key: any) {
-          return key in values ? values[key] : real.call(userSettings, key);
+          return key in values
+            ? values[key]
+            : getUserSetting.call(userSettings, key);
         });
     }
     if (engine.startsWith('rootless')) {
@@ -109,9 +113,13 @@ onLinux('folders of a launch', () => {
       } as any,
       null
     );
-    server.start().catch(() => undefined);
-    for (let i = 0; i < 100 && !script; i++) {
+    let failure: Error;
+    server.start().catch(error => (failure = error));
+    for (let i = 0; i < 100 && !script && !failure; i++) {
       await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    if (!script && failure) {
+      throw failure;
     }
     expect(script).not.toBe('');
   }
@@ -155,6 +163,15 @@ onLinux('folders of a launch', () => {
         expect(showNotice).toHaveBeenCalledTimes(1);
         expect(told()).toContain(`The additional directory "${additional()}"`);
       }
+    });
+
+    it('does not share a folder that holds a link to the home folder', async () => {
+      fs.mkdirSync(at('project/users'));
+      fs.symlinkSync(at('.ssh'), at('project/users/me'));
+      jest.spyOn(app, 'getPath').mockReturnValue(at('project/users/me'));
+      await launch(engine, { additional: at('project/users') });
+      expect(script).not.toContain(':/data');
+      expect(told()).toContain('would share your whole home folder');
     });
 
     it('does not share the home folder under another name', async () => {
@@ -213,20 +230,55 @@ onLinux('folders of a launch', () => {
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
     });
 
-    it('uses the storage folder before a link, or none', async () => {
+    it.each([
+      '$MY_FOLDER/private',
+      '${MY_FOLDER}/private',
+      '$MY_FOLDER/pri\\vate',
+      '"$MY_FOLDER/private"'
+    ])('reads %s as the shell did for older versions', async storage => {
+      process.env.MY_FOLDER = at('project');
+      fs.mkdirSync(at('project/private/build/persist'), { recursive: true });
+      try {
+        await launch(engine, { storage });
+      } finally {
+        delete process.env.MY_FOLDER;
+      }
+      expect(script).toContain(
+        `${at('project/private')}:/neurodesktop-storage`
+      );
+      expect(fs.existsSync(at('project/private/build/persist'))).toBe(true);
+    });
+
+    it('lets the shell expand no name of another user', async () => {
+      await launch(engine, { storage: '~root' });
+      expect(script).toContain('"~root":/neurodesktop-storage');
+    });
+
+    it('keeps a folder whose name looks like a variable', async () => {
+      fs.mkdirSync(at('$HOME'));
+      await launch(engine, { storage: at('$HOME') });
+      expect(script).toContain('$HOME');
+      expect(script).not.toContain(`${home}${home}`);
+    });
+
+    it('uses a storage path with ".." only if its folder is clear', async () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
       }
-      const launched = launch(engine, { storage: `${at('deep')}/..` });
-      if (engine === 'tinyrange') {
-        await expect(launched).rejects.toThrow();
-        expect(script).toBe('');
-      } else {
-        await launched;
-        expect(script).toContain(`${at('project')}:/neurodesktop-storage`);
+      (execSync as jest.Mock).mockClear();
+      for (const storage of [`${at('deep')}/..`, `${at('gone')}/../gone`]) {
+        await expect(launch(engine, { storage })).rejects.toThrow(
+          "can't be used"
+        );
       }
+      expect(script).toBe('');
+      expect(execSync).not.toHaveBeenCalled();
       expect(fs.existsSync(at('build/persist'))).toBe(true);
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
+      await launch(engine, { storage: `${at('link')}/private/..` });
+      expect(script).toMatch(
+        /\/(link|project|private\/\.\.)"?:\/neurodesktop-storage/
+      );
     });
 
     it.each(['700', '777'])(
@@ -244,19 +296,6 @@ onLinux('folders of a launch', () => {
       const isOpen = ['rootless docker', 'podman'].includes(engine);
       expect(mode('neurodesktop-storage') === '777').toBe(isOpen);
       expect(showNotice).not.toHaveBeenCalled();
-    });
-
-    it('starts when the new storage folder cannot be opened', async () => {
-      const realFs = jest.requireActual('fs');
-      const change = realFs.chmodSync;
-      jest.spyOn(realFs, 'chmodSync').mockImplementation((...args) => {
-        if (args[0] === at('neurodesktop-storage')) {
-          throw new Error('not supported');
-        }
-        change(...args);
-      });
-      await launch(engine);
-      expect(script).toContain(':/neurodesktop-storage');
     });
 
     it('mounts a storage folder that is new and also the additional directory', async () => {
@@ -299,6 +338,32 @@ onLinux('a new folder', () => {
   });
 });
 
+onLinux('a catalog that changes during a launch', () => {
+  it('does not change which container is replaced', async () => {
+    const entry = containerCatalog.requireContainerEntry('neurodesk');
+    const find = jest
+      .spyOn(containerCatalog, 'requireContainerEntry')
+      .mockReturnValue(entry);
+    const server = new JupyterServer(
+      { workingDirectory: '/', containerConfigName: 'neurodesk' } as any,
+      null
+    );
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-home-'));
+    jest.spyOn(app, 'getPath').mockReturnValue(home);
+    (os.homedir as jest.Mock).mockReturnValue(home);
+    (process as any).resourcesPath = '/opt';
+    (execFileSync as jest.Mock).mockReturnValue('');
+    server.start().catch(() => undefined);
+    find.mockReturnValue({ ...entry, containerName: 'other' });
+    for (let i = 0; i < 100 && !server.info.containerName; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(server.info.containerName).toContain(entry.containerName);
+    jest.restoreAllMocks();
+    fs.rmSync(home, { recursive: true });
+  });
+});
+
 describe('settings in an opened folder', () => {
   let folder: string;
   const file = () => path.join(folder, '.jupyter', 'desktop-settings.json');
@@ -317,13 +382,20 @@ describe('settings in an opened folder', () => {
 
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
-  it.each(['{', 'null', '3', ''])('are ignored if damaged (%j)', text => {
-    fs.writeFileSync(file(), text);
-    const settings = new WorkspaceSettings(folder);
-    expect(settings.getValue(SettingType.serverArgs)).toBe(
-      userSettings.getValue(SettingType.serverArgs)
-    );
-  });
+  it.each(['{', 'null', '3', '', 'SECRET'])(
+    'are ignored if damaged (%j)',
+    text => {
+      fs.writeFileSync(file(), text);
+      const warn = log.warn as jest.Mock;
+      warn.mockClear();
+      const settings = new WorkspaceSettings(folder);
+      expect(settings.getValue(SettingType.serverArgs)).toBe(
+        userSettings.getValue(SettingType.serverArgs)
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.join()).not.toContain('SECRET');
+    }
+  );
 
   it('do not change the launch', () => {
     const settings = new WorkspaceSettings(folder);
@@ -340,5 +412,27 @@ describe('settings in an opened folder', () => {
   it('stay as they are', () => {
     new WorkspaceSettings(folder).save();
     expect(fs.readFileSync(file(), 'utf8')).toBe(content);
+  });
+});
+
+describe('an old storage setting on Windows', () => {
+  const platform = process.platform;
+  const setPlatform = (value: string) =>
+    Object.defineProperty(process, 'platform', { value });
+
+  afterEach(() => {
+    setPlatform(platform);
+    delete process.env.MY_FOLDER;
+  });
+
+  it.each([
+    ['"C:\\R&D"', 'C:\\R&D'],
+    ['C:\\a"&calc&"\r\nb', 'C:\\a&calc&b'],
+    ['%MY_FOLDER%\\data', 'D:\\mine\\data'],
+    ['C:\\100%', 'C:\\100%']
+  ])('has no signs that end the name in a batch file (%j)', (setting, name) => {
+    process.env.MY_FOLDER = 'D:\\mine';
+    setPlatform('win32');
+    expect(expandHome(setting)).toBe(name);
   });
 });

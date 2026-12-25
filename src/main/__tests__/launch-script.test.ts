@@ -52,7 +52,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     storageDirectory:
       platform === 'win32'
         ? 'C:\\neurodesktop-storage'
-        : '~/neurodesktop-storage',
+        : '/home/user/neurodesktop-storage',
     additionalDirectory: '',
     isNfsAdditionalDirectory: false,
     overrideDefaultServerArgs: false,
@@ -398,7 +398,7 @@ describe('generateLaunchScript', () => {
         })
       );
       expect(script).toContain(
-        '--mount-rw ~/neurodesktop-storage:/neurodesktop-storage'
+        '--mount-rw /home/user/neurodesktop-storage:/neurodesktop-storage'
       );
     });
 
@@ -648,7 +648,7 @@ describe('generateLaunchScript', () => {
         baseParams({ storageDirectory: '/mnt/data/nd-storage' })
       );
       expect(script).toContain('-v /mnt/data/nd-storage:/neurodesktop-storage');
-      expect(script).not.toContain('~/neurodesktop-storage');
+      expect(script).not.toContain('/home/user/neurodesktop-storage');
     });
 
     it('uses custom storageDirectory for TinyRange mount', () => {
@@ -661,7 +661,7 @@ describe('generateLaunchScript', () => {
       expect(script).toContain(
         '--mount-rw /mnt/data/nd-storage:/neurodesktop-storage'
       );
-      expect(script).not.toContain('~/neurodesktop-storage');
+      expect(script).not.toContain('/home/user/neurodesktop-storage');
     });
 
     it('normalizes Windows paths for TinyRange', () => {
@@ -776,7 +776,6 @@ describe('generateLaunchScript', () => {
         baseParams({
           engineType: EngineType.TinyRange,
           platform,
-          // generateLaunchScript checks that the folder exists.
           additionalDirectory: '/tmp'
         })
       );
@@ -888,7 +887,7 @@ describe('shared-host MAC address', () => {
     cvmfsMode: 'false',
     osVersion: '2204',
     tinyrangePath: '/usr/local/bin/tinyrange',
-    storageDirectory: '~/neurodesktop-storage',
+    storageDirectory: '/home/user/neurodesktop-storage',
     sharedHost
   });
 
