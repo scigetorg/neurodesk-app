@@ -388,15 +388,34 @@ FunctionEnd
 !macro customHeader
   !include "getProcessInfo.nsh"
   Var pid
+  Var migratedFromJupyterLab
 !macroend
 
-; Returns "1" on the stack if the given path or command refers to a legacy
-; shared root install folder (C:\ScigetApp, C:\NeurodeskApp, or C:\JupyterLab),
-; else "0".
+!macro _CheckLegacyRoot ROOT CODE
+  ${If} $R2 == "0"
+    StrLen $R3 "${ROOT}"
+    StrCpy $R1 $R0 $R3
+    ${If} $R1 == "${ROOT}"
+      StrCpy $R1 $R0 1 $R3
+      ${If} $R1 == ""
+      ${OrIf} $R1 == "\"
+      ${OrIf} $R1 == '"'
+      ${OrIf} $R1 == " "
+      ${OrIf} $R1 == "$\t"
+        StrCpy $R2 "${CODE}"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Returns "1" on the stack if the given path or command refers to C:\ScigetApp
+; or C:\NeurodeskApp, "2" if it refers to C:\JupyterLab (v0.1.0-v1.8.0), else
+; "0". Uses StrLen via _CheckLegacyRoot so prefix lengths cannot drift.
 Function IsLegacyInstallPath
   Exch $R0
   Push $R1
   Push $R2
+  Push $R3
 
   ; Trim leading spaces/tabs and an optional opening quote.
   ${Do}
@@ -421,51 +440,12 @@ Function IsLegacyInstallPath
   ${EndIf}
 
   StrCpy $R2 "0"
-
-  ; Check C:\ScigetApp (12 chars; NSIS == is case-insensitive).
-  StrCpy $R1 $R0 12
-  ${If} $R1 == "C:\ScigetApp"
-    StrCpy $R1 $R0 1 12
-    ${If} $R1 == ""
-    ${OrIf} $R1 == "\"
-    ${OrIf} $R1 == '"'
-    ${OrIf} $R1 == " "
-    ${OrIf} $R1 == "$\t"
-      StrCpy $R2 "1"
-    ${EndIf}
-  ${EndIf}
-
-  ; Check C:\NeurodeskApp (15 chars).
-  ${If} $R2 == "0"
-    StrCpy $R1 $R0 15
-    ${If} $R1 == "C:\NeurodeskApp"
-      StrCpy $R1 $R0 1 15
-      ${If} $R1 == ""
-      ${OrIf} $R1 == "\"
-      ${OrIf} $R1 == '"'
-      ${OrIf} $R1 == " "
-      ${OrIf} $R1 == "$\t"
-        StrCpy $R2 "1"
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-
-  ; Check C:\JupyterLab (12 chars; written to HKCU by v0.1.0-v1.8.0).
-  ${If} $R2 == "0"
-    StrCpy $R1 $R0 12
-    ${If} $R1 == "C:\JupyterLab"
-      StrCpy $R1 $R0 1 12
-      ${If} $R1 == ""
-      ${OrIf} $R1 == "\"
-      ${OrIf} $R1 == '"'
-      ${OrIf} $R1 == " "
-      ${OrIf} $R1 == "$\t"
-        StrCpy $R2 "1"
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
+  !insertmacro _CheckLegacyRoot "C:\ScigetApp" "1"
+  !insertmacro _CheckLegacyRoot "C:\NeurodeskApp" "1"
+  !insertmacro _CheckLegacyRoot "C:\JupyterLab" "2"
 
   StrCpy $R0 $R2
+  Pop $R3
   Pop $R2
   Pop $R1
   Exch $R0
@@ -478,7 +458,10 @@ FunctionEnd
   Push $INSTDIR
   Call IsLegacyInstallPath
   Pop $0
-  ${If} $0 == "1"
+  ${If} $0 != "0"
+    ${If} $0 == "2"
+      StrCpy $migratedFromJupyterLab "1"
+    ${EndIf}
     StrCpy $0 "$LocalAppData\Programs"
 
     Push $1
@@ -514,7 +497,10 @@ FunctionEnd
   Push $0
   Call IsLegacyInstallPath
   Pop $1
-  ${If} $1 == "1"
+  ${If} $1 != "0"
+    ${If} $1 == "2"
+      StrCpy $migratedFromJupyterLab "1"
+    ${EndIf}
     DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
     DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
     DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
@@ -529,7 +515,10 @@ FunctionEnd
   Push $0
   Call IsLegacyInstallPath
   Pop $1
-  ${If} $1 == "1"
+  ${If} $1 != "0"
+    ${If} $1 == "2"
+      StrCpy $migratedFromJupyterLab "1"
+    ${EndIf}
     DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
     DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
     DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
@@ -540,7 +529,10 @@ FunctionEnd
     Push $0
     Call IsLegacyInstallPath
     Pop $1
-    ${If} $1 == "1"
+    ${If} $1 != "0"
+      ${If} $1 == "2"
+        StrCpy $migratedFromJupyterLab "1"
+      ${EndIf}
       DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
       DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
       DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
@@ -552,7 +544,7 @@ FunctionEnd
   Push $0
   Call IsLegacyInstallPath
   Pop $1
-  ${If} $1 == "1"
+  ${If} $1 != "0"
     MessageBox MB_OK|MB_ICONSTOP "Could not clear the legacy uninstaller registration. Installation stopped so the old uninstaller will not be run." /SD IDOK
     DetailPrint "ERROR: Legacy UninstallString could not be removed; aborting."
     SetErrorLevel 2
@@ -564,7 +556,7 @@ FunctionEnd
     Push $0
     Call IsLegacyInstallPath
     Pop $1
-    ${If} $1 == "1"
+    ${If} $1 != "0"
       MessageBox MB_OK|MB_ICONSTOP "Could not clear the legacy uninstaller registration. Installation stopped so the old uninstaller will not be run." /SD IDOK
       DetailPrint "ERROR: Legacy UninstallString (key 2) could not be removed; aborting."
       SetErrorLevel 2
@@ -587,7 +579,7 @@ FunctionEnd
   Push $0
   Call IsLegacyInstallPath
   Pop $1
-  ${If} $1 == "1"
+  ${If} $1 != "0"
     DeleteRegKey HKCU "${SUBKEY}"
   ${EndIf}
 !macroend
@@ -604,10 +596,14 @@ FunctionEnd
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\NeurodeskApp\"
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp$\"'
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp\$\"'
-	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab"
-	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab\"
-	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab$\"'
-	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab\$\"'
+	; Only remove C:\JupyterLab from HKCU PATH when migrating an install owned
+	; by this app's GUID so a separate JupyterLab Desktop install is untouched.
+	${If} $migratedFromJupyterLab == "1"
+		${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab"
+		${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab\"
+		${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab$\"'
+		${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab\$\"'
+	${EndIf}
 
 	${EnvVarUpdate} $0 "PATH" "A" "HKCU" "$INSTDIR"
 

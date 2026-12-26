@@ -1014,20 +1014,20 @@ function createLaunchScript(
 
   const launchDirectory = createLaunchFolder();
   let tokenPath = '';
-  // Only the default server arguments of TinyRange read the file.
-  if (isTinyRange && !serverInfo.overrideDefaultServerArgs) {
-    // TinyRange can't mount a path with a colon, except after a drive letter.
-    const isMountable = isWin || !launchDirectory.includes(':');
-    tokenPath = path.join(
-      isMountable ? launchDirectory : createLaunchFolder('/tmp'),
-      TOKEN_FILE
-    );
-    fs.writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
-  }
-
   let scriptPath = '';
   let file: { script: string; env: Record<string, string> };
   try {
+    // Only the default server arguments of TinyRange read the file.
+    if (isTinyRange && !serverInfo.overrideDefaultServerArgs) {
+      // TinyRange can't mount a path with a colon, except after a drive letter.
+      const isMountable = isWin || !launchDirectory.includes(':');
+      tokenPath = path.join(
+        isMountable ? launchDirectory : createLaunchFolder('/tmp'),
+        TOKEN_FILE
+      );
+      fs.writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
+    }
+
     const script = generateLaunchScript({
       parser,
       engineType,
