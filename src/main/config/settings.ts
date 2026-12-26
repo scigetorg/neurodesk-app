@@ -3,6 +3,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
+import log from 'electron-log';
 import { getUserDataDir, getUserHomeDir } from '../utils';
 
 export const DEFAULT_WIN_WIDTH = 1024;
@@ -137,8 +138,8 @@ export class UserSettings {
 
       defaultWorkingDirectory: new Setting<string>(''),
       neurodesktopStorageDirectory: new Setting<string>(''),
-      // Launch settings never come from the working directory's own
-      // .jupyter/desktop-settings.json.
+      // The launch settings are the user's own. A folder that is opened must
+      // not change what the desktop gets access to.
       serverArgs: new Setting<string>(''),
       overrideDefaultServerArgs: new Setting<boolean>(false),
       serverEnvVars: new Setting<KeyValueMap>({}),
@@ -240,17 +241,24 @@ export class WorkspaceSettings extends UserSettings {
     if (!fs.existsSync(wsSettingsPath)) {
       return;
     }
-    const data = fs.readFileSync(wsSettingsPath);
-    const jsonData = JSON.parse(data.toString());
+    try {
+      const data = fs.readFileSync(wsSettingsPath);
+      const jsonData = JSON.parse(data.toString());
 
-    for (let key in SettingType) {
-      if (key in jsonData) {
-        const userSetting = this._settings[key];
-        if (userSetting.wsOverridable) {
-          this._wsSettings[key] = Object.assign({}, userSetting);
-          this._wsSettings[key].value = jsonData[key];
+      for (let key in SettingType) {
+        if (key in jsonData) {
+          const userSetting = this._settings[key];
+          if (userSetting.wsOverridable) {
+            this._wsSettings[key] = Object.assign({}, userSetting);
+            this._wsSettings[key].value = jsonData[key];
+          }
         }
       }
+    } catch (error) {
+      // A damaged file in a folder must not keep the desktop from starting.
+      // The message of the error can hold text of the file, and the log can be
+      // part of an error report.
+      log.warn(`Ignored the settings in ${wsSettingsPath}: not readable`);
     }
   }
 

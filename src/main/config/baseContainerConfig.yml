@@ -10,6 +10,8 @@ commonLaunchArgs:
   - '-e GRANT_SUDO=yes'
   - '-e NEURODESKTOP_CVMFS_STARTUP_MODE=eager'
   - '-e NEURODESK_STORAGE_MOUNT={storageMount}'
+  # Without a value, so that the token is in no process list.
+  - '-e JUPYTER_TOKEN'
 
 # Engine-specific configurations.
 #
@@ -54,6 +56,8 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        # Private per-container runtime folder, not copied from the image.
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -64,6 +68,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -76,6 +81,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
@@ -85,6 +91,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
@@ -132,15 +139,15 @@ conditionalRunArgs:
 # TinyRange -E prelude (env vars + fuse/permission setup before server args).
 # It opens the -E quote that tinyrangePostArgs closes, so the two are only
 # emitted together with the default server args.
+# The desktop user gets the IDs of the host user, as with Docker. Commands that
+# change permissions must not run on the mounted folders: they change the
+# folders on the host, and TinyRange follows links there.
+# /home is a disk of the VM. An older version may have left files of user 1000.
+# TinyRange takes no variable without its value, and it saves these commands in
+# its build folder. So the desktop reads the token from a private file.
 tinyrangePrelude:
-  windows: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R 1000:1000 /{storageMount}; chmod -R 777 /{storageMount};'
-  unix: '-e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "chmod 777 /dev/fuse; chown -R "$(id -u)":"$(id -g)" /{storageMount}; chmod -R 777 /{storageMount};'
-
-# Appended to the TinyRange prelude when an additional directory is mounted at
-# /data. TinyRange has no --user, so the mount is owned by root until fixed.
-tinyrangeAdditionalDirPrelude:
-  windows: ' find /data -maxdepth 1 -exec chown 1000:1000 {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
-  unix: ' find /data -maxdepth 1 -exec chown "$(id -u)":"$(id -g)" {} + 2>/dev/null || true; find /data -maxdepth 1 -exec chmod 777 {} + 2>/dev/null || true;'
+  windows: '--mount {tokenDir}:/run/sciget-token -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse;'
+  unix: '--mount {tokenDir}:/run/sciget-token -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse; chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;'
 
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # For Docker/Podman, {serverPort} resolves to {containerPort} (8888).
@@ -149,7 +156,6 @@ defaultServerArgs:
   - "start.sh jupyter lab --ServerApp.password=''"
   - '--no-browser'
   - '--expose-app-in-browser'
-  - "--ServerApp.token='{token}'"
   - '--ServerApp.port={serverPort}'
   - '--LabApp.quit_button=False'
   - '--NotebookIntelligence.github_access_token=remember'

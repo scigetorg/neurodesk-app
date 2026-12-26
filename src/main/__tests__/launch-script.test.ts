@@ -1,6 +1,15 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+const actualHomedir = jest.requireActual<typeof import('os')>('os').homedir;
+jest.mock('os', () => {
+  const actual = jest.requireActual<typeof import('os')>('os');
+  return {
+    ...actual,
+    homedir: jest.fn(() => actual.homedir())
+  };
+});
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import {
@@ -44,7 +53,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    token: 'jlab:srvr:abc123',
+    tokenDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2204',
@@ -52,7 +61,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     storageDirectory:
       platform === 'win32'
         ? 'C:\\neurodesktop-storage'
-        : '~/neurodesktop-storage',
+        : '/home/user/neurodesktop-storage',
     additionalDirectory: '',
     isNfsAdditionalDirectory: false,
     overrideDefaultServerArgs: false,
@@ -94,20 +103,23 @@ describe('YAML storage mount', () => {
     ['win32', EngineType.Podman],
     ['win32', EngineType.TinyRange]
   ])('%s / %s uses the configured mount', (platform, engineType) => {
-    const params = baseParams({
-      platform,
-      engineType,
-      storageDirectory: undefined
-    });
-    params.parser = parserWithStorageMount('app-storage');
-    const script = generateLaunchScript(params);
-    const hostPath = getStorageDirectory(platform, 'app-storage');
+    const homedirMock = os.homedir as jest.Mock;
+    homedirMock.mockReturnValue('/home/tester');
+    try {
+      const params = baseParams({
+        platform,
+        engineType,
+        storageDirectory: undefined
+      });
+      params.parser = parserWithStorageMount('app-storage');
+      const script = generateLaunchScript(params);
+      const hostPath = getStorageDirectory(platform, 'app-storage');
 
-    expect(script).toContain(`${hostPath}:/app-storage`);
-    expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
-    expect(script).not.toContain(':/neurodesktop-storage');
-    if (engineType === EngineType.TinyRange) {
-      expect(script).toContain('chmod -R 777 /app-storage');
+      expect(script).toContain(`${hostPath}:/app-storage`);
+      expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
+      expect(script).not.toContain(':/neurodesktop-storage');
+    } finally {
+      homedirMock.mockImplementation(() => actualHomedir());
     }
   });
 
@@ -215,14 +227,8 @@ describe('generateLaunchScript', () => {
       expect(script).not.toContain('id -u');
     });
 
-    it('includes server launch args with token and port', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          port: 8888,
-          token: 'jlab:srvr:testtoken123'
-        })
-      );
-      expect(script).toContain("--ServerApp.token='jlab:srvr:testtoken123'");
+    it('includes server launch args with port', () => {
+      const script = generateLaunchScript(baseParams({ port: 8888 }));
       expect(script).toContain('--ServerApp.port=8888');
     });
 
@@ -232,7 +238,7 @@ describe('generateLaunchScript', () => {
           overrideDefaultServerArgs: true
         })
       );
-      expect(script).not.toContain('--ServerApp.token=');
+      expect(script).not.toContain('start.sh');
       expect(script).not.toContain('--ServerApp.port=');
     });
   });
@@ -384,6 +390,27 @@ describe('generateLaunchScript', () => {
       expect(script).toContain('/opt/tinyrange/tinyrange login');
     });
 
+    it.each([
+      ['linux', '/opt/R&D $(x)/tinyrange', '"/opt/R&D \\$(x)/tinyrange" login'],
+      [
+        'win32',
+        'C:/Users/R&D/tinyrange.exe',
+        '"C:/Users/R&D/tinyrange.exe" login'
+      ],
+      ['win32', 'C:/a b%c/tinyrange.exe', '"C:/a b%%c/tinyrange.exe" login'],
+      ['win32', 'C:/Me/tinyrange.exe', 'C:/Me/tinyrange.exe login'],
+      ['win32', 'C:/me!/tinyrange.exe', '"C:/me^!/tinyrange.exe" login']
+    ])('starts the program on %s from %s', (platform, tinyrangePath, start) => {
+      const script = generateLaunchScript(
+        baseParams({
+          engineType: EngineType.TinyRange,
+          platform: platform as NodeJS.Platform,
+          tinyrangePath
+        })
+      );
+      expect(script).toContain(start);
+    });
+
     it('includes --forward with port', () => {
       const script = generateLaunchScript(
         baseParams({
@@ -401,7 +428,7 @@ describe('generateLaunchScript', () => {
         })
       );
       expect(script).toContain(
-        '--mount-rw ~/neurodesktop-storage:/neurodesktop-storage'
+        '--mount-rw /home/user/neurodesktop-storage:/neurodesktop-storage'
       );
     });
 
@@ -626,10 +653,33 @@ describe('generateLaunchScript', () => {
 
   describe('custom storage directory', () => {
     it('uses the platform default when storageDirectory is empty', () => {
-      const script = generateLaunchScript(baseParams({ storageDirectory: '' }));
-      expect(script).toContain(
-        `-v ${getDefaultStorageDirectory('linux')}:/neurodesktop-storage`
-      );
+      const homedirMock = os.homedir as jest.Mock;
+      homedirMock.mockReturnValue('/home/tester');
+      try {
+        const script = generateLaunchScript(
+          baseParams({ storageDirectory: '' })
+        );
+        expect(script).toContain(
+          `-v ${getDefaultStorageDirectory('linux')}:/neurodesktop-storage`
+        );
+      } finally {
+        homedirMock.mockImplementation(() => actualHomedir());
+      }
+    });
+
+    it('quotes the Linux default storage directory when homedir needs shell quoting', () => {
+      const homedirMock = os.homedir as jest.Mock;
+      homedirMock.mockReturnValue('/home/user name');
+      try {
+        const script = generateLaunchScript(
+          baseParams({ storageDirectory: '' })
+        );
+        expect(script).toContain(
+          '-v "/home/user name/neurodesktop-storage":/neurodesktop-storage'
+        );
+      } finally {
+        homedirMock.mockImplementation(() => actualHomedir());
+      }
     });
 
     it('uses C:/neurodesktop-storage as the Windows default', () => {
@@ -646,7 +696,7 @@ describe('generateLaunchScript', () => {
         baseParams({ storageDirectory: '/mnt/data/nd-storage' })
       );
       expect(script).toContain('-v /mnt/data/nd-storage:/neurodesktop-storage');
-      expect(script).not.toContain('~/neurodesktop-storage');
+      expect(script).not.toContain('/home/user/neurodesktop-storage');
     });
 
     it('uses custom storageDirectory for TinyRange mount', () => {
@@ -659,7 +709,27 @@ describe('generateLaunchScript', () => {
       expect(script).toContain(
         '--mount-rw /mnt/data/nd-storage:/neurodesktop-storage'
       );
-      expect(script).not.toContain('~/neurodesktop-storage');
+      expect(script).not.toContain('/home/user/neurodesktop-storage');
+    });
+
+    it('mounts a launch folder with any name for TinyRange', () => {
+      const launch = (platform: string, tokenDirectory: string) =>
+        generateLaunchScript(
+          baseParams({
+            engineType: EngineType.TinyRange,
+            platform,
+            tokenDirectory
+          })
+        );
+      expect(launch('linux', "/tmp/it's $x y")).toContain(
+        '--mount "/tmp/it\'s \\$x y":/run/sciget-token '
+      );
+      expect(launch('win32', 'C:\\Users\\A B\\Temp\\x')).toContain(
+        '--mount "C://Users//A B//Temp//x":/run/sciget-token '
+      );
+      expect(launch('win32', 'C:\\Users\\A!\\x')).toContain(
+        '--mount "C://Users//A^!//x":/run/sciget-token '
+      );
     });
 
     it('normalizes Windows paths for TinyRange', () => {
@@ -762,64 +832,36 @@ describe('generateLaunchScript', () => {
     });
   });
 
-  // ── TinyRange /data permissions ──
+  // ── Permissions of the user's folders ──
   //
-  // TinyRange mounts the working directory as root, so the jovyan user cannot
-  // write to it until the -E prelude fixes ownership. -maxdepth 1 keeps this
-  // bounded — a recursive chown over a large working dir stalls startup.
+  // TinyRange passes chmod and chown on to the host and follows links there,
+  // so the desktop user gets the IDs of the host user instead.
 
-  describe('TinyRange /data permissions', () => {
-    it('fixes ownership and mode of /data when a working dir is mounted', () => {
+  it.each(['linux', 'darwin', 'win32'])(
+    'changes no permissions on the mounted folders with TinyRange (%s)',
+    platform => {
       const script = generateLaunchScript(
         baseParams({
           engineType: EngineType.TinyRange,
+          platform,
           additionalDirectory: '/tmp'
         })
       );
-      expect(script).toContain('find /data -maxdepth 1 -exec chown');
-      expect(script).toContain('find /data -maxdepth 1 -exec chmod 777');
-      // Failures must not abort the prelude — the mount may be read-only.
-      expect(script).toContain('2>/dev/null || true');
-    });
-
-    it('omits the /data fixups when no working dir is mounted', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          engineType: EngineType.TinyRange,
-          additionalDirectory: ''
-        })
-      );
-      expect(script).not.toContain('/data');
-    });
-
-    it('omits the /data fixups when default server args are overridden', () => {
-      const script = generateLaunchScript(
-        baseParams({
-          engineType: EngineType.TinyRange,
-          additionalDirectory: '/tmp',
-          overrideDefaultServerArgs: true
-        })
-      );
-      expect(script).not.toContain('find /data');
-    });
-
-    it('always fixes /neurodesktop-storage ownership', () => {
-      const script = generateLaunchScript(
-        baseParams({ engineType: EngineType.TinyRange })
-      );
-      expect(script).toContain('chown -R');
-      expect(script).toContain('chmod -R 777 /neurodesktop-storage');
-    });
-  });
-
-  // ── TinyRange ownership IDs per platform ──
-  //
-  // `id -u` / `id -g` do not exist on Windows, so the uid/gid must be the
-  // literal 1000:1000 there. Emitting the shell substitution on Windows makes
-  // chown fail and leaves the mounts root-owned.
+      expect(script).toContain('"/tmp":/data');
+      expect(script).toContain('chmod 777 /dev/fuse');
+      // Both are on the disk of the VM, and "-h" follows no link from there.
+      const onHost = script
+        .replace('chmod 777 /dev/fuse', '')
+        .replace(
+          'chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;',
+          ''
+        );
+      expect(onHost).not.toMatch(/chmod|chown|umask/);
+    }
+  );
 
   describe('TinyRange uid/gid per platform', () => {
-    it('uses literal 1000:1000 on Windows', () => {
+    it('keeps the IDs of the image on Windows', () => {
       const script = generateLaunchScript(
         baseParams({
           engineType: EngineType.TinyRange,
@@ -829,8 +871,6 @@ describe('generateLaunchScript', () => {
           additionalDirectory: '/tmp'
         })
       );
-      expect(script).toContain('chown -R 1000:1000 /neurodesktop-storage');
-      expect(script).toContain('-exec chown 1000:1000 {} +');
       expect(script).not.toContain('id -u');
       expect(script).not.toContain('id -g');
     });
@@ -845,9 +885,8 @@ describe('generateLaunchScript', () => {
           })
         );
         expect(script).toContain(
-          'chown -R "$(id -u)":"$(id -g)" /neurodesktop-storage'
+          '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "'
         );
-        expect(script).toContain('-exec chown "$(id -u)":"$(id -g)" {} +');
         expect(script).not.toContain('1000:1000');
       }
     });
@@ -911,12 +950,11 @@ describe('shared-host MAC address', () => {
     ),
     engineType,
     port: 8888,
-    token: 'jlab:srvr:abc123',
     platform: 'linux',
     cvmfsMode: 'false',
     osVersion: '2204',
     tinyrangePath: '/usr/local/bin/tinyrange',
-    storageDirectory: '~/neurodesktop-storage',
+    storageDirectory: '/home/user/neurodesktop-storage',
     sharedHost
   });
 
