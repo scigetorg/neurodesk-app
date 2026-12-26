@@ -49,6 +49,8 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        # Private per-container runtime folder, not copied from the image.
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v "{storageDir}":/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -59,6 +61,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v "{storageDir}":/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -71,6 +74,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v "{storageDir}":/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
@@ -80,6 +84,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v "{storageDir}":/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'

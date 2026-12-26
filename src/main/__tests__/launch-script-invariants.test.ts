@@ -105,7 +105,8 @@ describe('launch script invariants', () => {
       ' --cgroups=',
       ' --user=',
       ' --mac-address',
-      ' --security-opt'
+      ' --security-opt',
+      ' --tmpfs '
     ];
 
     const cases: Array<[string, EngineType]> = [];
@@ -235,6 +236,24 @@ describe('launch script invariants', () => {
         expect(script).toContain('--ServerApp.port=8888');
       }
     });
+
+    it.each(PLATFORMS)(
+      'mounts a fresh private /etc/munge tmpfs for Docker and Podman on %s',
+      platform => {
+        const dockerScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Docker })
+        );
+        expect(dockerScript).toContain('--tmpfs /etc/munge:mode=0700 ');
+        expect(dockerScript).not.toContain('notmpcopyup');
+
+        const podmanScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Podman })
+        );
+        expect(podmanScript).toContain(
+          '--tmpfs /etc/munge:mode=0700,notmpcopyup '
+        );
+      }
+    );
   });
 
   // ── Cross-engine env parity ──

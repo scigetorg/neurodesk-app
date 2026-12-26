@@ -1465,12 +1465,22 @@ export class JupyterServer {
             fail(err);
           });
 
-        const onStdout = (data: string) => {
+        // The desktop prints its link with the token. The prefix is no secret,
+        // and a link can have it in another form ("jlab%3Asrvr%3A").
+        const hideToken = (text: string) => {
+          const secret = (this._info.token || '').replace(
+            SERVER_TOKEN_PREFIX,
+            ''
+          );
+          return secret ? text.split(secret).join('<token>') : text;
+        };
+
+        const onStdout = (output: string) => {
           if (this._stopping) {
             return;
           }
           // console.debug(`stdout: ${data}`);
-          data = this._followPull(data, deadline);
+          const data = this._followPull(hideToken(output), deadline);
           if (!data) {
             return;
           }
@@ -1494,12 +1504,12 @@ export class JupyterServer {
           }
         };
 
-        const onStderr = (data: string) => {
+        const onStderr = (output: string) => {
           if (this._stopping) {
             return;
           }
           // console.debug(`stderr: ${data}`);
-          data = this._followPull(data, deadline);
+          const data = this._followPull(hideToken(output), deadline);
           if (!data) {
             return;
           }
@@ -2050,7 +2060,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
       this._removeServer(item.factoryId);
     });
 
-    log.debug('~ createServer ~ ', item);
+    log.debug('~ createServer ~ ', item.factoryId);
     return item;
   }
 

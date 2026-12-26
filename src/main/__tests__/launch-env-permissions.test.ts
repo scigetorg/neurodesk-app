@@ -20,7 +20,9 @@ jest.mock('http', () => ({
 
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
+import * as http from 'http';
 import { PassThrough } from 'stream';
+import { inspect } from 'util';
 import log from 'electron-log';
 import * as os from 'os';
 import * as path from 'path';
@@ -33,6 +35,7 @@ import {
 import {
   buildLaunchEnv,
   JupyterServer,
+  JupyterServerFactory,
   prepareStorageDirectory
 } from '../server';
 
@@ -262,6 +265,101 @@ describe('buildLaunchEnv', () => {
       await start();
       expect(modeOf(data)).toBe(0o755);
       expect(launched[1].script).toContain(`"${data}":/data`);
+    });
+
+    it('redacts raw and URL-encoded tokens from logs, progress output and errors', async () => {
+      const secret = TOKEN.split(':').pop()!;
+      const httpReq = (http.request as unknown) as jest.Mock;
+      const origHttpImpl = httpReq.getMockImplementation();
+      // Keep server polling pending so the child exit triggers a failed start.
+      httpReq.mockImplementation(() => ({
+        on: jest.fn(),
+        setTimeout: jest.fn(),
+        destroy: jest.fn(),
+        end: jest.fn()
+      }));
+
+      try {
+        let child: any;
+        spawnMock.mockImplementationOnce(
+          (file: string, _args: string[], options: any) => {
+            launched.push({ script: fs.readFileSync(file, 'utf8'), options });
+            child = new EventEmitter();
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            child.pid = 4242;
+            child.kill = jest.fn();
+            return child;
+          }
+        );
+
+        const logged: string[] = [];
+        const shown: string[] = [];
+        for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+          (log[level] as jest.Mock).mockImplementation((...parts: unknown[]) =>
+            logged.push(parts.map(part => inspect(part)).join(' '))
+          );
+        }
+
+        const server = new JupyterServer(
+          {
+            workingDirectory: root,
+            containerConfigName: 'neurodesk',
+            port: 18888,
+            token: TOKEN
+          },
+          {
+            setChildProcessLog: (text: string) => shown.push(text),
+            setProgress: () => undefined
+          } as any
+        );
+        const failure = server.start().catch(err => String(err));
+        while (!child) {
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        const line = `http://127.0.0.1:8888/lab?token=${TOKEN} jlab%3Asrvr%3A${secret}\n`;
+        child.stdout.write(`out ${line}`);
+        child.stderr.write(`err ${line}`);
+        child.emit('exit', 1, null);
+        child.emit('close', 1, null);
+
+        const errText = await failure;
+        const all = [errText, ...logged, ...shown].join('\n');
+        expect(all).not.toContain(secret);
+        expect(shown.join('\n')).toContain(
+          'out http://127.0.0.1:8888/lab?token=jlab:srvr:<token> jlab%3Asrvr%3A<token>'
+        );
+        expect(shown.join('\n')).toContain(
+          'err http://127.0.0.1:8888/lab?token=jlab:srvr:<token> jlab%3Asrvr%3A<token>'
+        );
+      } finally {
+        httpReq.mockImplementation(origHttpImpl);
+      }
+    });
+
+    it('does not dump the server object or token in createServer debug logs', async () => {
+      const secret = TOKEN.split(':').pop()!;
+      const logged: string[] = [];
+      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+        (log[level] as jest.Mock).mockImplementation((...parts: unknown[]) =>
+          logged.push(parts.map(part => inspect(part)).join(' '))
+        );
+      }
+      const factory = new JupyterServerFactory();
+      const item = await factory.createServer({
+        workingDirectory: root,
+        containerConfigName: 'neurodesk',
+        port: 18888
+      });
+      await item.server.start();
+      const actualSecret = item.server.info.token.split(':').pop()!;
+      expect(actualSecret.length).toBeGreaterThan(10);
+      const createServerDebug = logged.filter(line =>
+        line.includes('~ createServer ~')
+      );
+      expect(createServerDebug).toHaveLength(1);
+      expect(createServerDebug[0]).not.toContain(actualSecret);
+      expect(createServerDebug[0]).not.toContain(secret);
     });
   }
 );
