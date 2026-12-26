@@ -279,6 +279,12 @@ describe('buildLaunchEnv', () => {
         end: jest.fn()
       }));
 
+      const origLogs = Object.fromEntries(
+        (['debug', 'info', 'warn', 'error'] as const).map(level => [
+          level,
+          (log[level] as jest.Mock).getMockImplementation()
+        ])
+      );
       try {
         let child: any;
         spawnMock.mockImplementationOnce(
@@ -334,32 +340,46 @@ describe('buildLaunchEnv', () => {
         );
       } finally {
         httpReq.mockImplementation(origHttpImpl);
+        for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+          (log[level] as jest.Mock).mockImplementation(origLogs[level]);
+        }
       }
     });
 
-    it('does not dump the server object or token in createServer debug logs', async () => {
+    it('does not dump the server object or token in createServer logs', async () => {
       const secret = TOKEN.split(':').pop()!;
       const logged: string[] = [];
-      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
-        (log[level] as jest.Mock).mockImplementation((...parts: unknown[]) =>
-          logged.push(parts.map(part => inspect(part)).join(' '))
-        );
-      }
-      const factory = new JupyterServerFactory();
-      const item = await factory.createServer({
-        workingDirectory: root,
-        containerConfigName: 'neurodesk',
-        port: 18888
-      });
-      await item.server.start();
-      const actualSecret = item.server.info.token.split(':').pop()!;
-      expect(actualSecret.length).toBeGreaterThan(10);
-      const createServerDebug = logged.filter(line =>
-        line.includes('~ createServer ~')
+      const origLogs = Object.fromEntries(
+        (['debug', 'info', 'warn', 'error'] as const).map(level => [
+          level,
+          (log[level] as jest.Mock).getMockImplementation()
+        ])
       );
-      expect(createServerDebug).toHaveLength(1);
-      expect(createServerDebug[0]).not.toContain(actualSecret);
-      expect(createServerDebug[0]).not.toContain(secret);
+      try {
+        for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+          (log[level] as jest.Mock).mockImplementation((...parts: unknown[]) =>
+            logged.push(parts.map(part => inspect(part)).join(' '))
+          );
+        }
+        const factory = new JupyterServerFactory();
+        const item = await factory.createServer({
+          workingDirectory: root,
+          containerConfigName: 'neurodesk',
+          port: 18888,
+          token: TOKEN
+        });
+        await item.server.start();
+        const allLogs = logged.join('\n');
+        const createServerDebug = logged.filter(line =>
+          line.includes('~ createServer ~')
+        );
+        expect(createServerDebug).toHaveLength(1);
+        expect(allLogs).not.toContain(secret);
+      } finally {
+        for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+          (log[level] as jest.Mock).mockImplementation(origLogs[level]);
+        }
+      }
     });
   }
 );

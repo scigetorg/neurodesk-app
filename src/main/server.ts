@@ -2019,7 +2019,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
 
-    log.debug('~ createFreeServer', opts);
+    log.debug(
+      '~ createFreeServer',
+      opts?.token ? { ...opts, token: '<redacted>' } : opts
+    );
     item = this._createServer(opts);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
@@ -2041,7 +2044,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     progressView?: ProgressView
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
-    log.info('~ createServer', opts);
+    log.info(
+      '~ createServer',
+      opts?.token ? { ...opts, token: '<redacted>' } : opts
+    );
 
     const unused = await this._findUnusedServer(opts);
     // Nothing may be awaited between this check and "used" below, or two
