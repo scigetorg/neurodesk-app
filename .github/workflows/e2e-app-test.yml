@@ -10,7 +10,7 @@ on:
   workflow_dispatch: # Manual trigger (will build from source)
 
 concurrency:
-  group: e2e-app-test-${{ github.event.pull_request.number || github.ref }}
+  group: e2e-app-test-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # All tests run against a container launched by the actual Electron app.
