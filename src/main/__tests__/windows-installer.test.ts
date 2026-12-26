@@ -34,11 +34,27 @@ describe('Windows NSIS per-user installer hardening', () => {
     );
   });
 
-  it('redirects legacy C:\\ScigetApp, C:\\NeurodeskApp, and C:\\JupyterLab installs in customInit', () => {
-    expect(nsh).toContain('Function IsLegacyInstallPath');
-    expect(nsh).toContain('C:\\ScigetApp');
-    expect(nsh).toContain('C:\\NeurodeskApp');
-    expect(nsh).toContain('C:\\JupyterLab');
+  it('redirects legacy C:\\ScigetApp, C:\\NeurodeskApp, and C:\\JupyterLab installs using StrLen', () => {
+    const fnStart = nsh.indexOf('Function IsLegacyInstallPath');
+    const fnEnd = nsh.indexOf('FunctionEnd', fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnBody = nsh.slice(fnStart, fnEnd);
+
+    expect(nsh).toContain('!macro _CheckLegacyRoot ROOT CODE');
+    expect(nsh).toContain('StrLen $R3 "${ROOT}"');
+    expect(nsh).toContain('StrCpy $R1 $R0 $R3');
+    expect(nsh).toContain('StrCpy $R1 $R0 1 $R3');
+    expect(fnBody).toContain(
+      '!insertmacro _CheckLegacyRoot "C:\\ScigetApp" "1"'
+    );
+    expect(fnBody).toContain(
+      '!insertmacro _CheckLegacyRoot "C:\\NeurodeskApp" "1"'
+    );
+    expect(fnBody).toContain(
+      '!insertmacro _CheckLegacyRoot "C:\\JupyterLab" "2"'
+    );
+    // No hand-counted root prefix lengths in IsLegacyInstallPath (only 1-char trim and 4-char \\?\ strip).
+    expect(fnBody).not.toMatch(/StrCpy\s+\$R1\s+\$R0\s+(?!1\b|4\b)\d+/);
     expect(nsh).toContain('!macro customInit');
     expect(nsh).toContain('${FOLDERID_UserProgramFiles}');
     expect(nsh).toContain('StrCpy $INSTDIR "$0\\${APP_FILENAME}"');
@@ -89,13 +105,25 @@ describe('Windows NSIS per-user installer hardening', () => {
       '"C:\\NeurodeskApp"',
       '"C:\\NeurodeskApp\\"',
       '\'$\\"C:\\NeurodeskApp$\\"\'',
-      '\'$\\"C:\\NeurodeskApp\\$\\"\'',
+      '\'$\\"C:\\NeurodeskApp\\$\\"\''
+    ]) {
+      expect(install).toContain(
+        `\${EnvVarUpdate} $0 "PATH" "R" "HKCU" ${legacy}`
+      );
+    }
+    const jlabBlockStart = install.indexOf(
+      '${If} $migratedFromJupyterLab == "1"'
+    );
+    const jlabBlockEnd = install.indexOf('${EndIf}', jlabBlockStart);
+    expect(jlabBlockStart).toBeGreaterThan(-1);
+    const jlabBlock = install.slice(jlabBlockStart, jlabBlockEnd);
+    for (const legacy of [
       '"C:\\JupyterLab"',
       '"C:\\JupyterLab\\"',
       '\'$\\"C:\\JupyterLab$\\"\'',
       '\'$\\"C:\\JupyterLab\\$\\"\''
     ]) {
-      expect(install).toContain(
+      expect(jlabBlock).toContain(
         `\${EnvVarUpdate} $0 "PATH" "R" "HKCU" ${legacy}`
       );
     }
