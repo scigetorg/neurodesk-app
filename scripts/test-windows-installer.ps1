@@ -48,13 +48,17 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$InstallerPath,
 
-  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
-
-  [switch]$AllowCleanPreexisting
+  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Hard CI-only safety guard: this script creates/deletes local Windows accounts
+# and legacy C:\ test folders and MUST NEVER run on a user's Windows PC.
+if ($env:GITHUB_ACTIONS -ne 'true' -or [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+  throw 'Refusing to run test-windows-installer.ps1 outside a GitHub Actions CI runner (requires GITHUB_ACTIONS=true and RUNNER_TEMP). This script is for disposable GitHub CI runners only.'
+}
 
 if (-not [Environment]::Is64BitProcess) {
   throw 'test-windows-installer.ps1 must run in a 64-bit PowerShell process so HKCU matches NSIS SetRegView 64.'
@@ -197,12 +201,13 @@ function Ensure-StandardLocalUser {
   param([string]$Name)
   $existing = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
   if ($existing) {
-    if (-not $AllowCleanPreexisting -and $env:GITHUB_ACTIONS -ne 'true') {
-      throw "Refusing to delete pre-existing local user '$Name' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
-    }
-    Remove-LocalUser -Name $Name
+    throw "Refusing to overwrite pre-existing local user '$Name'."
   }
   $userObj = New-LocalUser -Name $Name -Password $TestPassSec -PasswordNeverExpires -UserMayNotChangePassword
+  $sidStr = $userObj.SID.Value
+  # Record immediately after creation so finally cleans up even if a later setup step fails.
+  $script:CreatedUsers += @{ Name = $Name; Sid = $sidStr }
+
   Add-LocalGroupMember -Group 'Users' -Member $Name
   $admins = (Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop).Name
   $isAdmin = $admins | Where-Object { $_ -like "*\$Name" -or $_ -eq $Name }
@@ -212,11 +217,9 @@ function Ensure-StandardLocalUser {
   # SeInteractiveLogonRight by default, which CreateProcessWithLogonW needs.
   # Granting ONLY SeInteractiveLogonRight matches Windows 10/11 standard users
   # without conferring any Administrator or write privileges.
-  $sidStr = $userObj.SID.Value
   & $GrantRightExe add $sidStr 'SeInteractiveLogonRight'
   Assert-True ($LASTEXITCODE -eq 0) "Failed to grant SeInteractiveLogonRight to '$Name' ($sidStr)"
 
-  $script:CreatedUsers += @{ Name = $Name; Sid = $sidStr }
   return (New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$Name", $TestPassSec))
 }
 
@@ -438,18 +441,20 @@ function Invoke-AsUser {
 
 $script:AllPassed = $false
 
-# Refuse to remove pre-existing directories or local users outside a disposable
-# CI runner unless explicitly opted in via -AllowCleanPreexisting.
-if (-not $AllowCleanPreexisting -and $env:GITHUB_ACTIONS -ne 'true') {
-  foreach ($d in @($TestRoot) + $LegacyDirsToClean) {
-    if (Test-Path -LiteralPath $d) {
-      throw "Refusing to delete pre-existing directory '$d' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
-    }
+# Preflight before try/finally: refuse to touch any pre-existing test folders,
+# local accounts, or profile directories (so cleanup can never delete pre-existing state).
+foreach ($d in @($TestRoot) + $LegacyDirsToClean) {
+  if (Test-Path -LiteralPath $d) {
+    throw "Refusing to run with pre-existing directory '$d'."
   }
-  foreach ($uName in @($User1, $User2, $UserAccent)) {
-    if (Get-LocalUser -Name $uName -ErrorAction SilentlyContinue) {
-      throw "Refusing to delete pre-existing local user '$uName' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
-    }
+}
+foreach ($uName in @($User1, $User2, $UserAccent)) {
+  if (Get-LocalUser -Name $uName -ErrorAction SilentlyContinue) {
+    throw "Refusing to run with pre-existing local user '$uName'."
+  }
+  $profDir = Join-Path 'C:\Users' $uName
+  if (Test-Path -LiteralPath $profDir) {
+    throw "Refusing to run with pre-existing user profile directory '$profDir'."
   }
 }
 
@@ -1352,11 +1357,14 @@ Remove-Item -LiteralPath $stubOut -Force -ErrorAction SilentlyContinue
         & $GrantRightExe remove $u.Sid 'SeInteractiveLogonRight' | Out-Null
       }
     } catch {}
+    try {
+      # Delete only the profile bound to the newly created SID (never guess C:\Users\<name>).
+      $profileObj = Get-CimInstance -ClassName Win32_UserProfile -Filter ("SID = '" + $u.Sid + "'") -ErrorAction SilentlyContinue
+      if ($profileObj) {
+        Remove-CimInstance -InputObject $profileObj -ErrorAction SilentlyContinue
+      }
+    } catch {}
     try { Remove-LocalUser -Name $u.Name -ErrorAction SilentlyContinue } catch {}
-    $prof = "C:\Users\$($u.Name)"
-    if (Test-Path -LiteralPath $prof) {
-      try { Remove-Item -LiteralPath $prof -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-    }
   }
   foreach ($d in @($TestRoot) + $LegacyDirsToClean) {
     try { Reset-Directory $d } catch {}

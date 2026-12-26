@@ -263,13 +263,16 @@ describe('Real-Windows installer verification script invariants', () => {
     expect(hereStringCount).toBeGreaterThanOrEqual(20);
   });
 
-  it('does not coerce $null to empty string in Set-RawUserPath and verifies near-limit PATH after uninstall', () => {
+  it('does not coerce $null to empty string in Set-RawUserPath, enforces CI-only execution, and verifies near-limit PATH after uninstall', () => {
     const fnStart = ps1.indexOf('function Set-RawUserPath');
     const fnEnd = ps1.indexOf('\n}\n', fnStart);
     expect(fnStart).toBeGreaterThan(-1);
     const fnBody = ps1.slice(fnStart, fnEnd);
     expect(fnBody).toContain('param([AllowNull()][object]$Value)');
     expect(fnBody).not.toMatch(/param\([^)]*\[string\]\$Value/);
+    expect(ps1).toContain("$env:GITHUB_ACTIONS -ne 'true'");
+    expect(ps1).toContain('Win32_UserProfile');
+    expect(ps1).not.toContain('AllowCleanPreexisting');
     expect(ps1).toContain('$afterNearUninstall -ceq $nearLimitPath');
     expect(ps1).toContain('$global:LASTEXITCODE = 0');
   });
