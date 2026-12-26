@@ -1166,14 +1166,33 @@ New-Item -Path "HKCU:\$UninstallRegSubKey" -Force | Out-Null
 Set-ItemProperty -LiteralPath "HKCU:\$UninstallRegSubKey" -Name 'UninstallString' -Value $legacyUninstCmd
 
 $regPath = "HKCU:\$UninstallRegSubKey"
-$acl = Get-Acl -LiteralPath $regPath
+$aclRights = [System.Security.AccessControl.RegistryRights]::ReadPermissions -bor [System.Security.AccessControl.RegistryRights]::ChangePermissions
+$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $denyRule = New-Object System.Security.AccessControl.RegistryAccessRule(
-  "$env:COMPUTERNAME\$env:USERNAME",
+  $currentSid,
   [System.Security.AccessControl.RegistryRights]::SetValue,
+  [System.Security.AccessControl.InheritanceFlags]::None,
+  [System.Security.AccessControl.PropagationFlags]::None,
   [System.Security.AccessControl.AccessControlType]::Deny
 )
-$acl.AddAccessRule($denyRule)
-Set-Acl -LiteralPath $regPath -AclObject $acl
+
+# Use .NET RegistryKey directly: Windows PowerShell 5.1 Get-Acl/Set-Acl
+# fails with ItemNotFoundException on -LiteralPath with HKCU:\ registry paths.
+$regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+  $UninstallRegSubKey,
+  [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+  $aclRights
+)
+if ($null -eq $regKey) {
+  throw "Failed to open HKCU\$UninstallRegSubKey to apply Deny ACL"
+}
+try {
+  $acl = $regKey.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+  $acl.AddAccessRule($denyRule)
+  $regKey.SetAccessControl($acl)
+} finally {
+  $regKey.Close()
+}
 
 try {
   $rc = Run-Installer '/S'
@@ -1183,9 +1202,20 @@ try {
   Assert-Eq ((Get-ItemProperty -LiteralPath $regPath).UninstallString) $legacyUninstCmd 'Locked UninstallString should remain intact after abort'
   Assert-Cond (-not (Test-Path -LiteralPath "HKCU:\$InstallRegSubKey")) 'Installer must not write InstallLocation after aborting'
 } finally {
-  $aclClean = Get-Acl -LiteralPath $regPath
-  [void]$aclClean.RemoveAccessRule($denyRule)
-  Set-Acl -LiteralPath $regPath -AclObject $aclClean
+  $cleanKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+    $UninstallRegSubKey,
+    [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+    $aclRights
+  )
+  if ($null -ne $cleanKey) {
+    try {
+      $aclClean = $cleanKey.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+      [void]$aclClean.RemoveAccessRule($denyRule)
+      $cleanKey.SetAccessControl($aclClean)
+    } finally {
+      $cleanKey.Close()
+    }
+  }
   Clear-AppRegistryAndShortcuts
 }
 '@ | Out-Null
@@ -1304,9 +1334,10 @@ Assert-Cond ($entries -contains $specialDir) "Special-char dir missing from PATH
 
 # Test REAL installed scigetapp.cmd in an isolated copy with space, &, !, accent
 # while current working directory contains a decoy ScigetApp.exe!
-$cmdSandbox = Join-Path $env:TEMP ("sciget-cmd-test\A & B! " + $AccentE)
-$untrustedCwd = Join-Path $env:TEMP 'sciget-untrusted-cwd'
-$stubOut = Join-Path $env:TEMP 'sciget-stub-out.txt'
+$cmdTempBase = Join-Path $env:LOCALAPPDATA 'Temp'
+$cmdSandbox = Join-Path $cmdTempBase ("sciget-cmd-test\A & B! " + $AccentE)
+$untrustedCwd = Join-Path $cmdTempBase 'sciget-untrusted-cwd'
+$stubOut = Join-Path $cmdTempBase 'sciget-stub-out.txt'
 New-Item -ItemType Directory -Path $cmdSandbox -Force | Out-Null
 New-Item -ItemType Directory -Path $untrustedCwd -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $specialDir 'scigetapp.cmd') -Destination (Join-Path $cmdSandbox 'scigetapp.cmd') -Force
@@ -1338,7 +1369,7 @@ $afterSpecialPath = Get-RawUserPath
 $afterSpecialEntries = if ($null -eq $afterSpecialPath) { @() } else { $afterSpecialPath -split ';' | Where-Object { $_ -ne '' } }
 Assert-Cond (-not ($afterSpecialEntries | Where-Object { $_ -ieq $specialDir })) "Special-char dir must be removed from PATH on uninstall: $afterSpecialPath"
 Remove-Item -LiteralPath $specialBase -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $env:TEMP 'sciget-cmd-test') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $cmdTempBase 'sciget-cmd-test') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $untrustedCwd -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $stubOut -Force -ErrorAction SilentlyContinue
 '@ | Out-Null
