@@ -1011,7 +1011,7 @@ describe('a session window', () => {
             'already running'
           );
           expect(server.stopped).toBe(false);
-          for (const run of [execFile, execFileSync, execSync, spawn]) {
+          for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
             expect(run).not.toHaveBeenCalled();
           }
         }
@@ -1055,6 +1055,7 @@ describe('a session window', () => {
       await server.started;
       const { containerName } = server.info;
       await catalog.refresh();
+      (exec as jest.Mock).mockClear();
       (execSync as jest.Mock).mockClear();
 
       mockChild.emit('exit', 1, null);
@@ -1064,6 +1065,7 @@ describe('a session window', () => {
 
       expect(scripts[1]).toBe(scripts[0]);
       expect(server.info.containerName).toBe(containerName);
+      expect(exec).not.toHaveBeenCalled();
       expect(execSync).not.toHaveBeenCalled();
     });
 
@@ -1078,15 +1080,17 @@ describe('a session window', () => {
         await catalog.refresh();
         return 18888;
       });
+      (exec as jest.Mock).mockClear();
       (execSync as jest.Mock).mockClear();
       const other = await factory.createServer(file);
       await other.server.started;
       expect(catalog.getIds()).toEqual(['neuroimaging']);
       expect(other.server.info.containerName).toContain('neurodeskapp');
       expect(
-        (execSync as jest.Mock).mock.calls.filter(([command]) =>
-          command.includes(server.info.containerName)
-        )
+        [
+          ...(exec as jest.Mock).mock.calls,
+          ...(execSync as jest.Mock).mock.calls
+        ].filter(([command]) => command.includes(server.info.containerName))
       ).toEqual([]);
     });
 
@@ -1491,13 +1495,14 @@ describe('a session window', () => {
         resolve(new Error(detail));
       session._showSessionFailure = resolve;
     });
+    (exec as any).mockClear();
     (execFile as any).mockClear();
     (execFileSync as any).mockClear();
     (execSync as any).mockClear();
     (spawn as any).mockClear();
     session.handleOpenFilesOrFolders([file]);
     expect((await failed).message).toContain('already running');
-    for (const run of [execFile, execFileSync, execSync, spawn]) {
+    for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
       expect(run).not.toHaveBeenCalled();
     }
 

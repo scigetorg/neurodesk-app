@@ -4,6 +4,11 @@
  */
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd: string, _opts: any, cb?: any) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    callback?.(null, '', '');
+    return {};
+  }),
   execFile: jest.fn(),
   execFileSync: jest.fn(),
   execSync: jest.fn(() => ''),
@@ -19,7 +24,7 @@ jest.mock('os', () => ({
 jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../noticedialog/noticedialog', () => ({ showNotice: jest.fn() }));
 
-import { execFile, execFileSync, execSync, spawn } from 'child_process';
+import { exec, execFile, execFileSync, execSync, spawn } from 'child_process';
 import { app } from 'electron';
 import log from 'electron-log';
 import { EventEmitter } from 'events';
@@ -285,11 +290,13 @@ onLinux('folders of a launch', () => {
     it.each(['$HOME/project', '~/project', '"${HOME}/project"', '~'])(
       'refuses %s if the variables name another home folder',
       async storage => {
+        (exec as jest.Mock).mockClear();
         (execSync as jest.Mock).mockClear();
         const env = { HOME: '/mnt/work' };
         await expect(launch(engine, { storage, env })).rejects.toThrow(
           'name another home folder'
         );
+        expect(exec).not.toHaveBeenCalled();
         expect(execSync).not.toHaveBeenCalled();
         env.HOME = `${at('deep')}/..`;
         await expect(launch(engine, { storage, env })).rejects.toThrow(
@@ -302,9 +309,9 @@ onLinux('folders of a launch', () => {
     );
 
     it('runs every engine command with the variables of the user', async () => {
-      (execSync as jest.Mock).mockClear();
+      (exec as jest.Mock).mockClear();
       await launch(engine, { env: { DOCKER_HOST: 'tcp://other' } });
-      const engineCalls = (execSync as jest.Mock).mock.calls.filter(([cmd]) =>
+      const engineCalls = (exec as jest.Mock).mock.calls.filter(([cmd]) =>
         /docker|podman/.test(cmd)
       );
       expect(engineCalls).toHaveLength(engine === 'tinyrange' ? 0 : 2);
@@ -384,10 +391,12 @@ onLinux('folders of a launch', () => {
     ])('refuses %s, which older versions read differently', async name => {
       const folder = at(name);
       fs.mkdirSync(`${folder}/build/persist`, { recursive: true });
+      (exec as jest.Mock).mockClear();
       (execSync as jest.Mock).mockClear();
       await expect(launch(engine, { storage: folder })).rejects.toThrow(
         "can't be used"
       );
+      expect(exec).not.toHaveBeenCalled();
       expect(execSync).not.toHaveBeenCalled();
       expect(fs.existsSync(`${folder}/build/persist`)).toBe(true);
     });
@@ -489,6 +498,7 @@ onLinux('folders of a launch', () => {
       for (const folder of ['build', 'project/build']) {
         fs.mkdirSync(at(`${folder}/persist`), { recursive: true });
       }
+      (exec as jest.Mock).mockClear();
       (execSync as jest.Mock).mockClear();
       for (const storage of [
         `${at('deep')}/..`,
@@ -500,6 +510,7 @@ onLinux('folders of a launch', () => {
         );
       }
       expect(script).toBe('');
+      expect(exec).not.toHaveBeenCalled();
       expect(execSync).not.toHaveBeenCalled();
       expect(fs.existsSync(at('build/persist'))).toBe(true);
       expect(fs.existsSync(at('project/build/persist'))).toBe(true);
