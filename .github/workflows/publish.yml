@@ -108,13 +108,13 @@ jobs:
             if (context.eventName === 'pull_request') {
               return 'false'
             }
-            const releases = await github.rest.repos.listReleases({
+            const releases = await github.paginate(github.rest.repos.listReleases, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               per_page: 100
             })
             const tagName = `v${process.env.APP_VERSION}`
-            const releaseWithTag = releases.data.find(
+            const releaseWithTag = releases.find(
               release => release.tag_name === tagName && (release.draft || release.prerelease)
             )
             return releaseWithTag ? 'true' : 'false'
