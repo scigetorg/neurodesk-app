@@ -13,6 +13,7 @@ import {
   sanitizeProperties,
   scrubString
 } from '../telemetry';
+import * as utils from '../utils';
 
 // Mock electron modules
 jest.mock('electron', () => ({
@@ -193,6 +194,26 @@ describe('buildScrubList', () => {
     expect(list).toContain('/Users/testuser');
     expect(list).toContain('/Users/testuser/neurodesktop-storage');
     expect(list).toContain('/Users/testuser/mydata');
+  });
+
+  it.each([
+    ['findAdditionalDirectory' as const, 'additional directory'],
+    ['findDirectory' as const, 'storage folder'],
+    ['dropParentSteps' as const, 'storage folder without ".."']
+  ])('includes the folder that a link leads to (%s: %s)', name => {
+    const find = jest.spyOn(utils, name).mockReturnValue('/mnt/project-name');
+    expect(buildScrubList()).toContain('/mnt/project-name');
+    find.mockRestore();
+  });
+
+  it('leaves out the "/" of the disk, which is in every path', () => {
+    const { userSettings } = require('../config/settings');
+    const getValue = userSettings.getValue as jest.Mock;
+    const settings = getValue.getMockImplementation();
+    getValue.mockImplementation(() => '/');
+    const list = buildScrubList();
+    getValue.mockImplementation(settings);
+    expect(list).not.toContain('/');
   });
 });
 

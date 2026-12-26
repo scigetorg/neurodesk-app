@@ -6,8 +6,8 @@ name: Unit Tests
 #
 # Mostly runs on Linux only: the tests drive generateLaunchScript with an explicit
 # `platform` param, so Windows and macOS script generation is covered here
-# without needing those runners. The image download is the exception. Its
-# script runs for real, because `script` and cmd.exe differ by platform.
+# without needing those runners. Image download scripts, a whole launch with a
+# stand-in engine, and the script writer tests run on Windows and macOS too.
 
 on:
   push:
@@ -55,7 +55,7 @@ jobs:
         run: yarn test --ci
 
   image-download:
-    name: Image download script (${{ matrix.os }})
+    name: Launch and image download (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -78,4 +78,4 @@ jobs:
           yarn install --frozen-lockfile
 
       - name: Run tests
-        run: yarn test --ci image-download-script pull-progress
+        run: yarn test --ci --forceExit image-download-script pull-progress create-directory current-folder desktop-on-this-system launch-script container-config-parser container-name

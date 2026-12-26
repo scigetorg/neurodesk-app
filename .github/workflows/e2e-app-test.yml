@@ -378,7 +378,7 @@ jobs:
               if [ -n "$CONTAINER" ]; then
                 # Container name is fixed "neurodesktop" — get port from published port mapping
                 PORT=$($ENGINE inspect "$CONTAINER" --format '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostPort}}{{"\n"}}{{end}}{{end}}' | grep -oE '[0-9]+' | head -1)
-                TOKEN=$($ENGINE inspect "$CONTAINER" --format '{{json .Config.Cmd}}' | grep -oE "jlab:srvr:[a-f0-9]+")
+                TOKEN=$($ENGINE inspect "$CONTAINER" --format '{{json .Config.Env}}' | grep -oE "jlab:srvr:[a-f0-9]+" | head -1)
                 echo "Container found: $CONTAINER (port=$PORT) after $((i * 5))s"
                 break
               fi
@@ -394,9 +394,10 @@ jobs:
                 LOG_FILE="$APPDATA/neurodeskapp/logs/main.log"
               fi
               if [ -f "$LOG_FILE" ]; then
-                # Extract port and token from app log
+                # The port is in the app log. The token is only in a private file,
+                # which the app deletes when the desktop is up.
                 PORT=$(grep -oE 'ServerApp\.port=[0-9]+' "$LOG_FILE" 2>/dev/null | tail -1 | grep -oE '[0-9]+' || true)
-                TOKEN=$(grep -oE 'jlab:srvr:[a-f0-9]+' "$LOG_FILE" 2>/dev/null | tail -1 || true)
+                TOKEN=$(cat "${TMPDIR:-${TEMP:-/tmp}}"/sciget_app*/token 2>/dev/null | tail -1 | grep . || echo "$TOKEN")
                 if [ -n "$PORT" ] && [ -n "$TOKEN" ]; then
                   STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${PORT}/lab?token=${TOKEN}" 2>/dev/null || echo "000")
                   if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 400 ] 2>/dev/null; then

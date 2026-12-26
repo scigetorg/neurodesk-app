@@ -2,13 +2,15 @@ import { app, Menu, MenuItem } from 'electron';
 import log, { LevelOption } from 'electron-log';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, isDevMode } from './utils';
+import { getAppDir, ignoreProgramsInCurrentFolder, isDevMode } from './utils';
 import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
 import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
+
+ignoreProgramsInCurrentFolder();
 
 const release = require(path.join(__dirname, '..', 'package.json')).version;
 

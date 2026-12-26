@@ -15,7 +15,17 @@ import log from 'electron-log';
 import * as yaml from 'js-yaml';
 import * as semver from 'semver';
 import * as fs from 'fs';
-import { clearSession, customRelaunch, isDarkTheme } from './utils';
+import {
+  clearSession,
+  customRelaunch,
+  dropParentSteps,
+  expandHome,
+  findDirectory,
+  findShellSign,
+  hasOtherHome,
+  hasUnreadHome,
+  isDarkTheme
+} from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
@@ -24,7 +34,6 @@ import {
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
   LogLevel,
-  resolveWorkingDirectory,
   SettingType,
   StartupMode,
   TelemetryConsent,
@@ -41,6 +50,7 @@ import { SessionConfig } from './config/sessionconfig';
 import { AsyncEventHandlerMain, EventManager } from './eventmanager';
 import { EventTypeMain, EventTypeRenderer } from './eventtypes';
 import { SettingsDialog } from './settingsdialog/settingsdialog';
+import { closeNotices } from './noticedialog/noticedialog';
 import { AboutDialog } from './aboutdialog/aboutdialog';
 import { AuthDialog } from './authdialog/authdialog';
 import * as path from 'path';
@@ -199,6 +209,7 @@ export class SessionWindowManager implements IDisposable {
           if (this._windows.length === 0) {
             this._options.app.closeSettingsDialog();
             this._options.app.closeAboutDialog();
+            closeNotices();
           }
         }
       }
@@ -253,7 +264,7 @@ export function getNeurodesktopStoragePath(): string {
     SettingType.neurodesktopStorageDirectory
   );
   if (custom) {
-    return custom;
+    return expandHome(custom);
   }
   return getDefaultStorageDirectory(
     process.platform,
@@ -263,11 +274,28 @@ export function getNeurodesktopStoragePath(): string {
 }
 
 function createNeurodesktopStorage() {
-  const storagePath = getNeurodesktopStoragePath();
-  if (!fs.existsSync(storagePath)) {
-    fs.mkdirSync(storagePath, { recursive: true });
-    if (process.platform === 'linux') {
-      fs.chmodSync(storagePath, 0o777);
+  // The launch creates the default folder, because its mode depends on the
+  // engine.
+  const setting = userSettings.getValue(
+    SettingType.neurodesktopStorageDirectory
+  );
+  if (!setting) {
+    return;
+  }
+  const storagePath = dropParentSteps(getNeurodesktopStoragePath());
+  // The launch refuses settings that can mean two folders.
+  const engine = userSettings.getValue(SettingType.engineType);
+  const isClear =
+    storagePath.trim() &&
+    !findShellSign(setting, engine) &&
+    !hasUnreadHome(setting, engine) &&
+    !hasOtherHome(setting, userSettings.getValue(SettingType.serverEnvVars));
+  if (isClear && !fs.existsSync(storagePath)) {
+    try {
+      fs.mkdirSync(storagePath, { recursive: true });
+    } catch (error) {
+      // The user must still be able to open the settings.
+      log.error(`Failed to create the storage directory: ${error}`);
     }
   }
 }
@@ -482,6 +510,7 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this.closeSettingsDialog();
     this.closeAboutDialog();
+    closeNotices();
 
     this._disposePromise = new Promise<void>((resolve, reject) => {
       Promise.all([
@@ -670,10 +699,17 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.SetDefaultWorkingDirectory,
       (event, path: string) => {
         try {
-          const resolved = resolveWorkingDirectory(path, false);
-          const stat = fs.lstatSync(resolved);
-          if (stat.isDirectory()) {
-            userSettings.setValue(SettingType.defaultWorkingDirectory, path);
+          const found = findDirectory(path);
+          // The dialog sends its text also if the user changed something else.
+          const isUnchanged =
+            path === userSettings.getValue(SettingType.serverArgs);
+          if (isUnchanged) {
+            event.sender.send(
+              EventTypeRenderer.SetDefaultWorkingDirectoryResult,
+              'SUCCESS'
+            );
+          } else if (found || !path) {
+            userSettings.setValue(SettingType.defaultWorkingDirectory, found);
             event.sender.send(
               EventTypeRenderer.SetDefaultWorkingDirectoryResult,
               'SUCCESS'

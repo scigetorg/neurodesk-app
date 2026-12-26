@@ -10,12 +10,13 @@ export type PlatformType = 'windows' | 'unix';
 export interface VariableContext {
   port: string;
   serverPort: string;
-  token: string;
   cvmfsDisable: string;
   tinyrangePath: string;
   containerName?: string;
   /** Tells the container of this launch from others with its name. */
   launchLabel?: string;
+  /** Folder with the token file, for TinyRange. */
+  tokenDir?: string;
   buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
@@ -66,9 +67,6 @@ export interface BaseContainerConfig {
   tinyrangePrelude?: {
     [platform: string]: string;
   };
-  tinyrangeAdditionalDirPrelude?: {
-    [platform: string]: string;
-  };
   defaultServerArgs?: string[];
   tinyrangePostArgs?: string;
   containerPort?: string;
@@ -101,8 +99,6 @@ export interface BuildLaunchArgsOptions {
   osVersion?: string;
   /** Host directory to mount at /data, already resolved. */
   additionalDir?: string;
-  /** Nobody else gets access to the additional directory. */
-  keepPermissions?: boolean;
   /** Append the default server args. False when the user overrides them. */
   includeServerArgs?: boolean;
 }
@@ -189,10 +185,10 @@ export class ContainerConfigParser {
       '{port}': context.port,
       '{containerPort}': this.getContainerPort(),
       '{serverPort}': context.serverPort,
-      '{token}': context.token,
       '{tag}': this.version,
       '{cvmfsDisable}': context.cvmfsDisable,
       '{tinyrangePath}': context.tinyrangePath,
+      '{tokenDir}': context.tokenDir || '',
       '{buildDir}': context.buildDir || '',
       '{storageDir}': context.storageDir || '',
       '{storageMount}': this.getDefaultStorageMount(),
@@ -377,12 +373,7 @@ export class ContainerConfigParser {
       // The TinyRange prelude opens the -E quote that tinyrangePostArgs
       // closes, so it only makes sense alongside the server args.
       if (isTinyRange) {
-        const prelude = this.getTinyrangePrelude(
-          context,
-          platformType,
-          // These commands also change the folder on the host.
-          options.keepPermissions ? undefined : options.additionalDir
-        );
+        const prelude = this.getTinyrangePrelude(context, platformType);
         if (prelude) {
           args.push(prelude);
         }
@@ -537,24 +528,17 @@ export class ContainerConfigParser {
   }
 
   /**
-   * Get TinyRange -E prelude for a given platform. When an additional
-   * directory is mounted, the /data ownership fixup is appended to it.
+   * Get TinyRange -E prelude for a given platform.
    */
   public getTinyrangePrelude(
     context: VariableContext,
-    platform?: PlatformType,
-    additionalDir?: string
+    platform?: PlatformType
   ): string | null {
     const platformType = platform || this.getPlatform();
     if (!this.baseContainerConfig.tinyrangePrelude?.[platformType]) {
       return null;
     }
-    let prelude = this.baseContainerConfig.tinyrangePrelude[platformType];
-    const additionalDirPrelude = this.baseContainerConfig
-      .tinyrangeAdditionalDirPrelude?.[platformType];
-    if (additionalDir && additionalDirPrelude) {
-      prelude += additionalDirPrelude;
-    }
+    const prelude = this.baseContainerConfig.tinyrangePrelude[platformType];
     return this.substituteVariables(prelude, context);
   }
 
