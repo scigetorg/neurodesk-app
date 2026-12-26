@@ -7,7 +7,6 @@ import { getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { getDefaultStorageDirectory } from '../config/storageMount';
 import { defaultStorageMount } from '../config/catalogInstance';
-import { isPlatformAutoUpdateSupported } from '../updates/appUpdater';
 import {
   CtrlWBehavior,
   CvmfsMode,
@@ -49,7 +48,9 @@ export class SettingsDialog {
       ctrlWBehavior,
       telemetryConsent
     } = options;
-    const installUpdatesAutomaticallyEnabled = isPlatformAutoUpdateSupported();
+    const installUpdatesAutomaticallyEnabled =
+      options.installUpdatesAutomaticallyEnabled ??
+      process.platform === 'darwin';
     const installUpdatesAutomatically =
       installUpdatesAutomaticallyEnabled && options.installUpdatesAutomatically;
     const tinyrangeSupported = !(
@@ -364,7 +365,7 @@ export class SettingsDialog {
                   <jp-checkbox id='checkbox-update-check' type='checkbox' <%= checkForUpdatesAutomatically ? 'checked' : '' %> onchange='handleAutoCheckForUpdates(this);'>Check for updates automatically</jp-checkbox>
                 </div>
                 <div class="row">
-                  <jp-checkbox id='checkbox-update-install' type='checkbox' <%= installUpdatesAutomatically ? 'checked' : '' %> <%= installUpdatesAutomaticallyEnabled ? '' : 'disabled' %>>Download and install updates automatically</jp-checkbox>
+                  <jp-checkbox id='checkbox-update-install' type='checkbox' <%= installUpdatesAutomatically ? 'checked' : '' %> <%= installUpdatesAutomaticallyEnabled ? '' : 'disabled' %>>Download updates automatically</jp-checkbox>
                 </div>
                 <div class="row">
                   <jp-button onclick='handleCheckForUpdates(this);'>Check for updates now</jp-button>
@@ -521,6 +522,7 @@ export namespace SettingsDialog {
     // frontEndMode: FrontEndMode;
     checkForUpdatesAutomatically: boolean;
     installUpdatesAutomatically: boolean;
+    installUpdatesAutomaticallyEnabled?: boolean;
     defaultWorkingDirectory: string;
     neurodesktopStorageDirectory: string;
     // defaultPythonPath: string;

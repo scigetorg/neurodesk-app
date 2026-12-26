@@ -41,7 +41,7 @@ describe('AppUpdater lifecycle', () => {
   beforeAll(() => {
     fs.writeFileSync(
       path.join(resourcesDir, 'app-update.yml'),
-      'provider: github\nowner: scigetorg\nrepo: neurodesk-app\n'
+      'provider: github\nowner: scigetorg\nrepo: neurodesk-app\npublisherName:\n  - SignPath Foundation\n'
     );
   });
 
@@ -145,5 +145,72 @@ describe('AppUpdater lifecycle', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('keeps Windows in manual mode when app-update.yml has no publisherName', () => {
+    const unsignedDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'app-updater-unsigned-')
+    );
+    try {
+      fs.writeFileSync(
+        path.join(unsignedDir, 'app-update.yml'),
+        'provider: github\nowner: scigetorg\nrepo: neurodesk-app\n'
+      );
+      (process as any).resourcesPath = unsignedDir;
+      withPlatform('win32', () => {
+        const updater = new AppUpdater({
+          shouldCheckAutomatically: () => false,
+          shouldAutoDownload: () => false,
+          beforeInstall: async () => undefined
+        });
+        expect(updater.canAutoUpdate).toBe(false);
+        updater.dispose();
+      });
+    } finally {
+      (process as any).resourcesPath = resourcesDir;
+      fs.rmSync(unsignedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not let a delayed rejected check abort an in-progress install', async () => {
+    await withPlatform('darwin', async () => {
+      let rejectCheck!: (err: Error) => void;
+      mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectCheck = reject;
+          })
+      );
+
+      const onInstallError = jest.fn();
+      const updater = new AppUpdater({
+        shouldCheckAutomatically: () => false,
+        shouldAutoDownload: () => false,
+        beforeInstall: async () => undefined,
+        onInstallError
+      });
+      updater.start();
+
+      // Start a check that stays pending, then receive a downloaded update
+      // and begin installing.
+      const pendingCheck = updater.checkForUpdates('background');
+      mockAutoUpdater.emit('update-downloaded', { version: '2.3.0' });
+
+      const installPromise = updater.installUpdate();
+      // The delayed check rejects before teardown finishes -> must NOT abort install.
+      rejectCheck(new Error('transient feed timeout'));
+      await pendingCheck;
+      const started = await installPromise;
+
+      expect(started).toBe(true);
+      expect(onInstallError).not.toHaveBeenCalled();
+      expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
+
+      // Additional checks while downloaded are skipped.
+      mockAutoUpdater.checkForUpdates.mockClear();
+      await updater.checkForUpdates('background');
+      expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+      updater.dispose();
+    });
   });
 });

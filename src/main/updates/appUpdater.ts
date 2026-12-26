@@ -42,11 +42,36 @@ export function isPlatformAutoUpdateSupported(
   return platform === 'darwin' || platform === 'win32';
 }
 
-export function hasPackagedUpdateFeed(): boolean {
+export function hasPackagedUpdateFeed(
+  platform: NodeJS.Platform = process.platform
+): boolean {
   if (!app.isPackaged || !process.resourcesPath) {
     return false;
   }
-  return fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+  const feedPath = path.join(process.resourcesPath, 'app-update.yml');
+  if (!fs.existsSync(feedPath)) {
+    return false;
+  }
+  // On Windows, only enable in-app NSIS updates when the packaged feed carries
+  // a publisherName (indicating a signed release with signature verification).
+  // Unsigned Windows builds stay on manual check-only updates.
+  if (platform === 'win32') {
+    try {
+      const parsed = yaml.load(fs.readFileSync(feedPath, 'utf8')) as {
+        publisherName?: string | string[];
+      } | null;
+      const publisher = parsed?.publisherName;
+      if (Array.isArray(publisher)) {
+        return publisher.some(
+          name => typeof name === 'string' && name.trim().length > 0
+        );
+      }
+      return typeof publisher === 'string' && publisher.trim().length > 0;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export class AppUpdater {
@@ -167,7 +192,8 @@ export class AppUpdater {
     if (
       this._checking ||
       this._downloading ||
-      this._state.status === 'downloading'
+      this._state.status === 'downloading' ||
+      this._state.status === 'downloaded'
     ) {
       return this._state;
     }
@@ -177,24 +203,33 @@ export class AppUpdater {
     const now = new Date().toISOString();
     this._setState(reduceOnCheckStart(this._state, now));
 
-    try {
-      if (this._canAutoUpdate) {
-        await autoUpdater.checkForUpdates();
-      } else {
-        await this._checkManuallyViaGitHub(mode);
+    const run = (async () => {
+      try {
+        if (this._canAutoUpdate) {
+          await autoUpdater.checkForUpdates();
+        } else {
+          await this._checkManuallyViaGitHub(mode);
+        }
+      } catch (error) {
+        if (this.isInstallingUpdate) {
+          log.warn('Ignoring update check error during update install:', error);
+          return;
+        }
+        const message =
+          error instanceof Error
+            ? error.message
+            : String(error || 'Unknown error');
+        log.error('Failed to check for updates:', error);
+        this._setState(
+          reduceOnError(this._state, message, new Date().toISOString())
+        );
+      } finally {
+        this._checking = false;
+        this._activeCheckPromise = null;
       }
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : String(error || 'Unknown error');
-      log.error('Failed to check for updates:', error);
-      this._setState(
-        reduceOnError(this._state, message, new Date().toISOString())
-      );
-    } finally {
-      this._checking = false;
-    }
+    })();
+    this._activeCheckPromise = run;
+    await run;
 
     return this._state;
   }
@@ -249,6 +284,11 @@ export class AppUpdater {
 
     this._installStage = 'tearing-down';
     try {
+      // Wait for any in-flight check to settle before entering install handoff
+      // so a late check failure cannot trigger onInstallError during quitAndInstall.
+      if (this._activeCheckPromise) {
+        await this._activeCheckPromise;
+      }
       // Stop running containers/VMs and flush telemetry BEFORE quitAndInstall
       // because NSIS starts before app.quit(). Enforce a bounded teardown
       // timeout so a wedged container stop cannot hang the update forever.
@@ -489,6 +529,7 @@ export class AppUpdater {
   private _started = false;
   private _disposed = false;
   private _checking = false;
+  private _activeCheckPromise: Promise<void> | null = null;
   private _downloading = false;
   private _installStage: InstallStage = 'idle';
   private _installFailedHandled = false;

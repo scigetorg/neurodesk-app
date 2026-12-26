@@ -91,4 +91,12 @@ describe('updateMachine', () => {
     expect(notes).toContain('v2.2.4');
     expect(notes).not.toContain('<script>');
   });
+
+  it('strips nested tag attempts and avoids double-unescaping entities', () => {
+    const notes = normalizeReleaseNotes(
+      '<sc<script>ript>alert(1)</script> &amp;lt;b&amp;gt;literal&amp;lt;/b&amp;gt;'
+    );
+    expect(notes).not.toContain('<script');
+    expect(notes).toContain('&lt;b&gt;literal&lt;/b&gt;');
+  });
 });

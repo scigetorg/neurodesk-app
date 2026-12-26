@@ -68,4 +68,24 @@ describe('rewrite-update-manifest', () => {
       { url: 'ScigetApp-macOS-x64.zip', sha512: 'x64-sha', size: 222 }
     ]);
   });
+
+  it('throws when requireAllMappings is set and an expected entry is missing', () => {
+    const input = yaml.dump({
+      version: '2.3.0',
+      files: [{ url: 'ScigetApp-x64.zip', sha512: 'x64-sha', size: 222 }],
+      path: 'ScigetApp-x64.zip',
+      sha512: 'x64-sha'
+    });
+
+    expect(() =>
+      rewriteManifestContent(
+        input,
+        {
+          'ScigetApp-arm64.zip': 'ScigetApp-macOS-arm64.zip',
+          'ScigetApp-x64.zip': 'ScigetApp-macOS-x64.zip'
+        },
+        { keepOnlyMapped: true, requireAllMappings: true }
+      )
+    ).toThrow(/ScigetApp-arm64\.zip/);
+  });
 });

@@ -201,8 +201,13 @@ export class UpdateDialog {
         }
 
         const initialState = ${initialStateJson};
-        renderState(initialState);
         window.electronAPI.onUpdateStateChanged(renderState);
+        renderState(initialState);
+        window.electronAPI.getUpdateState().then(latest => {
+          if (latest) {
+            renderState(latest);
+          }
+        });
       </script>
     `;
   }

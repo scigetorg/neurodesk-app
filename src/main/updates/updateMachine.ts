@@ -22,6 +22,30 @@ export interface IUpdateState {
   canRetry: boolean;
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'"
+};
+
+function stripHtmlTags(input: string): string {
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '<') {
+      inTag = true;
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /**
  * Convert GitHub/electron-updater release notes (string, HTML, or array of
  * release-note objects) into plain text so renderer UI never injects untrusted
@@ -54,16 +78,16 @@ export function normalizeReleaseNotes(raw: unknown): string {
   if (!text) {
     return '';
   }
-  return text
+  const withLineBreaks = text
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/<li[^>]*>/gi, '• ');
+  const stripped = stripHtmlTags(withLineBreaks);
+  return stripped
+    .replace(
+      /&(amp|lt|gt|quot|#39);/g,
+      (_match, entity: string) => HTML_ENTITIES[entity]
+    )
     .replace(/\r\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()

@@ -427,6 +427,8 @@ export class JupyterApplication implements IApplication, IDisposable {
       checkForUpdatesAutomatically: settings.getValue(
         SettingType.checkForUpdatesAutomatically
       ),
+      installUpdatesAutomaticallyEnabled:
+        process.platform === 'darwin' || this._updater.canAutoUpdate,
       installUpdatesAutomatically:
         process.platform === 'win32'
           ? settings.getValue(

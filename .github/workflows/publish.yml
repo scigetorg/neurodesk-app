@@ -156,6 +156,7 @@ jobs:
             --input dist/latest.yml \
             --output dist/latest.release.yml \
             --keep-only-mapped \
+            --require-all-mappings \
             --map ScigetApp-Setup.exe=ScigetApp-Setup-Windows.exe
 
       - name: Rewrite macOS update manifest for release filenames
@@ -165,6 +166,7 @@ jobs:
             --input dist/latest-mac.yml \
             --output dist/latest-mac.release.yml \
             --keep-only-mapped \
+            --require-all-mappings \
             --map ScigetApp-arm64.zip=ScigetApp-macOS-arm64.zip \
             --map ScigetApp-x64.zip=ScigetApp-macOS-x64.zip
 
@@ -399,7 +401,11 @@ jobs:
               return;
             }
             const assetNames = new Set(release.assets.map(a => a.name));
-            for (const manifestName of ['latest.yml', 'latest-mac.yml']) {
+            const expectedUrls = {
+              'latest.yml': ['ScigetApp-Setup-Windows.exe'],
+              'latest-mac.yml': ['ScigetApp-macOS-arm64.zip', 'ScigetApp-macOS-x64.zip']
+            };
+            for (const [manifestName, requiredUrls] of Object.entries(expectedUrls)) {
               const asset = release.assets.find(a => a.name === manifestName);
               if (!asset) {
                 core.setFailed(`Release ${tag} is missing required manifest ${manifestName}`);
@@ -413,8 +419,10 @@ jobs:
               });
               const text = Buffer.from(res.data).toString('utf8');
               const urls = [...text.matchAll(/^\s*-?\s*url:\s*(.+)$/gm)].map(m => m[1].trim().replace(/^['"]|['"]$/g, ''));
-              if (urls.length === 0) {
-                core.setFailed(`${manifestName} contains no file URLs`);
+              for (const required of requiredUrls) {
+                if (!urls.includes(required)) {
+                  core.setFailed(`${manifestName} is missing required URL: ${required}`);
+                }
               }
               for (const url of urls) {
                 if (!assetNames.has(url)) {

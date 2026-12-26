@@ -10,12 +10,13 @@ const yaml = require('js-yaml');
  * SHA-512 hashes and file sizes are preserved verbatim.
  */
 function rewriteManifestContent(rawYaml, renameMap, options = {}) {
-  const { keepOnlyMapped = false } = options;
+  const { keepOnlyMapped = false, requireAllMappings = false } = options;
   const parsed = yaml.load(rawYaml);
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid update manifest YAML');
   }
 
+  const matchedKeys = new Set();
   if (Array.isArray(parsed.files)) {
     const rewritten = [];
     for (const entry of parsed.files) {
@@ -24,12 +25,22 @@ function rewriteManifestContent(rawYaml, renameMap, options = {}) {
       }
       const mapped = renameMap[entry.url];
       if (mapped) {
+        matchedKeys.add(entry.url);
         rewritten.push({ ...entry, url: mapped });
       } else if (!keepOnlyMapped) {
         rewritten.push(entry);
       }
     }
     parsed.files = rewritten;
+  }
+
+  if (requireAllMappings) {
+    const missing = Object.keys(renameMap).filter(key => !matchedKeys.has(key));
+    if (missing.length > 0) {
+      throw new Error(
+        `Manifest is missing expected entries: ${missing.join(', ')}`
+      );
+    }
   }
 
   if (typeof parsed.path === 'string') {
@@ -63,6 +74,7 @@ if (require.main === module) {
   let inputPath = '';
   let outputPath = '';
   let keepOnlyMapped = false;
+  let requireAllMappings = false;
   const renameMap = {};
 
   for (let i = 0; i < args.length; i++) {
@@ -73,6 +85,8 @@ if (require.main === module) {
       outputPath = args[++i];
     } else if (arg === '--keep-only-mapped') {
       keepOnlyMapped = true;
+    } else if (arg === '--require-all-mappings') {
+      requireAllMappings = true;
     } else if (arg === '--map' && args[i + 1]) {
       const pair = args[++i];
       const eqIndex = pair.indexOf('=');
@@ -95,7 +109,8 @@ if (require.main === module) {
   }
 
   rewriteManifestFile(inputPath, outputPath || inputPath, renameMap, {
-    keepOnlyMapped
+    keepOnlyMapped,
+    requireAllMappings
   });
 }
 
