@@ -212,6 +212,9 @@ export class SettingsDialog {
                 <jp-radio name="engine-type" value="podman" <%= engineType === 'podman' ? 'checked' : '' %>>Podman</jp-radio>
                 <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' && tinyrangeSupported ? 'checked' : '' %> <%= tinyrangeSupported ? '' : 'disabled title="TinyRange is not available on Intel Macs"' %>>TinyRange</jp-radio>
                 </jp-radio-group>
+              <div class="row" style="opacity: 0.7; font-size: 12px;">
+                <label>TinyRange deletes the files in the desktop's home folder at every start. Save your work in the storage directory or the additional working directory.</label>
+              </div>
 
               <jp-radio-group orientation="horizontal">
                 <label slot="label">On startup</label>
@@ -263,7 +266,7 @@ export class SettingsDialog {
               </div>
               <div class="row">
                 <div style="flex-grow: 1;">
-                  <jp-text-field type="text" id="working-directory" value="<%= defaultWorkingDirectory %>" style="width: 100%;" spellcheck="false" placeholder="/working/directory (leave empty for user home)"></jp-text-field>
+                  <jp-text-field type="text" id="working-directory" value="<%= serverArgs %>" style="width: 100%;" spellcheck="false" placeholder="/working/directory (leave empty for none)"></jp-text-field>
                 </div>
                 <div>
                   <jp-button id='select-working-directory' onclick='handleSelectWorkingDirectory(this);'>Change</jp-button>

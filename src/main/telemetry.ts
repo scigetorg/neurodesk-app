@@ -4,7 +4,14 @@ import * as os from 'os';
 import { app, net } from 'electron';
 import log from 'electron-log';
 import { getTelemetryConfigPath } from './appPaths';
-import { getLogFilePath, getUserHomeDir } from './utils';
+import {
+  dropParentSteps,
+  findAdditionalDirectory,
+  findDirectory,
+  getLogFilePath,
+  getUserHomeDir,
+  writtenForms
+} from './utils';
 import { SettingType, TelemetryConsent, userSettings } from './config/settings';
 import { getNeurodesktopStoragePath } from './app';
 import { SERVER_TOKEN_PREFIX } from './server';
@@ -360,7 +367,29 @@ export function buildScrubList(): string[] {
     scrubList.push(workingDir);
   }
 
-  return scrubList;
+  // The launch uses the storage folder without "..".
+  const clearPath = dropParentSteps(storagePath);
+  // The launch log names the additional directory, and the folders that links
+  // lead to.
+  for (const folder of [
+    findDirectory(storagePath),
+    clearPath,
+    findDirectory(clearPath),
+    userSettings.getValue(SettingType.neurodesktopStorageDirectory),
+    userSettings.getValue(SettingType.serverArgs),
+    findAdditionalDirectory(userSettings.getValue(SettingType.serverArgs))
+  ]) {
+    // Without the "/" of the disk, which is in every path.
+    if (folder?.length > 1 && !scrubList.includes(folder)) {
+      scrubList.push(folder);
+    }
+  }
+
+  // Replace nested paths before the folder that holds them.
+  // Without "/", which is in every path.
+  return [...new Set(scrubList.flatMap(writtenForms))]
+    .filter(folder => folder.length > 1)
+    .sort((a, b) => b.length - a.length);
 }
 
 /**

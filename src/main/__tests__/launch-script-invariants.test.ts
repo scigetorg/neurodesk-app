@@ -44,7 +44,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    token: 'jlab:srvr:abc123',
+    tokenDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2404',
@@ -106,7 +106,8 @@ describe('launch script invariants', () => {
       ' --cgroups=',
       ' --user=',
       ' --mac-address',
-      ' --security-opt'
+      ' --security-opt',
+      ' --tmpfs '
     ];
 
     const cases: Array<[string, EngineType]> = [];
@@ -183,7 +184,6 @@ describe('launch script invariants', () => {
           ),
           engineType,
           port: 8888,
-          token: 'jlab:srvr:abc123',
           platform: 'linux',
           cvmfsMode: 'false',
           osVersion: '2404',
@@ -227,12 +227,17 @@ describe('launch script invariants', () => {
       expect(script).not.toContain('docker.io/docker.io/');
     });
 
-    it('propagates token and port into the server args for every engine', () => {
+    it('hands over the token and the port for every engine', () => {
       for (const engineType of ENGINES) {
         const script = generateLaunchScript(
-          baseParams({ engineType, token: 'jlab:srvr:zzz999', port: 9999 })
+          baseParams({ engineType, port: 9999 })
         );
-        expect(script).toContain("--ServerApp.token='jlab:srvr:zzz999'");
+        expect(script).toContain(
+          engineType === EngineType.TinyRange
+            ? 'read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN;'
+            : '-e JUPYTER_TOKEN '
+        );
+        expect(script).not.toContain('--ServerApp.token');
         // Docker/Podman publish 9999 on the host and keep 8888 inside the
         // container; TinyRange forwards and serves on the same port.
         expect(script).toContain(
@@ -242,6 +247,29 @@ describe('launch script invariants', () => {
         );
       }
     });
+
+    it.each(PLATFORMS)(
+      'mounts a fresh private /etc/munge tmpfs for Docker and Podman on %s',
+      platform => {
+        const dockerScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Docker })
+        );
+        expect(dockerScript).toContain('--tmpfs /etc/munge:mode=0700 ');
+        expect(dockerScript).not.toContain('notmpcopyup');
+
+        const podmanScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Podman })
+        );
+        expect(podmanScript).toContain(
+          '--tmpfs /etc/munge:mode=0700,notmpcopyup '
+        );
+
+        const tinyrangeScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.TinyRange })
+        );
+        expect(tinyrangeScript).not.toContain('--tmpfs');
+      }
+    );
   });
 
   // ── Cross-engine env parity ──
@@ -329,15 +357,14 @@ describe('launch script invariants', () => {
       ).not.toContain('OLLAMA_HOST');
     });
 
-    it('passes NB_UID/NB_GID to Docker/Podman only', () => {
-      // TinyRange fixes ownership through its -E chown prelude instead.
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.Docker }))
-      ).toContain('-e NB_UID=');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.TinyRange }))
-      ).not.toContain('-e NB_UID=');
-    });
+    it.each(Object.values(EngineType))(
+      'gives the desktop user the IDs of the host user (%s)',
+      engineType => {
+        expect(generateLaunchScript(baseParams({ engineType }))).toContain(
+          '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)"'
+        );
+      }
+    );
   });
 
   // ── Syntax validation ──

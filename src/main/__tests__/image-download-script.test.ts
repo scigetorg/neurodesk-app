@@ -374,9 +374,9 @@ describe('launch script when the image is not on the machine', () => {
     const server = Object.create(JupyterServer.prototype);
     server._info = {
       engine: path.join(directory, 'docker'),
-      containerName: 'test-container'
+      containerName: 'test-container',
+      serverEnvVars: engineEnv('slow run')
     };
-    server._userEnv = engineEnv('slow run');
     server._launch = { label: 'this-launch' };
     server._nbServer = child;
     await server.stop();

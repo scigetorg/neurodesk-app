@@ -37,7 +37,7 @@ jest.mock('../titlebarview/titlebarview', () => ({
 jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 
 import { exec, execFile, execFileSync, execSync, spawn } from 'child_process';
-import { BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import { SessionWindowManager } from '../app';
 import { parseArgs } from '../cliargs';
 import { ContainerCatalog } from '../config/containerCatalog';
@@ -346,7 +346,7 @@ describe('a session window', () => {
         expect(fs.existsSync(keep)).toBe(true);
       });
 
-      it('clears only below the storage folder as the user set it', async () => {
+      it('refuses a storage folder with ".." after a symlink and clears nothing', async () => {
         fs.mkdirSync(at('card/target/deep'), { recursive: true });
         fs.mkdirSync(at('card/target/build/persist'), { recursive: true });
         fs.symlinkSync(at('card/target/deep'), at('card/via'));
@@ -365,21 +365,22 @@ describe('a session window', () => {
           workingDirectory: at('storage'),
           containerConfigName: 'neurodesk'
         });
-        await server.started;
+        await expect(server.started).rejects.toThrow("can't be used");
         expect(fs.existsSync(file)).toBe(true);
       });
 
       it.each([
-        ['a folder', 'extra', true],
-        ['a link', 'shortcut', false],
-        ['a link before ..', 'shortcut/sub/..', false],
-        ['the home folder', 'home', false]
+        ['a folder', 'extra', 'extra'],
+        ['a link', 'shortcut', 'extra/deep'],
+        ['a link before ..', 'shortcut/sub/..', 'extra/deep'],
+        ['the home folder', 'home', null]
       ])(
-        'opens the additional directory to all users only if it is a normal folder (%s)',
-        async (_what, additional, isOpened) => {
+        'never changes permissions of the additional directory with TinyRange (%s)',
+        async (_what, additional, mounted) => {
           for (const folder of ['home', 'extra/deep/sub']) {
             fs.mkdirSync(at(folder), { recursive: true });
           }
+          jest.spyOn(app, 'getPath').mockReturnValue(at('home'));
           jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
           jest
             .spyOn(WorkspaceSettings.prototype, 'getValue')
@@ -396,8 +397,13 @@ describe('a session window', () => {
           });
           await server.started;
           const { script } = (server as any)._launch;
-          expect(script).toContain(`${additional}":/data `);
-          expect(script.includes('find /data')).toBe(isOpened);
+          if (mounted) {
+            expect(script).toContain(`${at(mounted)}":/data `);
+          } else {
+            expect(script).not.toContain(':/data');
+          }
+          expect(script).not.toContain('find /data');
+          expect(script).not.toMatch(/chmod[^\n;]*\/data/);
         }
       );
 
@@ -480,13 +486,14 @@ describe('a session window', () => {
 
     it.each([
       ['is missing', 'gone', undefined],
-      ['is the home folder', 'home', 'home'],
+      ['is the home folder', 'home', undefined],
       ['is a link', 'shortcut', 'extra/deep']
     ])(
       'leaves the home folder private when the additional directory %s',
       async (_what, additional, mounted) => {
         fs.mkdirSync(at('home'), { recursive: true });
         fs.chmodSync(at('home'), 0o700);
+        jest.spyOn(app, 'getPath').mockReturnValue(at('home'));
         jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
         useFolders(at('storage'), at(additional));
         const { server } = await new JupyterServerFactory().createServer({
@@ -501,16 +508,16 @@ describe('a session window', () => {
     );
 
     (process.platform === 'linux' ? it : it.skip).each([
-      ['extra', 0o777],
+      ['extra', 0o700],
       ['shortcut', 0o700],
       ['shortcut/', 0o700],
       ['shortcut/.', 0o700],
       ['shortcut/sub/..', 0o700],
       ['shortcut/../private', 0o700],
       ['shortcut/../private/', 0o700],
-      ['.', 0o777]
+      ['.', 0o700]
     ])(
-      'opens the additional directory %s to all users only if it is no link',
+      'keeps the permissions of the additional directory %s private',
       async (additional, mode) => {
         fs.mkdirSync(at('extra/deep/sub'), { recursive: true });
         fs.mkdirSync(at('private'), { recursive: true });
