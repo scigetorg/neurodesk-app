@@ -18,6 +18,44 @@ installation, that the macOS ZIP updater replaces the existing app, and that the
 Linux package upgrades in place. The CI build and unit tests check the source-side
 compatibility contract but cannot substitute for these installer checks.
 
+## Windows Code Signing (SignPath Foundation)
+
+Official Windows installers (`ScigetApp-Setup-Windows.exe`) can be Authenticode-signed
+automatically in `.github/workflows/publish.yml` via [SignPath Foundation](https://signpath.org/)
+(free for open-source projects). See [docs/code-signing-policy.md](docs/code-signing-policy.md).
+
+### One-time setup
+
+1. Apply for an open-source certificate at [signpath.org/projects](https://signpath.org/projects/)
+   pointing to `https://github.com/scigetorg/neurodesk-app` and `docs/code-signing-policy.md`.
+2. Install the SignPath GitHub App on `scigetorg/neurodesk-app` and enforce MFA for all
+   maintainers with Reviewer or Approver roles on both GitHub and SignPath.
+3. In SignPath, create:
+   - Project slug: `neurodesk-app` (or set `SIGNPATH_PROJECT_SLUG` repo variable)
+   - Artifact configuration covering `ScigetApp-Setup.exe` (PE/Authenticode signing)
+   - Signing policy slug: `release-signing` (or set `SIGNPATH_SIGNING_POLICY_SLUG` repo variable)
+4. In GitHub repository **Settings → Secrets and variables → Actions**:
+   - Add **Secrets**:
+     - `SIGNPATH_API_TOKEN`
+     - `SIGNPATH_ORGANIZATION_ID`
+   - Optionally add **Variables** (defaults shown):
+     - `SIGNPATH_PROJECT_SLUG` (`neurodesk-app`)
+     - `SIGNPATH_SIGNING_POLICY_SLUG` (`release-signing`)
+     - `SIGNPATH_PUBLISHER_NAME` (`SignPath Foundation`, or the full certificate Subject DN once issued)
+
+### How release builds behave
+
+- **Before secrets are configured:** Windows release builds stay unsigned
+  (`verifyUpdateCodeSignature=false`) and Windows in-app updates remain in safe
+  manual check-only mode.
+- **Once secrets are configured:** Windows release builds automatically embed
+  `publisherName` into `resources/app-update.yml`, submit `ScigetApp-Setup.exe`
+  to SignPath via `signpath/github-action-submit-signing-request@v3`, verify the
+  returned Authenticode signature, regenerate `ScigetApp-Setup.exe.blockmap` and
+  `latest.yml` against the signed bytes via `scripts/finalize-signed-windows-release.js`,
+  run `windows-installer-test` against the signed installer, and publish the signed
+  assets—unlocking verified in-app auto-updates on Windows.
+
 ## Dependencies
 
 JupyterLab Desktop uses [tbump](https://github.com/dmerejkowsky/tbump) to bump JupyterLab and the application versions. You can install using:
