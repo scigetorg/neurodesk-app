@@ -96,8 +96,16 @@ export const TINYRANGE_NEEDS_CARD =
 /** The user cancelled the launch. */
 export class LaunchCancelledError extends Error {}
 
+/** The local server rejected the access token and redirected to a login page. */
+export class ServerAuthError extends Error {}
+
+const SERVER_AUTH_REJECTED =
+  'The desktop started, but it did not accept the app sign-in token and asked to log in instead. ' +
+  'A custom Jupyter configuration or server setting may be overriding it. ' +
+  'Check the logs, or go back to the welcome page and try again.';
+
 /** Time limit of one launch. Nothing may act on it once the launch has ended. */
-interface ILaunchDeadline {
+export interface ILaunchDeadline {
   value: number;
   ended: boolean;
 }
@@ -1355,10 +1363,40 @@ function createLaunchScript(
   };
 }
 
-async function checkIfUrlExists(url: URL): Promise<boolean> {
-  return new Promise<boolean>(resolve => {
+export type UrlCheckResult = 'ready' | 'not-ready' | 'login-redirect';
+
+/** URL without query string or fragment, safe to write to logs. */
+function redactUrl(url: URL): string {
+  return `${url.origin}${url.pathname}`;
+}
+
+function isLoginRedirect(
+  location: string | string[] | undefined,
+  baseUrl: URL
+): boolean {
+  const raw = Array.isArray(location) ? location[0] : location;
+  if (!raw) {
+    return false;
+  }
+  try {
+    const target = new URL(raw, baseUrl);
+    const pathname = target.pathname.replace(/\/+$/, '').toLowerCase();
+    // Paths inside /lab/ (such as /lab/tree/login) are JupyterLab routes,
+    // not the server's login page.
+    if (pathname.includes('/lab/')) {
+      return false;
+    }
+    return pathname === '/login' || pathname.endsWith('/login');
+  } catch {
+    return false;
+  }
+}
+
+export async function checkIfUrlExists(url: URL): Promise<UrlCheckResult> {
+  const safeUrl = redactUrl(url);
+  return new Promise<UrlCheckResult>(resolve => {
     let resolved = false;
-    const done = (result: boolean) => {
+    const done = (result: UrlCheckResult) => {
       if (!resolved) {
         resolved = true;
         resolve(result);
@@ -1369,41 +1407,56 @@ async function checkIfUrlExists(url: URL): Promise<boolean> {
     const req = requestFn(url, function (r) {
       // Consume response body to free the socket
       r.resume();
-      done(r.statusCode! >= 200 && r.statusCode! < 400);
-      log.debug(`Checking if ${url.origin} exists... ${r.statusCode}`);
+      const status = r.statusCode ?? 0;
+      if (
+        status >= 300 &&
+        status < 400 &&
+        isLoginRedirect(r.headers?.location, url)
+      ) {
+        log.warn(`Server at ${safeUrl} redirected to a login page (${status})`);
+        done('login-redirect');
+        return;
+      }
+      done(status >= 200 && status < 400 ? 'ready' : 'not-ready');
+      log.debug(`Checking if ${safeUrl} exists... ${status}`);
     });
     req.on('error', function (err) {
-      done(false);
+      done('not-ready');
     });
     // Per-request timeout: if a single request hangs (e.g. TCP connected
     // but no HTTP response), abort it so polling can continue.
     // The outer waitForDeadline still controls the overall timeout.
     req.setTimeout(10000, () => {
-      log.debug(`checkIfUrlExists: request to ${url.origin} timed out`);
+      log.debug(`checkIfUrlExists: request to ${safeUrl} timed out`);
       req.destroy();
-      done(false);
+      done('not-ready');
     });
     req.end();
   });
 }
 
-async function waitUntilServerIsUp(
+export async function waitUntilServerIsUp(
   url: URL,
   deadline: ILaunchDeadline
 ): Promise<boolean> {
-  return new Promise<boolean>(resolve => {
+  return new Promise<boolean>((resolve, reject) => {
     async function checkUrl() {
-      const exists = await checkIfUrlExists(url);
       if (deadline.ended) {
         return;
       }
-      if (exists) {
-        return resolve(true);
-      } else {
-        setTimeout(async () => {
-          await checkUrl();
-        }, 500);
+      const status = await checkIfUrlExists(url);
+      if (deadline.ended) {
+        return;
       }
+      if (status === 'ready') {
+        return resolve(true);
+      }
+      if (status === 'login-redirect') {
+        return reject(new ServerAuthError(SERVER_AUTH_REJECTED));
+      }
+      setTimeout(async () => {
+        await checkUrl();
+      }, 500);
     }
 
     checkUrl();
