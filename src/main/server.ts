@@ -777,17 +777,18 @@ export function buildLaunchEnv(
     ...userEnv
   };
 
-  if (platform === 'win32') {
+  if (
+    platform === 'win32' &&
+    (engineType === EngineType.Docker || engineType === EngineType.Podman)
+  ) {
     deleteEnvKeysCaseInsensitive(env, 'JUPYTER_TOKEN');
-    if (engineType === EngineType.Docker || engineType === EngineType.Podman) {
-      const userWslEnv = findEnvValueCaseInsensitive(userEnv, 'WSLENV');
-      const existingWslEnv =
-        userWslEnv !== undefined
-          ? userWslEnv
-          : findEnvValueCaseInsensitive(baseEnv, 'WSLENV');
-      deleteEnvKeysCaseInsensitive(env, 'WSLENV');
-      env.WSLENV = withWslEnvToken(existingWslEnv);
-    }
+    const userWslEnv = findEnvValueCaseInsensitive(userEnv, 'WSLENV');
+    const existingWslEnv =
+      userWslEnv !== undefined
+        ? userWslEnv
+        : findEnvValueCaseInsensitive(baseEnv, 'WSLENV');
+    deleteEnvKeysCaseInsensitive(env, 'WSLENV');
+    env.WSLENV = withWslEnvToken(existingWslEnv);
   }
 
   // Last, so that user or project settings can't replace it.

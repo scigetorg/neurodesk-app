@@ -527,6 +527,7 @@ onUnix(
   () => {
     let home: string;
     let jupyter: http.Server;
+    let originalResourcesPath: string | undefined;
 
     beforeEach(async () => {
       const { tmpdir } = jest.requireActual('os');
@@ -537,6 +538,9 @@ onUnix(
       (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'tmp'));
       (os.homedir as jest.Mock).mockReturnValue(home);
       jest.spyOn(app, 'getPath').mockReturnValue(home);
+      originalResourcesPath = (process as any).resourcesPath;
+      (process as any).resourcesPath = '/opt';
+      ((execFile as unknown) as jest.Mock).mockReset();
       jupyter = http.createServer((_req, res) => res.end());
       await new Promise<void>(resolve =>
         jupyter.listen(0, '127.0.0.1', () => resolve())
@@ -544,6 +548,12 @@ onUnix(
     });
 
     afterEach(async () => {
+      if (originalResourcesPath === undefined) {
+        delete (process as any).resourcesPath;
+      } else {
+        (process as any).resourcesPath = originalResourcesPath;
+      }
+      ((execFile as unknown) as jest.Mock).mockReset();
       jest.restoreAllMocks();
       await new Promise(resolve => jupyter.close(resolve));
       fs.rmSync(home, { recursive: true, force: true });
@@ -552,7 +562,10 @@ onUnix(
     it.each([EngineType.Docker, EngineType.Podman])(
       'wires platform and %s engine into buildLaunchEnv on win32',
       async engine => {
-        const originalPlatform = process.platform;
+        const platformDesc = Object.getOwnPropertyDescriptor(
+          process,
+          'platform'
+        );
         let capturedScript = '';
         let capturedEnv: Record<string, string | undefined> = {};
         (execFile as any).mockImplementation((file: string, options: any) => {
@@ -605,10 +618,9 @@ onUnix(
           expect(capturedScript).toContain(' -e JUPYTER_TOKEN ');
           expect(capturedScript).not.toContain(token);
         } finally {
-          Object.defineProperty(process, 'platform', {
-            value: originalPlatform,
-            configurable: true
-          });
+          if (platformDesc) {
+            Object.defineProperty(process, 'platform', platformDesc);
+          }
         }
       }
     );
