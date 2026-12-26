@@ -44,6 +44,7 @@ import {
   JupyterServer,
   JupyterServerFactory,
   LaunchCancelledError,
+  ServerAuthError,
   TINYRANGE_NEEDS_CARD
 } from '../server';
 import { IDisposable, IRect, IVersionContainer } from '../tokens';
@@ -596,7 +597,8 @@ export class SessionWindow implements IDisposable {
           if (
             error instanceof DesktopRunningError ||
             error instanceof LaunchCancelledError ||
-            error instanceof ImageDownloadError
+            error instanceof ImageDownloadError ||
+            error instanceof ServerAuthError
           ) {
             this._showSessionFailure(error);
             return;
@@ -1213,8 +1215,14 @@ export class SessionWindow implements IDisposable {
       return;
     }
 
+    const failureTitle =
+      error instanceof ImageDownloadError
+        ? 'The image download failed'
+        : error instanceof ServerAuthError
+        ? 'Could not sign in to the desktop'
+        : title;
     this._showProgressView(
-      error instanceof ImageDownloadError ? 'The image download failed' : title,
+      failureTitle,
       `<div class="message-row">${escapeXML(
         String(error.message || error)
       )}</div>
