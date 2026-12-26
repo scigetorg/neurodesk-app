@@ -1,6 +1,15 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+
+const actualHomedir = jest.requireActual<typeof import('os')>('os').homedir;
+jest.mock('os', () => {
+  const actual = jest.requireActual<typeof import('os')>('os');
+  return {
+    ...actual,
+    homedir: jest.fn(() => actual.homedir())
+  };
+});
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
 import {
@@ -94,18 +103,24 @@ describe('YAML storage mount', () => {
     ['win32', EngineType.Podman],
     ['win32', EngineType.TinyRange]
   ])('%s / %s uses the configured mount', (platform, engineType) => {
-    const params = baseParams({
-      platform,
-      engineType,
-      storageDirectory: undefined
-    });
-    params.parser = parserWithStorageMount('app-storage');
-    const script = generateLaunchScript(params);
-    const hostPath = getStorageDirectory(platform, 'app-storage');
+    const homedirMock = os.homedir as jest.Mock;
+    homedirMock.mockReturnValue('/home/tester');
+    try {
+      const params = baseParams({
+        platform,
+        engineType,
+        storageDirectory: undefined
+      });
+      params.parser = parserWithStorageMount('app-storage');
+      const script = generateLaunchScript(params);
+      const hostPath = getStorageDirectory(platform, 'app-storage');
 
-    expect(script).toContain(`${hostPath}:/app-storage`);
-    expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
-    expect(script).not.toContain(':/neurodesktop-storage');
+      expect(script).toContain(`${hostPath}:/app-storage`);
+      expect(script).toContain('-e NEURODESK_STORAGE_MOUNT=app-storage');
+      expect(script).not.toContain(':/neurodesktop-storage');
+    } finally {
+      homedirMock.mockImplementation(() => actualHomedir());
+    }
   });
 
   it('keeps a custom host directory and uses the configured container target', () => {
@@ -643,10 +658,33 @@ describe('generateLaunchScript', () => {
 
   describe('custom storage directory', () => {
     it('uses the platform default when storageDirectory is empty', () => {
-      const script = generateLaunchScript(baseParams({ storageDirectory: '' }));
-      expect(script).toContain(
-        `-v ${getDefaultStorageDirectory('linux')}:/neurodesktop-storage`
-      );
+      const homedirMock = os.homedir as jest.Mock;
+      homedirMock.mockReturnValue('/home/tester');
+      try {
+        const script = generateLaunchScript(
+          baseParams({ storageDirectory: '' })
+        );
+        expect(script).toContain(
+          `-v ${getDefaultStorageDirectory('linux')}:/neurodesktop-storage`
+        );
+      } finally {
+        homedirMock.mockImplementation(() => actualHomedir());
+      }
+    });
+
+    it('quotes the Linux default storage directory when homedir needs shell quoting', () => {
+      const homedirMock = os.homedir as jest.Mock;
+      homedirMock.mockReturnValue('/home/user name');
+      try {
+        const script = generateLaunchScript(
+          baseParams({ storageDirectory: '' })
+        );
+        expect(script).toContain(
+          '-v "/home/user name/neurodesktop-storage":/neurodesktop-storage'
+        );
+      } finally {
+        homedirMock.mockImplementation(() => actualHomedir());
+      }
     });
 
     it('uses C:/neurodesktop-storage as the Windows default', () => {
