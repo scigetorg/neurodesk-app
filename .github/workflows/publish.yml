@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: publish-${{ github.event.pull_request.number || github.ref }}
+  group: publish-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
