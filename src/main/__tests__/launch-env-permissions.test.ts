@@ -36,7 +36,8 @@ import {
   buildLaunchEnv,
   JupyterServer,
   JupyterServerFactory,
-  prepareStorageDirectory
+  prepareStorageDirectory,
+  withWslEnvToken
 } from '../server';
 
 const fs = jest.requireActual('fs');
@@ -95,12 +96,276 @@ describe('buildLaunchEnv', () => {
   });
 
   it('does not mutate its inputs', () => {
-    const userVars = { PATH: '/x:{PATH}' };
-    const parent = { ...base };
-    buildLaunchEnv(userVars, TOKEN, '/cfg', '/ws', parent);
-    expect(userVars).toEqual({ PATH: '/x:{PATH}' });
-    expect(parent).toEqual(base);
+    const userVars = {
+      PATH: '/x:{PATH}',
+      WslEnv: 'BAR/u',
+      ['jupyter_token']: 'x'
+    };
+    const parent = { ...base, wslenv: 'FOO/u' };
+    buildLaunchEnv(
+      userVars,
+      TOKEN,
+      '/cfg',
+      '/ws',
+      parent,
+      'win32',
+      EngineType.Docker
+    );
+    expect(userVars).toEqual({
+      PATH: '/x:{PATH}',
+      WslEnv: 'BAR/u',
+      ['jupyter_token']: 'x'
+    });
+    expect(parent).toEqual({ ...base, wslenv: 'FOO/u' });
   });
+
+  it.each([
+    [undefined, 'JUPYTER_TOKEN/u'],
+    ['', 'JUPYTER_TOKEN/u'],
+    [':::', 'JUPYTER_TOKEN/u'],
+    ['FOO/u:BAR/p', 'FOO/u:BAR/p:JUPYTER_TOKEN/u'],
+    [':FOO/u::BAR/p:', 'FOO/u:BAR/p:JUPYTER_TOKEN/u'],
+    ['FOO/u:JUPYTER_TOKEN/u', 'FOO/u:JUPYTER_TOKEN/u'],
+    ['JUPYTER_TOKEN/u:FOO/u', 'JUPYTER_TOKEN/u:FOO/u'],
+    ['JUPYTER_TOKEN/w:FOO/u', 'JUPYTER_TOKEN/u:FOO/u'],
+    ['JUPYTER_TOKEN/p', 'JUPYTER_TOKEN/u'],
+    ['JUPYTER_TOKEN/l', 'JUPYTER_TOKEN/u'],
+    ['JUPYTER_TOKEN/pu', 'JUPYTER_TOKEN/u'],
+    ['JUPYTER_TOKEN', 'JUPYTER_TOKEN/u'],
+    ['jupyter_token/u', 'JUPYTER_TOKEN/u'],
+    ['Jupyter_Token/w:FOO/u:jupyter_token/l', 'JUPYTER_TOKEN/u:FOO/u'],
+    ['MY_JUPYTER_TOKEN/u', 'MY_JUPYTER_TOKEN/u:JUPYTER_TOKEN/u']
+  ])('withWslEnvToken(%j) -> %s', (input, expected) => {
+    expect(withWslEnvToken(input)).toBe(expected);
+  });
+
+  it.each([EngineType.Docker, EngineType.Podman])(
+    'sets WSLENV=JUPYTER_TOKEN/u on Windows for %s when no WSLENV exists',
+    engine => {
+      const env = buildLaunchEnv(
+        {},
+        TOKEN,
+        '/cfg',
+        '/ws',
+        base,
+        'win32',
+        engine
+      );
+      expect(env.JUPYTER_TOKEN).toBe(TOKEN);
+      expect(env.WSLENV).toBe('JUPYTER_TOKEN/u');
+    }
+  );
+
+  it('preserves existing system WSLENV and handles mixed/lower case keys on Windows', () => {
+    const upper = buildLaunchEnv(
+      {},
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, WSLENV: 'WT_SESSION:USERPROFILE/p' },
+      'win32',
+      EngineType.Docker
+    );
+    expect(upper.WSLENV).toBe('WT_SESSION:USERPROFILE/p:JUPYTER_TOKEN/u');
+
+    const lower = buildLaunchEnv(
+      {},
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, wslenv: 'WT_SESSION' },
+      'win32',
+      EngineType.Podman
+    );
+    expect(lower.WSLENV).toBe('WT_SESSION:JUPYTER_TOKEN/u');
+    expect(lower.wslenv).toBeUndefined();
+    expect(Object.keys(lower).filter(k => /^wslenv$/i.test(k))).toEqual([
+      'WSLENV'
+    ]);
+  });
+
+  it('keeps user serverEnvVars WSLENV entries and prevents removing or downgrading JUPYTER_TOKEN/u', () => {
+    const kept = buildLaunchEnv(
+      { wslenv: 'CUSTOM_VAR/u' },
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, WslEnv: 'SYS_VAR/u' },
+      'win32',
+      EngineType.Docker
+    );
+    expect(kept.WSLENV).toBe('CUSTOM_VAR/u:JUPYTER_TOKEN/u');
+    expect(Object.keys(kept).filter(k => /^wslenv$/i.test(k))).toEqual([
+      'WSLENV'
+    ]);
+
+    const cleared = buildLaunchEnv(
+      { WSLENV: '' },
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, WSLENV: 'SYS_VAR/u' },
+      'win32',
+      EngineType.Docker
+    );
+    expect(cleared.WSLENV).toBe('JUPYTER_TOKEN/u');
+
+    const downgraded = buildLaunchEnv(
+      { wslenv: 'JUPYTER_TOKEN/w:CUSTOM/p', ['jupyter_token']: 'wrong' },
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, ['Jupyter_Token']: 'stale' },
+      'win32',
+      EngineType.Podman
+    );
+    expect(downgraded.WSLENV).toBe('JUPYTER_TOKEN/u:CUSTOM/p');
+    expect(downgraded.JUPYTER_TOKEN).toBe(TOKEN);
+    expect(
+      Object.keys(downgraded).filter(k => /^jupyter_token$/i.test(k))
+    ).toEqual(['JUPYTER_TOKEN']);
+  });
+
+  it('does not add or modify WSLENV for CrumbleCracker on Windows', () => {
+    const noExisting = buildLaunchEnv(
+      {},
+      TOKEN,
+      '/cfg',
+      '/ws',
+      base,
+      'win32',
+      EngineType.CrumbleCracker
+    );
+    expect(noExisting.WSLENV).toBeUndefined();
+
+    const withExisting = buildLaunchEnv(
+      {},
+      TOKEN,
+      '/cfg',
+      '/ws',
+      { ...base, WSLENV: 'WT_SESSION' },
+      'win32',
+      EngineType.CrumbleCracker
+    );
+    expect(withExisting.WSLENV).toBe('WT_SESSION');
+  });
+
+  it.each(['linux', 'darwin'])(
+    'does not add or modify WSLENV on %s',
+    platform => {
+      const noExisting = buildLaunchEnv(
+        {},
+        TOKEN,
+        '/cfg',
+        '/ws',
+        base,
+        platform,
+        EngineType.Docker
+      );
+      expect(noExisting.WSLENV).toBeUndefined();
+
+      const withExisting = buildLaunchEnv(
+        { wslenv: 'USER/u' },
+        TOKEN,
+        '/cfg',
+        '/ws',
+        { ...base, WSLENV: 'SYS/u' },
+        platform,
+        EngineType.Podman
+      );
+      expect(withExisting.WSLENV).toBe('SYS/u');
+      expect(withExisting.wslenv).toBe('USER/u');
+    }
+  );
+
+  it('ignores serverEnvVars placed in a project desktop-settings.json', () => {
+    const dir = tmpDir();
+    try {
+      const cfgDir = path.join(dir, '.jupyter');
+      fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(cfgDir, 'desktop-settings.json'),
+        JSON.stringify({
+          serverEnvVars: { WSLENV: '', JUPYTER_TOKEN: 'from-project' }
+        })
+      );
+      const ws = new WorkspaceSettings(dir);
+      expect(ws.getValue(SettingType.serverEnvVars)).toEqual(
+        userSettings.getValue(SettingType.serverEnvVars)
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([EngineType.Docker, EngineType.Podman])(
+    'JupyterServer.start wires platform and %s engine into buildLaunchEnv on win32 without leaking token',
+    async engine => {
+      const dir = tmpDir();
+      const originalPlatform = process.platform;
+      let capturedScript = '';
+      let capturedEnv: Record<string, string | undefined> = {};
+      spawnMock.mockImplementationOnce(
+        (scriptPath: string, _args: any, opts: any) => {
+          capturedScript = fs.readFileSync(scriptPath, 'utf8');
+          capturedEnv = opts.env;
+          const child = new EventEmitter() as any;
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          child.kill = jest.fn();
+          return child;
+        }
+      );
+      const getUserSetting = userSettings.getValue;
+      const values: { [key: string]: any } = {
+        [SettingType.engineType]: engine,
+        [SettingType.serverArgs]: '',
+        [SettingType.overrideDefaultServerArgs]: false,
+        [SettingType.neurodesktopStorageDirectory]: dir,
+        [SettingType.serverEnvVars]: { wslenv: 'EXISTING/u' }
+      };
+      for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
+        jest
+          .spyOn(prototype as any, 'getValue')
+          .mockImplementation(function (key: any) {
+            return key in values
+              ? values[key]
+              : getUserSetting.call(userSettings, key);
+          });
+      }
+      Object.defineProperty(process, 'platform', {
+        value: 'win32',
+        configurable: true
+      });
+      try {
+        const server = new JupyterServer(
+          {
+            workingDirectory: dir,
+            containerConfigName: 'neurodesk',
+            port: 18888,
+            token: TOKEN
+          } as any,
+          {
+            setChildProcessLog: () => undefined,
+            setProgress: () => undefined
+          } as any
+        );
+        await server.start();
+        expect(capturedEnv.JUPYTER_TOKEN).toBe(TOKEN);
+        expect(capturedEnv.WSLENV).toBe('EXISTING/u:JUPYTER_TOKEN/u');
+        expect(capturedEnv.wslenv).toBeUndefined();
+        expect(capturedScript).toContain(' -e JUPYTER_TOKEN ');
+        expect(capturedScript).not.toContain(TOKEN);
+      } finally {
+        Object.defineProperty(process, 'platform', {
+          value: originalPlatform,
+          configurable: true
+        });
+        jest.restoreAllMocks();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
 });
 
 (posix ? describe : describe.skip)('prepareStorageDirectory', () => {

@@ -920,27 +920,106 @@ function engineEnv(serverEnvVars: KeyValueMap | undefined): NodeJS.ProcessEnv {
   return { ...process.env, ...withPath(serverEnvVars, process.env) };
 }
 
+const WSL_TOKEN_ENTRY = 'JUPYTER_TOKEN/u';
+
+function findEnvValueCaseInsensitive(
+  env: NodeJS.ProcessEnv | KeyValueMap | undefined,
+  targetUpper: string
+): string | undefined {
+  if (!env) {
+    return undefined;
+  }
+  let found: string | undefined;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === targetUpper && typeof value === 'string') {
+      found = value;
+    }
+  }
+  return found;
+}
+
+function deleteEnvKeysCaseInsensitive(
+  env: NodeJS.ProcessEnv,
+  targetUpper: string
+): void {
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === targetUpper) {
+      delete env[key];
+    }
+  }
+}
+
+/**
+ * Ensure `JUPYTER_TOKEN/u` is listed in Windows `WSLENV` so a WSL wrapper
+ * (such as Docker Engine in WSL without Docker Desktop) forwards the session
+ * token into WSL without placing it in any script or command line.
+ *
+ * Preserves all other colon-separated entries, replaces any existing
+ * `JUPYTER_TOKEN` entry regardless of casing or flags (e.g. `/w`, `/p`, `/l`,
+ * or bare), and never emits a duplicate.
+ */
+export function withWslEnvToken(existing?: string): string {
+  const entries = (existing ?? '').split(':').filter(entry => entry.length > 0);
+  const result: string[] = [];
+  let inserted = false;
+  for (const entry of entries) {
+    const slash = entry.indexOf('/');
+    const name = slash === -1 ? entry : entry.slice(0, slash);
+    if (name.toUpperCase() === 'JUPYTER_TOKEN') {
+      if (!inserted) {
+        result.push(WSL_TOKEN_ENTRY);
+        inserted = true;
+      }
+      continue;
+    }
+    result.push(entry);
+  }
+  if (!inserted) {
+    result.push(WSL_TOKEN_ENTRY);
+  }
+  return result.join(':');
+}
+
 /**
  * Environment for the launch script process. The session token travels here
  * (the script passes it on with `-e JUPYTER_TOKEN`) so it never appears in the
  * script or in host `ps` output. It is set last so serverEnvVars cannot
- * override it.
+ * override it. On Windows with Docker/Podman, `WSLENV` also includes
+ * `JUPYTER_TOKEN/u` so WSL-wrapped engines receive the token.
  */
 export function buildLaunchEnv(
   serverEnvVars: KeyValueMap | undefined,
   token: string,
   configDir: string,
   workspacesDir: string,
-  baseEnv: NodeJS.ProcessEnv = process.env
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+  engineType: EngineType = EngineType.Docker
 ): NodeJS.ProcessEnv {
-  return {
+  const userEnv = withPath(serverEnvVars, baseEnv);
+  const env: NodeJS.ProcessEnv = {
     ...baseEnv,
     JUPYTER_CONFIG_DIR: baseEnv.JLAB_DESKTOP_CONFIG_DIR || configDir,
     JUPYTERLAB_WORKSPACES_DIR:
       baseEnv.JLAB_DESKTOP_WORKSPACES_DIR || workspacesDir,
-    ...withPath(serverEnvVars, baseEnv),
-    JUPYTER_TOKEN: token
+    ...userEnv
   };
+
+  if (platform === 'win32') {
+    deleteEnvKeysCaseInsensitive(env, 'JUPYTER_TOKEN');
+    if (engineType === EngineType.Docker || engineType === EngineType.Podman) {
+      const userWslEnv = findEnvValueCaseInsensitive(userEnv, 'WSLENV');
+      const existingWslEnv =
+        userWslEnv !== undefined
+          ? userWslEnv
+          : findEnvValueCaseInsensitive(baseEnv, 'WSLENV');
+      deleteEnvKeysCaseInsensitive(env, 'WSLENV');
+      env.WSLENV = withWslEnvToken(existingWslEnv);
+    }
+  }
+
+  env.JUPYTER_TOKEN = token;
+  return env;
 }
 
 /** Names that earlier versions replaced in a storage setting too. */
@@ -1395,7 +1474,10 @@ export class JupyterServer {
               this._info.serverEnvVars,
               this._info.token,
               getUserDataDir(),
-              jlabWorkspacesDir
+              jlabWorkspacesDir,
+              process.env,
+              process.platform,
+              this._info.engine
             ),
             ...scriptEnv
           },
