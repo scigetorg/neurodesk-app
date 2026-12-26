@@ -2,8 +2,8 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { BrowserWindow } from 'electron';
-import * as fs from 'fs';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
+import { getUiAssetUrl, registerViewHtml } from '../protocol';
 import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
 
 export class ThemedWindow {
@@ -21,7 +21,7 @@ export class ThemedWindow {
       frame: process.platform === 'darwin',
       backgroundColor: this._isDarkTheme ? DarkThemeBGColor : LightThemeBGColor,
       webPreferences: {
-        preload: options.preload || path.join(__dirname, './preload.js')
+        preload: options.preload || getPreloadPath('dialog')
       }
     });
 
@@ -41,28 +41,14 @@ export class ThemedWindow {
   }
 
   loadDialogContent(bodyHtml: string) {
-    let toolkitJsSrc = fs
-      .readFileSync(
-        path.join(__dirname, '../../../jupyter-ui-toolkit/toolkit.js')
-      )
-      .toString();
-    toolkitJsSrc = `
-      ${toolkitJsSrc};
-      {
-        const darkTheme = ${this._isDarkTheme.toString()};
-        document.body.dataset.jpThemeLight = !darkTheme;
-        document.body.dataset.jpThemeName = 'jlab-desktop-theme';
-        provideJupyterDesignSystem().register(allComponents);
-        addJupyterLabThemeChangeListener();
-      }
-    `;
-    const titlebarJsSrc = fs.readFileSync(
-      path.join(__dirname, './dialogtitlebar.js')
-    );
+    const toolkitUrl = getUiAssetUrl('toolkit.min.js');
+    const titlebarUrl = getUiAssetUrl('dialogtitlebar.js');
 
     const pageSource = `
+      <!DOCTYPE html>
       <html>
         <head>
+          <meta charset="utf-8" />
           <style>
           :root {
             --jp-brand-color1: var(--md-blue-700);
@@ -71,6 +57,10 @@ export class ThemedWindow {
             --jp-ui-font-size1: 13px;
             --md-grey-400: #78909C;
             --md-blue-700: #1976D2;
+          }
+          html,
+          body {
+            height: 100%;
           }
           body {
             margin: 0;
@@ -97,8 +87,19 @@ export class ThemedWindow {
             overflow-y: auto;
           }
           </style>
-          <script type="module">${toolkitJsSrc}</script>
-          <script type="module">${titlebarJsSrc}</script>
+          <script type="module">
+            import {
+              addJupyterLabThemeChangeListener,
+              allComponents,
+              provideJupyterDesignSystem
+            } from '${toolkitUrl}';
+            const darkTheme = ${this._isDarkTheme.toString()};
+            document.body.dataset.jpThemeLight = !darkTheme;
+            document.body.dataset.jpThemeName = 'jlab-desktop-theme';
+            provideJupyterDesignSystem().register(allComponents);
+            addJupyterLabThemeChangeListener();
+          </script>
+          <script type="module" src="${titlebarUrl}"></script>
           <script>
             document.addEventListener("DOMContentLoaded", () => {
               const platform = "${process.platform}";
@@ -124,9 +125,8 @@ export class ThemedWindow {
         </body>
       </html>
       `;
-    this._window.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(pageSource)}`
-    );
+    const url = registerViewHtml(this._window.webContents, pageSource);
+    void this._window.loadURL(url);
   }
 
   private _isDarkTheme: boolean;

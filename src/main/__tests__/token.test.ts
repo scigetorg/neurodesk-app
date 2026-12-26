@@ -4,6 +4,11 @@
  */
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd: string, _opts: any, cb?: any) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    callback?.(null, '', '');
+    return {};
+  }),
   execFile: jest.fn(),
   execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),

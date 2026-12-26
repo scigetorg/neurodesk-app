@@ -4,6 +4,7 @@
 import * as path from 'path';
 import * as ejs from 'ejs';
 import * as fs from 'fs';
+import { getAppAssetsDir, getPreloadPath } from '../appPaths';
 import { ThemedView } from '../dialog/themedview';
 import { EventTypeRenderer } from '../eventtypes';
 
@@ -11,11 +12,11 @@ export class ProgressView {
   constructor(options: ProgressView.IOptions) {
     this._view = new ThemedView({
       isDarkTheme: options.isDarkTheme,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('progressview')
     });
 
     const progressLogo = fs.readFileSync(
-      path.join(__dirname, '../../../app-assets/progress-logo.svg')
+      path.join(getAppAssetsDir(), 'progress-logo.svg')
     );
 
     const template = `

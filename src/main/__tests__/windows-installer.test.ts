@@ -19,7 +19,7 @@ describe('Windows NSIS per-user installer hardening', () => {
     expect(pkg.build.nsis).toMatchObject({
       oneClick: true,
       perMachine: false,
-      include: 'build/wininstall.nsh'
+      include: 'electron-builder-scripts/wininstall.nsh'
     });
   });
 

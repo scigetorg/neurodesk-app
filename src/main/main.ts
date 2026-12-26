@@ -3,16 +3,20 @@ import log, { LevelOption } from 'electron-log';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getAppDir, ignoreProgramsInCurrentFolder, isDevMode } from './utils';
-import { execSync } from 'child_process';
 import { JupyterApplication } from './app';
 import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
+import { startShellEnvDiscovery } from './shellEnv';
+import { registerUiProtocol, registerUiSchemePrivileges } from './protocol';
 
 ignoreProgramsInCurrentFolder();
 
-const release = require(path.join(__dirname, '..', 'package.json')).version;
+const release = app.getVersion();
+
+// Register privileged custom UI scheme synchronously before app ready.
+registerUiSchemePrivileges();
 
 function setDisplayNamePreservingUserData(displayName: string): void {
   const userDataPath = app.getPath('userData');
@@ -86,15 +90,13 @@ function migrateStaleConfigDir(): void {
 
 migrateStaleConfigDir();
 
-let jupyterApp: JupyterApplication;
-let fileToOpenInMainInstance = '';
+interface IQueuedSecondInstance {
+  cwd: string;
+  additionalData: any;
+}
 
-/**
- *  * On Mac OSX the PATH env variable a packaged app gets does not
- * contain all the information that is usually set in .bashrc, .bash_profile, etc.
- * This package fixes the PATH variable
- */
-require('fix-path')();
+let jupyterApp: JupyterApplication;
+const queuedSecondInstances: IQueuedSecondInstance[] = [];
 
 function getLogLevel(): LevelOption {
   if (isDevMode()) {
@@ -146,24 +148,98 @@ app.setAboutPanelOptions({
   copyright: `© MIT License ${thisYear}`
 });
 
-// when a file is double clicked or dropped on the app icon on OS,
-// this method is called
-app.on('open-file', (event: Electron.Event, filePath: string) => {
-  event.preventDefault();
-
-  if (jupyterApp) {
-    jupyterApp.handleOpenFilesOrFolders([filePath]);
+function handleSecondInstancePayload(cwd: string, additionalData: any): void {
+  if (!jupyterApp) {
+    queuedSecondInstances.push({ cwd, additionalData });
     return;
   }
 
-  // The event can come before the app has started. It then starts with the
-  // file, as from the command line, and not with another desktop.
-  argv._.push(filePath);
-  // There is also a chance to pass it to the main instance.
-  fileToOpenInMainInstance = filePath;
+  // second instance created by double clicking a file
+  if (additionalData?.fileToOpenInMainInstance) {
+    jupyterApp.handleOpenFilesOrFolders([
+      additionalData.fileToOpenInMainInstance
+    ]);
+  } else if (additionalData?.cliArgs) {
+    // second instance created using CLI
+    const cliArgs = additionalData.cliArgs;
+    cliArgs.cwd = cwd;
+    const sessionConfig = SessionConfig.createFromArgs(
+      (cliArgs as unknown) as ICLIArguments
+    );
+
+    if (sessionConfig) {
+      jupyterApp.openSession(sessionConfig);
+    } else {
+      console.warn(`[SECOND-INSTANCE] No files found in cliArgs`);
+    }
+  }
+}
+
+// Acquire single-instance lock BEFORE app ready so duplicate launches exit
+// immediately without initializing Chromium.
+const gotSingleInstanceLock = app.requestSingleInstanceLock({
+  cliArgs: argv
 });
 
-function setupJLabCommand() {
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  // Probe login-shell PATH asynchronously so macOS/Linux startup never blocks
+  // on slow shell profiles (conda/nvm/oh-my-zsh).
+  void startShellEnvDiscovery();
+
+  app.on('second-instance', (_event, _argv, cwd, additionalData: any) => {
+    handleSecondInstancePayload(cwd, additionalData);
+  });
+
+  // when a file is double clicked or dropped on the app icon on OS,
+  // this method is called
+  app.on('open-file', (event: Electron.Event, filePath: string) => {
+    event.preventDefault();
+
+    if (jupyterApp) {
+      jupyterApp.handleOpenFilesOrFolders([filePath]);
+      return;
+    }
+
+    // The event can come before the app has started. It then starts with the
+    // file, as from the command line, and not with another desktop.
+    argv._.push(filePath);
+  });
+
+  // Ensure SIGINT/SIGTERM/SIGHUP trigger Electron's will-quit flow so that
+  // dispose() -> killAllServers() -> docker rm runs before the process exits.
+  // Without this, sending kill -TERM to the app leaves the container running.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(sig, () => {
+      console.log(`Received ${sig}, quitting app…`);
+      app.quit();
+    });
+  }
+
+  /**
+   * Load all services when the electron app is ready.
+   */
+  app.on('ready', () => {
+    try {
+      registerUiProtocol();
+      setApplicationMenu();
+      void setupJLabCommand();
+      argv.cwd = process.cwd();
+      jupyterApp = new JupyterApplication((argv as unknown) as ICLIArguments);
+
+      while (queuedSecondInstances.length > 0) {
+        const queued = queuedSecondInstances.shift()!;
+        handleSecondInstancePayload(queued.cwd, queued.additionalData);
+      }
+    } catch (e) {
+      log.error(e);
+      app.quit();
+    }
+  });
+}
+
+async function setupJLabCommand(): Promise<void> {
   if (process.platform !== 'darwin') {
     return;
   }
@@ -172,24 +248,29 @@ function setupJLabCommand() {
   const legacyPath = '/usr/local/bin/neurodeskapp';
   const targetPath = `${getAppDir()}/app/scigetapp`;
 
-  if (!fs.existsSync(targetPath)) {
+  try {
+    await fs.promises.access(targetPath);
+  } catch {
     return;
   }
 
   try {
-    if (!fs.existsSync(symlinkPath)) {
-      const cmd = `ln -s ${targetPath} ${symlinkPath}`;
-      execSync(cmd, { shell: '/bin/bash' });
-      fs.chmodSync(symlinkPath, 0o755);
+    try {
+      await fs.promises.lstat(symlinkPath);
+    } catch {
+      await fs.promises.symlink(targetPath, symlinkPath);
+      await fs.promises.chmod(symlinkPath, 0o755);
     }
 
     // Backward-compatible alias so "neurodeskapp" still works
-    if (!fs.existsSync(legacyPath)) {
-      execSync(`ln -s ${symlinkPath} ${legacyPath}`, { shell: '/bin/bash' });
+    try {
+      await fs.promises.lstat(legacyPath);
+    } catch {
+      await fs.promises.symlink(symlinkPath, legacyPath);
     }
 
     // after a DMG install, mode resets
-    fs.chmodSync(targetPath, 0o755);
+    await fs.promises.chmod(targetPath, 0o755);
   } catch (error) {
     log.error(error);
   }
@@ -226,81 +307,4 @@ function setApplicationMenu() {
     }
   });
   Menu.setApplicationMenu(menu);
-}
-
-// Ensure SIGINT/SIGTERM/SIGHUP trigger Electron's will-quit flow so that
-// dispose() -> killAllServers() -> docker rm runs before the process exits.
-// Without this, sending kill -TERM to the app leaves the container running.
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-  process.on(sig, () => {
-    console.log(`Received ${sig}, quitting app…`);
-    app.quit();
-  });
-}
-
-/**
- * Load all services when the electron app is
- * ready.
- */
-app.on('ready', () => {
-  handleMultipleAppInstances()
-    .then(() => {
-      setApplicationMenu();
-      setupJLabCommand();
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      argv.cwd = process.cwd();
-      jupyterApp = new JupyterApplication((argv as unknown) as ICLIArguments);
-    })
-    .catch(e => {
-      log.error(e);
-      app.quit();
-    });
-});
-
-/**
- * When a second instance of the application is executed, this passes the arguments
- * to first instance. Files that are opened with the application on Linux and Windows
- * will by default instantiate a new instance of the app with the file name as the args.
- * This instead opens the files in the first instance of the
- * application.
- */
-function handleMultipleAppInstances(): Promise<void> {
-  let promise = new Promise<void>((resolve, reject) => {
-    // only the first instance will get the lock
-    // pass cliArgs to main instance since argv provided by second-instance
-    // event is out of order
-    const gotLock = app.requestSingleInstanceLock({
-      cliArgs: argv,
-      fileToOpenInMainInstance
-    });
-    if (gotLock) {
-      app.on('second-instance', (event, argv, cwd, additionalData: any) => {
-        // second instance created by double clicking a file
-        if (additionalData?.fileToOpenInMainInstance) {
-          jupyterApp.handleOpenFilesOrFolders([
-            additionalData.fileToOpenInMainInstance
-          ]);
-        } else if (additionalData?.cliArgs) {
-          // second instance created using CLI
-          const cliArgs = additionalData.cliArgs;
-          cliArgs.cwd = cwd;
-          const sessionConfig = SessionConfig.createFromArgs(
-            (cliArgs as unknown) as ICLIArguments
-          );
-
-          if (sessionConfig) {
-            jupyterApp.openSession(sessionConfig);
-          } else {
-            console.warn(`[SECOND-INSTANCE] No files found in cliArgs`);
-          }
-        }
-      });
-      resolve();
-    } else {
-      // is second instance
-      app.quit();
-      reject();
-    }
-  });
-  return promise;
 }

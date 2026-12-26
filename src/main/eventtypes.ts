@@ -40,6 +40,9 @@ export enum EventTypeMain {
   SetShowNewsFeed = 'set-show-news-feed',
   RestartApp = 'restart-app',
   CheckForUpdates = 'check-for-updates',
+  GetUpdateState = 'get-update-state',
+  DownloadUpdate = 'download-update',
+  InstallUpdate = 'install-update',
   GetServerInfo = 'get-server-info',
   IsDarkTheme = 'is-dark-theme',
   ClearHistory = 'clear-history',
@@ -72,5 +75,6 @@ export enum EventTypeRenderer {
   SetNotificationMessage = 'set-notification-message',
   SetMiniApps = 'set-mini-apps',
   DisableLocalServerActions = 'disable-local-server-actions',
-  SetDefaultWorkingDirectoryResult = 'set-default-working-directory-result'
+  SetDefaultWorkingDirectoryResult = 'set-default-working-directory-result',
+  UpdateStateChanged = 'update-state-changed'
 }

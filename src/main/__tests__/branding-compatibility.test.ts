@@ -25,8 +25,12 @@ describe('Sciget upgrade compatibility', () => {
     );
     for (const asset of [
       'asset_name: ScigetApp-Setup-Windows.exe',
+      'asset_name: ScigetApp-Setup-Windows.exe.blockmap',
       'asset_name: ScigetApp-macOS-arm64.zip',
+      'asset_name: ScigetApp-macOS-arm64.zip.blockmap',
       'asset_name: ScigetApp-macOS-x64.zip',
+      'asset_name: ScigetApp-macOS-x64.zip.blockmap',
+      'asset_name: latest-mac.yml',
       'latest.yml'
     ]) {
       expect(publishWorkflow).toContain(asset);

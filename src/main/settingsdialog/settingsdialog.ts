@@ -3,7 +3,7 @@
 
 import * as ejs from 'ejs';
 import { BrowserWindow } from 'electron';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { getDefaultStorageDirectory } from '../config/storageMount';
 import { defaultStorageMount } from '../config/catalogInstance';
@@ -27,7 +27,7 @@ export class SettingsDialog {
       title: 'Settings',
       width: 700,
       height: 400,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('settingsdialog')
     });
 
     const {
@@ -48,9 +48,14 @@ export class SettingsDialog {
       ctrlWBehavior,
       telemetryConsent
     } = options;
-    const installUpdatesAutomaticallyEnabled = process.platform === 'darwin';
+    const installUpdatesAutomaticallyEnabled =
+      options.installUpdatesAutomaticallyEnabled ??
+      process.platform === 'darwin';
     const installUpdatesAutomatically =
       installUpdatesAutomaticallyEnabled && options.installUpdatesAutomatically;
+    const tinyrangeSupported = !(
+      process.platform === 'darwin' && process.arch === 'x64'
+    );
 
     let strServerEnvVars = '';
     if (Object.keys(serverEnvVars).length > 0) {
@@ -205,7 +210,7 @@ export class SettingsDialog {
                 <label slot="label">Engine Options</label>
                 <jp-radio name="engine-type" value="docker" <%= engineType === 'docker' ? 'checked' : '' %>>Docker</jp-radio>
                 <jp-radio name="engine-type" value="podman" <%= engineType === 'podman' ? 'checked' : '' %>>Podman</jp-radio>
-                <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' ? 'checked' : '' %>>TinyRange</jp-radio>
+                <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' && tinyrangeSupported ? 'checked' : '' %> <%= tinyrangeSupported ? '' : 'disabled title="TinyRange is not available on Intel Macs"' %>>TinyRange</jp-radio>
                 </jp-radio-group>
               <div class="row" style="opacity: 0.7; font-size: 12px;">
                 <label>TinyRange deletes the files in the desktop's home folder at every start. Save your work in the storage directory or the additional working directory.</label>
@@ -363,7 +368,7 @@ export class SettingsDialog {
                   <jp-checkbox id='checkbox-update-check' type='checkbox' <%= checkForUpdatesAutomatically ? 'checked' : '' %> onchange='handleAutoCheckForUpdates(this);'>Check for updates automatically</jp-checkbox>
                 </div>
                 <div class="row">
-                  <jp-checkbox id='checkbox-update-install' type='checkbox' <%= installUpdatesAutomatically ? 'checked' : '' %> <%= installUpdatesAutomaticallyEnabled ? '' : 'disabled' %>>Download and install updates automatically</jp-checkbox>
+                  <jp-checkbox id='checkbox-update-install' type='checkbox' <%= installUpdatesAutomatically ? 'checked' : '' %> <%= installUpdatesAutomaticallyEnabled ? '' : 'disabled' %>>Download updates automatically</jp-checkbox>
                 </div>
                 <div class="row">
                   <jp-button onclick='handleCheckForUpdates(this);'>Check for updates now</jp-button>
@@ -472,6 +477,7 @@ export class SettingsDialog {
       checkForUpdatesAutomatically,
       installUpdatesAutomaticallyEnabled,
       installUpdatesAutomatically,
+      tinyrangeSupported,
       // frontEndMode,
       defaultWorkingDirectory,
       neurodesktopStorageDirectory,
@@ -519,6 +525,7 @@ export namespace SettingsDialog {
     // frontEndMode: FrontEndMode;
     checkForUpdatesAutomatically: boolean;
     installUpdatesAutomatically: boolean;
+    installUpdatesAutomaticallyEnabled?: boolean;
     defaultWorkingDirectory: string;
     neurodesktopStorageDirectory: string;
     // defaultPythonPath: string;

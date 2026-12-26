@@ -168,25 +168,28 @@ jobs:
           cache: 'yarn'
 
       - name: Install dependencies
-        # pin Pillow version to prevent Windows build errors
         run: |
           npm install --global yarn --prefer-offline
-          yarn install
+          yarn install --frozen-lockfile
 
-      # - uses: actions/download-artifact@v6
-      #   with:
-      #     pattern: tinyrange-${{ matrix.cfg.tinyrange_os }}*
+      - name: Cache Linux packaging tool archives
+        if: matrix.cfg.platform == 'linux-64' || matrix.cfg.platform == 'linux-arm64'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron-builder/fpm
+            ~/.cache/electron-builder/7zip
+          key: electron-builder-linux-tools-${{ matrix.cfg.platform }}-${{ hashFiles('yarn.lock') }}
 
       - name: Install TinyRange
         run: |
-          echo $(ls)
-          curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ needs.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
+          curl -fSL -o tinyrange.zip "https://github.com/tinyrange/tinyrange/releases/download/v${{ needs.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip"
           if command -v unzip >/dev/null 2>&1; then
-            unzip tinyrange.zip
+            unzip -q tinyrange.zip
           else
             python -m zipfile -e tinyrange.zip .
           fi
-          echo $(ls)
+
 
       - name: Create Application Installer for Test
         env:
@@ -213,9 +216,29 @@ jobs:
             echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
             exit 1
           fi
-          set env DEBUG=electron-builder
-          yarn dist:${{ matrix.cfg.platform }}
+          DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
         if: github.event_name != 'pull_request' && needs.check-release.outputs.release_exists == 'true'
+
+      - name: Rewrite Windows update manifest for release filenames
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
+        run: |
+          node scripts/rewrite-update-manifest.js \
+            --input dist/latest.yml \
+            --output dist/latest.release.yml \
+            --keep-only-mapped \
+            --require-all-mappings \
+            --map ScigetApp-Setup.exe=ScigetApp-Setup-Windows.exe
+
+      - name: Rewrite macOS update manifest for release filenames
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
+        run: |
+          node scripts/rewrite-update-manifest.js \
+            --input dist/latest-mac.yml \
+            --output dist/latest-mac.release.yml \
+            --keep-only-mapped \
+            --require-all-mappings \
+            --map ScigetApp-arm64.zip=ScigetApp-macOS-arm64.zip \
+            --map ScigetApp-x64.zip=ScigetApp-macOS-x64.zip
 
       - name: Upload Debian x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -287,6 +310,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload macOS x64 Blockmap (for Release)
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ScigetApp-mac-app-x64-blockmap
+          path: |
+            dist/ScigetApp-x64.zip.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload macOS arm64 App (for Release)
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
         uses: actions/upload-artifact@v6
@@ -294,6 +327,26 @@ jobs:
           name: ScigetApp-mac-app-arm64
           path: |
             dist/ScigetApp-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload macOS arm64 Blockmap (for Release)
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ScigetApp-mac-app-arm64-blockmap
+          path: |
+            dist/ScigetApp-arm64.zip.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload macOS latest-mac.yml (for Release)
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ScigetApp-mac-latest-yml
+          path: |
+            dist/latest-mac.release.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -307,13 +360,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload Windows Blockmap (for Release)
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ScigetApp-windows-blockmap
+          path: |
+            dist/ScigetApp-Setup.exe.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload Windows latest.yml (for Release)
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: ScigetApp-windows-latest-yml
           path: |
-            dist/latest.yml
+            dist/latest.release.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -377,9 +440,13 @@ jobs:
               'release-dist/ScigetApp-mac-installer-x64/ScigetApp-x64.dmg',
               'release-dist/ScigetApp-mac-installer-arm64/ScigetApp-arm64.dmg',
               'release-dist/ScigetApp-mac-app-x64/ScigetApp-x64.zip',
+              'release-dist/ScigetApp-mac-app-x64-blockmap/ScigetApp-x64.zip.blockmap',
               'release-dist/ScigetApp-mac-app-arm64/ScigetApp-arm64.zip',
+              'release-dist/ScigetApp-mac-app-arm64-blockmap/ScigetApp-arm64.zip.blockmap',
+              'release-dist/ScigetApp-mac-latest-yml/latest-mac.release.yml',
               'release-dist/ScigetApp-windows-installer/ScigetApp-Setup.exe',
-              'release-dist/ScigetApp-windows-latest-yml/latest.yml',
+              'release-dist/ScigetApp-windows-blockmap/ScigetApp-Setup.exe.blockmap',
+              'release-dist/ScigetApp-windows-latest-yml/latest.release.yml',
           ]
           missing = [p for p in required if not Path(p).is_file() or Path(p).stat().st_size == 0]
           if missing:
@@ -450,12 +517,39 @@ jobs:
           tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
+      - name: Upload macOS x64 Blockmap as Release asset
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: release-dist/ScigetApp-mac-app-x64-blockmap/ScigetApp-x64.zip.blockmap
+          asset_name: ScigetApp-macOS-x64.zip.blockmap
+          tag: v${{ needs.package-info.outputs.version }}
+          overwrite: true
+
       - name: Upload macOS arm64 App as Release asset
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-mac-app-arm64/ScigetApp-arm64.zip
           asset_name: ScigetApp-macOS-arm64.zip
+          tag: v${{ needs.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload macOS arm64 Blockmap as Release asset
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: release-dist/ScigetApp-mac-app-arm64-blockmap/ScigetApp-arm64.zip.blockmap
+          asset_name: ScigetApp-macOS-arm64.zip.blockmap
+          tag: v${{ needs.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload latest-mac.yml Release asset
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: release-dist/ScigetApp-mac-latest-yml/latest-mac.release.yml
+          asset_name: latest-mac.yml
           tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
@@ -468,14 +562,90 @@ jobs:
           tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
+      - name: Upload Windows Blockmap as Release asset
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: release-dist/ScigetApp-windows-blockmap/ScigetApp-Setup.exe.blockmap
+          asset_name: ScigetApp-Setup-Windows.exe.blockmap
+          tag: v${{ needs.package-info.outputs.version }}
+          overwrite: true
+
       - name: Upload latest.yml Release asset
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: release-dist/ScigetApp-windows-latest-yml/latest.yml
+          file: release-dist/ScigetApp-windows-latest-yml/latest.release.yml
           asset_name: latest.yml
           tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
+
+  verify-release-manifests:
+    name: Verify Release manifests
+    needs: [package-info, check-release, upload-release-assets]
+    if: >-
+      github.event_name != 'pull_request' &&
+      needs.package-info.result == 'success' &&
+      needs.check-release.result == 'success' &&
+      needs.check-release.outputs.release_exists == 'true' &&
+      needs.upload-release-assets.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Verify every manifest URL exists on the release
+        uses: actions/github-script@v8
+        env:
+          APP_VERSION: ${{ needs.package-info.outputs.version }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const tag = `v${process.env.APP_VERSION}`;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100
+            });
+            const release = releases.find(r => r.tag_name === tag && (r.draft || r.prerelease));
+            if (!release) {
+              core.setFailed(`Expected draft/prerelease for ${tag} was not found.`);
+              return;
+            }
+            const assetNames = new Set(release.assets.map(a => a.name));
+            const expectedUrls = {
+              'latest.yml': ['ScigetApp-Setup-Windows.exe'],
+              'latest-mac.yml': ['ScigetApp-macOS-arm64.zip', 'ScigetApp-macOS-x64.zip']
+            };
+            for (const [manifestName, requiredUrls] of Object.entries(expectedUrls)) {
+              const asset = release.assets.find(a => a.name === manifestName);
+              if (!asset) {
+                core.setFailed(`Release ${tag} is missing required manifest ${manifestName}`);
+                continue;
+              }
+              const res = await github.request('GET /repos/{owner}/{repo}/releases/assets/{asset_id}', {
+                owner,
+                repo,
+                asset_id: asset.id,
+                headers: { accept: 'application/octet-stream' }
+              });
+              const text = Buffer.from(res.data).toString('utf8');
+              const urls = [...text.matchAll(/^\s*-?\s*url:\s*(.+)$/gm)].map(m => m[1].trim().replace(/^['"]|['"]$/g, ''));
+              for (const required of requiredUrls) {
+                if (!urls.includes(required)) {
+                  core.setFailed(`${manifestName} is missing required URL: ${required}`);
+                }
+              }
+              for (const url of urls) {
+                if (!assetNames.has(url)) {
+                  core.setFailed(`${manifestName} references missing release asset: ${url}`);
+                }
+                if (!assetNames.has(`${url}.blockmap`)) {
+                  core.setFailed(`${manifestName} references ${url} without matching ${url}.blockmap`);
+                }
+              }
+            }
 
   e2e-test:
     needs: publish

@@ -13,13 +13,13 @@
     "start:mac": "electron . --mac-ui",
     "test": "jest",
     "clean": "rimraf build dist",
-    "watch:tsc": "tsc -w",
-    "watch:assets": "node ./scripts/extract.js && node ./scripts/copyassets.js watch",
-    "watch": "concurrently \"yarn watch:tsc\" \"yarn watch:assets\" ",
-    "build": "tsc && yarn bundle:preload && node ./scripts/extract.js && node ./scripts/copyassets.js",
+    "typecheck": "tsc --noEmit",
+    "bundle": "node ./scripts/bundle.js",
+    "watch:bundle": "node ./scripts/bundle.js --watch",
+    "watch:assets": "node ./scripts/copyassets.js watch",
+    "watch": "concurrently \"yarn watch:bundle\" \"yarn watch:assets\"",
+    "build": "yarn typecheck && yarn bundle && node ./scripts/copyassets.js",
     "build:all": "yarn clean && yarn build && yarn start",
-    "bundle:preload": "webpack --config webpack.preload.js",
-    "extract": "node scripts/extract.js",
     "packdir": "yarn build && electron-builder --dir",
     "dist": "yarn build && electron-builder",
     "dist:linux-64": "yarn build && electron-builder --linux --publish never",
@@ -47,6 +47,27 @@
     "appId": "org.neurodesk.neurodeskapp",
     "productName": "ScigetApp",
     "artifactName": "${productName}.${ext}",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "asar": {
+      "smartUnpack": false
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "resetAdHocDarwinSignature": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "scigetorg",
+        "repo": "neurodesk-app",
+        "releaseType": "release"
+      }
+    ],
     "directories": {
       "buildResources": "dist-resources"
     },
@@ -54,16 +75,14 @@
       "ext": "ipynb"
     },
     "files": [
-      "!**/*.d.ts",
-      "!**/*.js.map",
-      "!env_installer/ScigetApp*.*",
-      "!tinyrange/**",
-      "!media/**"
+      "build/out/**/*",
+      "build/app-assets/**/*",
+      "build/jupyter-ui-toolkit/toolkit.min.js",
+      "package.json",
+      "!build/out/**/*.d.ts",
+      "!build/out/**/*.js.map"
     ],
-    "extraResources": [
-      "env_installer/ScigetAppAppServer-*[.sh,.exe]",
-      "build/schemas"
-    ],
+    "afterPack": "scripts/after-pack.js",
     "afterSign": "scripts/notarize.js",
     "linux": {
       "executableName": "scigetapp",
@@ -94,7 +113,7 @@
     "deb": {
       "appArmorProfile": "electron-builder-scripts/scigetapp.apparmor",
       "fpm": [
-        "--after-install=build/linux_after_install.sh"
+        "--after-install=electron-builder-scripts/linux_after_install.sh"
       ]
     },
     "win": {
@@ -119,19 +138,19 @@
         "libXScrnSaver"
       ],
       "fpm": [
-        "--after-install=build/linux_after_install.sh"
+        "--after-install=electron-builder-scripts/linux_after_install.sh"
       ]
     },
     "nsis": {
       "oneClick": true,
+      "differentialPackage": true,
       "artifactName": "${productName}-Setup.${ext}",
       "shortcutName": "Sciget App",
       "uninstallDisplayName": "Sciget App ${version}",
       "perMachine": false,
       "license": "LICENSE",
       "language": "1033",
-      "installerSidebar": "installerSidebar.bmp",
-      "include": "build/wininstall.nsh",
+      "include": "electron-builder-scripts/wininstall.nsh",
       "warningsAsErrors": false
     },
     "mac": {
@@ -155,8 +174,8 @@
           ]
         }
       ],
-      "entitlements": "build/entitlements.plist",
-      "entitlementsInherit": "build/entitlements.plist",
+      "entitlements": "dist-resources/darwin/entitlements.plist",
+      "entitlementsInherit": "dist-resources/darwin/entitlements.plist",
       "darkModeSupport": true,
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
@@ -194,7 +213,9 @@
     "node": ">=22.12.0"
   },
   "devDependencies": {
+    "@electron/notarize": "^3.1.1",
     "@jupyter-notebook/web-components": "0.9.1",
+    "@lumino/signaling": "^2.1.2",
     "@types/ejs": "^3.1.0",
     "@types/jest": "^30.0.0",
     "@types/js-yaml": "^4.0.3",
@@ -205,21 +226,27 @@
     "@types/yargs": "^17.0.18",
     "@typescript-eslint/eslint-plugin": "~5.28.0",
     "@typescript-eslint/parser": "~5.28.0",
-    "@electron/notarize": "^3.1.1",
     "ajv": "^8.18.0",
+    "ejs": "^5.0.2",
     "electron": "^43.8.1",
     "electron-builder": "^26.16.1",
+    "electron-log": "^4.4.8",
+    "electron-updater": "^6.8.11",
+    "esbuild": "^0.28.2",
     "eslint": "~8.17.0",
     "eslint-config-prettier": "~8.5.0",
     "eslint-plugin-prettier": "~4.0.0",
     "eslint-plugin-react": "~7.29.4",
+    "fast-xml-parser": "^5.12.1",
     "fs-extra": "~9.1.0",
     "jest": "^30.3.0",
+    "js-yaml": "^5.4.1",
     "meow": "^6.0.1",
     "node-watch": "^0.7.1",
+    "posthog-node": "^5.47.3",
     "prettier": "~2.1.1",
-    "read-package-tree": "^5.1.6",
     "rimraf": "~3.0.0",
+    "semver": "^7.8.6",
     "stylelint": "^14.3.0",
     "stylelint-config-prettier": "^9.0.3",
     "stylelint-config-recommended": "^6.0.0",
@@ -227,21 +254,9 @@
     "stylelint-prettier": "^2.0.0",
     "ts-jest": "^29.4.9",
     "typescript": "~4.2.2",
-    "webpack": "^5.109.2",
-    "webpack-cli": "^4.5.0"
-  },
-  "dependencies": {
-    "@lumino/signaling": "^2.1.2",
-    "ejs": "^5.0.2",
-    "electron-log": "^4.4.8",
-    "fast-xml-parser": "^5.12.1",
-    "fix-path": "^3.0.0",
-    "js-yaml": "^5.4.1",
-    "posthog-node": "^5.47.3",
-    "semver": "^7.8.6",
-    "update-electron-app": "^2.0.1",
     "which": "^2.0.2",
     "winreg": "^1.2.4",
     "yargs": "^17.6.2"
-  }
+  },
+  "dependencies": {}
 }

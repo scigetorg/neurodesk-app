@@ -147,8 +147,12 @@ describe('Publish workflow Windows installer release gate', () => {
       'ScigetApp-Setup-macOS-x64.dmg',
       'ScigetApp-Setup-macOS-arm64.dmg',
       'ScigetApp-macOS-x64.zip',
+      'ScigetApp-macOS-x64.zip.blockmap',
       'ScigetApp-macOS-arm64.zip',
+      'ScigetApp-macOS-arm64.zip.blockmap',
+      'latest-mac.yml',
       'ScigetApp-Setup-Windows.exe',
+      'ScigetApp-Setup-Windows.exe.blockmap',
       'latest.yml'
     ]);
   });
@@ -196,9 +200,13 @@ describe('Publish workflow Windows installer release gate', () => {
         'release-dist/ScigetApp-mac-installer-x64/ScigetApp-x64.dmg',
         'release-dist/ScigetApp-mac-installer-arm64/ScigetApp-arm64.dmg',
         'release-dist/ScigetApp-mac-app-x64/ScigetApp-x64.zip',
+        'release-dist/ScigetApp-mac-app-x64-blockmap/ScigetApp-x64.zip.blockmap',
         'release-dist/ScigetApp-mac-app-arm64/ScigetApp-arm64.zip',
+        'release-dist/ScigetApp-mac-app-arm64-blockmap/ScigetApp-arm64.zip.blockmap',
+        'release-dist/ScigetApp-mac-latest-yml/latest-mac.release.yml',
         'release-dist/ScigetApp-windows-installer/ScigetApp-Setup.exe',
-        'release-dist/ScigetApp-windows-latest-yml/latest.yml'
+        'release-dist/ScigetApp-windows-blockmap/ScigetApp-Setup.exe.blockmap',
+        'release-dist/ScigetApp-windows-latest-yml/latest.release.yml'
       ];
       for (const rel of files) {
         const full = path.join(tmpDir, rel);

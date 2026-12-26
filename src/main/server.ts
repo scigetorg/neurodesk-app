@@ -1,8 +1,8 @@
 import {
   ChildProcess,
+  exec,
   execFile,
   execFileSync,
-  execSync,
   spawn
 } from 'child_process';
 import { dialog } from 'electron';
@@ -13,8 +13,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
+import { getBaseContainerConfigPath, getTinyrangeBinaryPath } from './appPaths';
 import { EventTypeMain } from './eventtypes';
 import { showNotice } from './noticedialog/noticedialog';
+import { ensureShellEnvReady } from './shellEnv';
 import { IDisposable } from './tokens';
 import {
   createDirectory,
@@ -342,6 +344,60 @@ export function parseSharedHostProbe(
     });
 }
 
+const containerLaunchQueues = new Map<string, Promise<void>>();
+
+/**
+ * Serialize pre-launch `rm -f` and shared-host detection per container name so
+ * a removal and its immediately following probe do not interleave.
+ */
+async function withContainerLock<T>(
+  containerName: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const previous =
+    containerLaunchQueues.get(containerName) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  containerLaunchQueues.set(containerName, chained);
+
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (containerLaunchQueues.get(containerName) === chained) {
+      containerLaunchQueues.delete(containerName);
+    }
+  }
+}
+
+function execAsync(
+  command: string,
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    exec(
+      command,
+      {
+        encoding: 'utf-8',
+        cwd: options.cwd,
+        env: options.env,
+        timeout: options.timeout
+      },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(typeof stdout === 'string' ? stdout : String(stdout || ''));
+      }
+    );
+  });
+}
+
 /**
  * Detect whether another host user's container already holds the legacy MAC.
  * Rootless Docker/Podman give each user their own daemon and network, so
@@ -349,22 +405,24 @@ export function parseSharedHostProbe(
  * Any failure or timeout falls back to single-user, which keeps the
  * pre-existing launch flags.
  */
-export function detectSharedHost(
+export async function detectSharedHost(
   engineType: EngineType,
   ownContainerName: string,
   platform: string = process.platform,
   env: NodeJS.ProcessEnv = process.env
-): boolean {
+): Promise<boolean> {
   if (engineType === EngineType.TinyRange) {
     return false;
   }
   try {
-    const output = execSync(buildSharedHostProbeCommand(engineType, platform), {
-      encoding: 'utf-8',
-      cwd: ENGINE_DIR,
-      env,
-      timeout: 5000
-    });
+    const output = await execAsync(
+      buildSharedHostProbeCommand(engineType, platform),
+      {
+        cwd: ENGINE_DIR,
+        env,
+        timeout: 5000
+      }
+    );
     return parseSharedHostProbe(output, ownContainerName);
   } catch (error) {
     log.warn(`Shared-host detection failed, assuming single user: ${error}`);
@@ -373,12 +431,12 @@ export function detectSharedHost(
 }
 
 /** Resolve the user-scoped name and remove any existing container with it. */
-export function resolveContainerName(
+export async function resolveContainerName(
   engineType: EngineType,
   name: string,
   userId?: string | number,
   env: NodeJS.ProcessEnv = process.env
-): string {
+): Promise<string> {
   const containerName = getUserScopedContainerName(name, userId);
   const isTinyRange = engineType === EngineType.TinyRange;
   if (isTinyRange) {
@@ -394,12 +452,7 @@ export function resolveContainerName(
           isLinux ? 'timeout 30 ' : ''
         }${engineType} rm -f ${containerName} &>/dev/null`;
   try {
-    execSync(rmCmd, {
-      encoding: 'utf-8',
-      cwd: ENGINE_DIR,
-      env,
-      timeout: 35000
-    });
+    await execAsync(rmCmd, { cwd: ENGINE_DIR, env, timeout: 35000 });
   } catch {
     // Container doesn't exist, rm failed, or timed out — proceed
     log.error(
@@ -746,36 +799,40 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   return script;
 }
 
+let cachedHostOsVersion: string | null = null;
+
 /**
  * Detect the host OS version used to gate conditional run flags.
  * Returns '' when it cannot be determined (non-Linux, or no lsb_release).
  */
-function getHostOsVersion(): string {
+async function getHostOsVersion(): Promise<string> {
   if (os.platform() !== 'linux') {
     return '';
   }
+  if (cachedHostOsVersion !== null) {
+    return cachedHostOsVersion;
+  }
   try {
-    return execSync('lsb_release -a | grep Description')
-      .toString()
+    const stdout = await execAsync('lsb_release -a | grep Description', {
+      timeout: 5000
+    });
+    cachedHostOsVersion = stdout
       .split('Description:')[1]
       .trim()
       .split(' ')[1]
       .split('.')
       .join('')
       .slice(0, 4);
+    return cachedHostOsVersion;
   } catch (error) {
     log.warn(`Could not determine host OS version: ${error}`);
+    cachedHostOsVersion = '';
     return '';
   }
 }
 
 function resolveTinyrangePath(isWin: boolean): string {
-  const isDev = process.env.NODE_ENV === 'development';
-  const binary = isWin ? 'tinyrange.exe' : 'tinyrange';
-  return (isDev
-    ? path.join(__dirname, '../../..', 'tinyrange', binary)
-    : path.join(process.resourcesPath, 'app', 'tinyrange', binary)
-  ).replace(/\\/g, '/');
+  return getTinyrangeBinaryPath(isWin);
 }
 
 /** The user's variables, in which PATH can use the inherited one: {PATH}. */
@@ -1148,21 +1205,18 @@ function writeLaunchScriptFile(fileScript: string, isWin: boolean): string {
  * Resolve the host-side inputs (settings, paths, OS probing) and hand them to
  * generateLaunchScript.
  */
-function createLaunchScript(
+async function createLaunchScript(
   serverInfo: JupyterServer.IInfo,
   engineType: EngineType,
   port: number,
   token: string,
   containerEntry: IContainerCatalogEntry,
   imageVersion?: string
-): ILaunch {
+): Promise<ILaunch> {
   const isWin = process.platform === 'win32';
   const isTinyRange = engineType === EngineType.TinyRange;
 
-  const baseContainerConfigPath = path.join(
-    __dirname,
-    'config/baseContainerConfig.yml'
-  );
+  const baseContainerConfigPath = getBaseContainerConfigPath();
   log.debug(
     `baseContainerConfigPath: ${baseContainerConfigPath}, containerConfigName: ${serverInfo.containerConfigName}`
   );
@@ -1269,19 +1323,28 @@ function createLaunchScript(
     ['nfs', 'nfs4'].includes(additionalDirFsType);
 
   const env = engineEnv(serverInfo.serverEnvVars);
-  const containerName = resolveContainerName(
-    engineType,
-    parser.getContainerName(),
-    undefined,
-    env
+  const targetContainerName = getUserScopedContainerName(
+    parser.getContainerName()
   );
-  // Runs after resolveContainerName removed this user's own previous
-  // container, which may still carry the legacy MAC.
-  const sharedHost = detectSharedHost(
-    engineType,
-    containerName,
-    process.platform,
-    env
+  const { containerName, sharedHost } = await withContainerLock(
+    targetContainerName,
+    async () => {
+      const resolvedName = await resolveContainerName(
+        engineType,
+        parser.getContainerName(),
+        undefined,
+        env
+      );
+      // Runs after resolveContainerName removed this user's own previous
+      // container, which may still carry the legacy MAC.
+      const isShared = await detectSharedHost(
+        engineType,
+        resolvedName,
+        process.platform,
+        env
+      );
+      return { containerName: resolvedName, sharedHost: isShared };
+    }
   );
   log.info(
     `Shared-host detection: ${
@@ -1299,6 +1362,7 @@ function createLaunchScript(
   );
 
   const label = `sciget-launch-${randomBytes(16).toString('hex')}`;
+  const osVersion = await getHostOsVersion();
   const launchDirectory = createLaunchFolder();
   let tokenPath = '';
   let scriptPath = '';
@@ -1323,7 +1387,7 @@ function createLaunchScript(
       port,
       tokenDirectory: tokenPath && path.dirname(tokenPath),
       cvmfsMode: serverInfo.cvmfsMode.toString(),
-      osVersion: getHostOsVersion(),
+      osVersion,
       tinyrangePath: resolveTinyrangePath(isWin),
       containerName,
       launchLabel: label,
@@ -1576,16 +1640,24 @@ export class JupyterServer {
         let scriptEnv: Record<string, string>;
         let notices: string[] = [];
         try {
-          if (
-            this._info.engine === EngineType.TinyRange &&
-            !this._options.containerConfigName
-          ) {
-            throw new Error(TINYRANGE_NEEDS_CARD);
+          if (this._info.engine === EngineType.TinyRange) {
+            if (process.platform === 'darwin' && process.arch === 'x64') {
+              throw new Error(
+                'TinyRange is not supported on Intel Macs. Please select Docker or Podman in Settings.'
+              );
+            }
+            if (!this._options.containerConfigName) {
+              throw new Error(TINYRANGE_NEEDS_CARD);
+            }
+          }
+          await ensureShellEnvReady();
+          if (this._stopping) {
+            return;
           }
           // A restart repeats the first launch. With a refreshed catalog, a new
           // script could replace the container of another window.
           if (!this._launch) {
-            const launch = createLaunchScript(
+            const launch = await createLaunchScript(
               this._info,
               this._info.engine,
               this._info.port,
@@ -1593,6 +1665,11 @@ export class JupyterServer {
               this.containerEntry,
               this._info.imageVersion
             );
+            if (this._stopping) {
+              removeLaunchFile(launch.scriptPath);
+              removeLaunchFile(launch.tokenPath);
+              return;
+            }
             this._launch = launch;
             launchScriptPath = launch.scriptPath;
             this._tokenPath = launch.tokenPath;

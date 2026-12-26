@@ -58,6 +58,7 @@ export type KeyValueMap = { [key: string]: string };
 export enum SettingType {
   checkForUpdatesAutomatically = 'checkForUpdatesAutomatically',
   installUpdatesAutomatically = 'installUpdatesAutomatically',
+  installUpdatesAutomaticallyOnWindows = 'installUpdatesAutomaticallyOnWindows',
 
   theme = 'theme',
   syncJupyterLabTheme = 'syncJupyterLabTheme',
@@ -126,6 +127,7 @@ export class UserSettings {
     this._settings = {
       checkForUpdatesAutomatically: new Setting<boolean>(true),
       installUpdatesAutomatically: new Setting<boolean>(true),
+      installUpdatesAutomaticallyOnWindows: new Setting<boolean>(false),
       showNewsFeed: new Setting<boolean>(true),
 
       /* making themes workspace overridable is not feasible.

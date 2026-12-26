@@ -2,8 +2,8 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { WebContentsView } from 'electron';
-import * as fs from 'fs';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
+import { getUiAssetUrl, registerViewHtml } from '../protocol';
 import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
 
 export class ThemedView {
@@ -11,7 +11,7 @@ export class ThemedView {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
-        preload: options.preload || path.join(__dirname, './preload.js')
+        preload: options.preload || getPreloadPath('dialog')
       }
     });
     this._view.setBackgroundColor(
@@ -25,25 +25,13 @@ export class ThemedView {
 
   loadViewContent(bodyHtml: string) {
     const platform = process.platform;
-    let toolkitJsSrc = fs
-      .readFileSync(
-        path.join(__dirname, '../../../jupyter-ui-toolkit/toolkit.js')
-      )
-      .toString();
-    toolkitJsSrc = `
-      ${toolkitJsSrc};
-      {
-        const darkTheme = ${this._isDarkTheme.toString()};
-        document.body.dataset.jpThemeLight = !darkTheme;
-        document.body.dataset.jpThemeName = 'jlab-desktop-theme';
-        provideJupyterDesignSystem().register(allComponents);
-        addJupyterLabThemeChangeListener();
-      };
-    `;
+    const toolkitUrl = getUiAssetUrl('toolkit.min.js');
 
     const pageSource = `
+      <!DOCTYPE html>
       <html>
         <head>
+          <meta charset="utf-8" />
           <style>
           :root {
             --jp-brand-color1: var(--md-blue-700);
@@ -52,6 +40,10 @@ export class ThemedView {
             --jp-ui-font-size1: 13px;
             --md-grey-400: #78909C;
             --md-blue-700: #1976D2;
+          }
+          html,
+          body {
+            height: 100%;
           }
           body {
             visibility: hidden;
@@ -92,7 +84,18 @@ export class ThemedView {
             color: #85a1cb;
           }
           </style>
-          <script type="module">${toolkitJsSrc}</script>
+          <script type="module">
+            import {
+              addJupyterLabThemeChangeListener,
+              allComponents,
+              provideJupyterDesignSystem
+            } from '${toolkitUrl}';
+            const darkTheme = ${this._isDarkTheme.toString()};
+            document.body.dataset.jpThemeLight = !darkTheme;
+            document.body.dataset.jpThemeName = 'jlab-desktop-theme';
+            provideJupyterDesignSystem().register(allComponents);
+            addJupyterLabThemeChangeListener();
+          </script>
           <script>
             document.addEventListener("DOMContentLoaded", () => {
               document.body.dataset.appPlatform = '${platform}';
@@ -113,9 +116,8 @@ export class ThemedView {
         </body>
       </html>
       `;
-    this._view.webContents.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(pageSource)}`
-    );
+    const url = registerViewHtml(this._view.webContents, pageSource);
+    void this._view.webContents.loadURL(url);
   }
 
   private _isDarkTheme: boolean;

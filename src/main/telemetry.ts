@@ -1,9 +1,9 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
-import * as path from 'path';
 import { app, net } from 'electron';
 import log from 'electron-log';
+import { getTelemetryConfigPath } from './appPaths';
 import {
   dropParentSteps,
   findAdditionalDirectory,
@@ -37,7 +37,7 @@ function getPostHogConfig(): {
   let packagedConfig: { apiKey?: string; host?: string } = {};
   try {
     packagedConfig = JSON.parse(
-      fs.readFileSync(path.join(__dirname, 'telemetry-config.json'), 'utf8')
+      fs.readFileSync(getTelemetryConfigPath(), 'utf8')
     );
   } catch {
     // The packaged configuration is absent during development and unit tests.

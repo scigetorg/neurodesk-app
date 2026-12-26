@@ -2,9 +2,10 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { WebContentsView } from 'electron';
-import * as path from 'path';
 import * as fs from 'fs';
 import * as ejs from 'ejs';
+import { getPreloadPath, getTitlebarHtmlPath } from '../appPaths';
+import { registerViewHtml } from '../protocol';
 import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
 import { EventTypeRenderer } from '../eventtypes';
 
@@ -13,7 +14,7 @@ export class TitleBarView {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
-        preload: path.join(__dirname, './preload.js'),
+        preload: getPreloadPath('titlebarview'),
         devTools: process.env.NODE_ENV === 'development'
       }
     });
@@ -47,19 +48,14 @@ export class TitleBarView {
   }
 
   load() {
-    let pageSource = fs
-      .readFileSync(
-        path.join(__dirname, '../../../app-assets/titlebarview/titlebar.html')
-      )
-      .toString();
+    let pageSource = fs.readFileSync(getTitlebarHtmlPath()).toString();
     pageSource = ejs.render(pageSource, {
       isDarkTheme: this._isDarkTheme,
       platform: process.platform
     });
 
-    this._view.webContents.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(pageSource)}`
-    );
+    const url = registerViewHtml(this._view.webContents, pageSource);
+    void this._view.webContents.loadURL(url);
   }
 
   showServerStatus(show: boolean) {
