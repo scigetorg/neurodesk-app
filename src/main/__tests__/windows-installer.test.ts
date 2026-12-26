@@ -25,21 +25,27 @@ describe('Windows NSIS per-user installer hardening', () => {
 
   it('never writes legacy shared install roots or deletes old install folders', () => {
     expect(nsh).not.toMatch(/!macro\s+preInit\b/i);
-    expect(nsh).not.toMatch(/WriteReg\w+.*C:\\(ScigetApp|NeurodeskApp)/i);
+    expect(nsh).not.toMatch(
+      /WriteReg\w+.*C:\\(ScigetApp|NeurodeskApp|JupyterLab)/i
+    );
     expect(nsh).not.toMatch(/RMDir\s+\/r\b/i);
-    expect(nsh).not.toMatch(/RMDir\s+.*C:\\(ScigetApp|NeurodeskApp)/i);
+    expect(nsh).not.toMatch(
+      /RMDir\s+.*C:\\(ScigetApp|NeurodeskApp|JupyterLab)/i
+    );
   });
 
-  it('redirects legacy C:\\ScigetApp and C:\\NeurodeskApp installs in customInit', () => {
+  it('redirects legacy C:\\ScigetApp, C:\\NeurodeskApp, and C:\\JupyterLab installs in customInit', () => {
     expect(nsh).toContain('Function IsLegacyInstallPath');
     expect(nsh).toContain('C:\\ScigetApp');
     expect(nsh).toContain('C:\\NeurodeskApp');
+    expect(nsh).toContain('C:\\JupyterLab');
     expect(nsh).toContain('!macro customInit');
     expect(nsh).toContain('${FOLDERID_UserProgramFiles}');
     expect(nsh).toContain('StrCpy $INSTDIR "$0\\${APP_FILENAME}"');
+    expect(nsh).toContain('SetOutPath "$TEMP"');
   });
 
-  it('clears legacy HKCU uninstall and shortcut values before uninstallOldVersion', () => {
+  it('clears and verifies legacy HKCU uninstall values before uninstallOldVersion', () => {
     const hookStart = nsh.indexOf('!macro customCheckAppRunning');
     const hookEnd = nsh.indexOf('!macroend', hookStart);
     expect(hookStart).toBeGreaterThan(-1);
@@ -61,6 +67,12 @@ describe('Windows NSIS per-user installer hardening', () => {
       'DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"'
     );
     expect(hook).toContain('UNINSTALL_REGISTRY_KEY_2');
+    // Re-reads UninstallString after deletion and aborts if a legacy path remains.
+    expect(hook).toContain(
+      'ERROR: Legacy UninstallString could not be removed'
+    );
+    expect(hook).toContain('SetErrorLevel 2');
+    expect(hook).toContain('Quit');
   });
 
   it('removes legacy PATH entries, shortcuts and Open With handlers in customInstall', () => {
@@ -77,7 +89,11 @@ describe('Windows NSIS per-user installer hardening', () => {
       '"C:\\NeurodeskApp"',
       '"C:\\NeurodeskApp\\"',
       '\'$\\"C:\\NeurodeskApp$\\"\'',
-      '\'$\\"C:\\NeurodeskApp\\$\\"\''
+      '\'$\\"C:\\NeurodeskApp\\$\\"\'',
+      '"C:\\JupyterLab"',
+      '"C:\\JupyterLab\\"',
+      '\'$\\"C:\\JupyterLab$\\"\'',
+      '\'$\\"C:\\JupyterLab\\$\\"\''
     ]) {
       expect(install).toContain(
         `\${EnvVarUpdate} $0 "PATH" "R" "HKCU" ${legacy}`
@@ -108,7 +124,7 @@ describe('Windows NSIS per-user installer hardening', () => {
     expect(install).toContain('!insertmacro UPDATEFILEASSOC');
   });
 
-  it('removes $INSTDIR from HKCU PATH on uninstall and guards PATH truncation', () => {
+  it('removes $INSTDIR from HKCU PATH on uninstall and guards oversized PATH values', () => {
     const uninstallStart = nsh.indexOf('!macro customUnInstall');
     const uninstallEnd = nsh.indexOf('!macroend', uninstallStart);
     expect(uninstallStart).toBeGreaterThan(-1);
@@ -117,8 +133,13 @@ describe('Windows NSIS per-user installer hardening', () => {
       '${un.EnvVarUpdate} $0 "PATH" "R" "HKCU" "$INSTDIR"'
     );
 
-    // Read-side and write-side NSIS_MAX_STRLEN guards and silent-safe dialog.
-    expect(nsh).toContain('exceeds NSIS string limit; leaving unchanged');
+    // Win32 existence check distinguishes missing value (ERROR_FILE_NOT_FOUND = 2)
+    // from oversized/unreadable values returned as empty+Errors by NSIS ReadRegStr.
+    expect(nsh).toContain('ADVAPI32::RegOpenKeyExW');
+    expect(nsh).toContain('ADVAPI32::RegQueryValueExW');
+    expect(nsh).toContain('ADVAPI32::RegCloseKey');
+    expect(nsh).toContain('${If} $9 != 2');
+    // Write-side NSIS_MAX_STRLEN guard and silent-safe dialog.
     expect(nsh).toContain('${If} $7 > ${NSIS_MAX_STRLEN}');
     expect(nsh).toContain('/SD IDOK');
     // Separate installer and uninstaller EnvVarUpdate definitions so -WX stays clean.

@@ -1025,32 +1025,40 @@ function createLaunchScript(
     fs.writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
   }
 
-  const script = generateLaunchScript({
-    parser,
-    engineType,
-    platform: process.platform,
-    port,
-    tokenDirectory: tokenPath && path.dirname(tokenPath),
-    cvmfsMode: serverInfo.cvmfsMode.toString(),
-    osVersion: getHostOsVersion(),
-    tinyrangePath: resolveTinyrangePath(isWin),
-    containerName,
-    sharedHost,
-    storageDirectory,
-    additionalDirectory,
-    isNfsAdditionalDirectory,
-    overrideDefaultServerArgs: serverInfo.overrideDefaultServerArgs
-  });
+  let scriptPath = '';
+  let file: { script: string; env: Record<string, string> };
+  try {
+    const script = generateLaunchScript({
+      parser,
+      engineType,
+      platform: process.platform,
+      port,
+      tokenDirectory: tokenPath && path.dirname(tokenPath),
+      cvmfsMode: serverInfo.cvmfsMode.toString(),
+      osVersion: getHostOsVersion(),
+      tinyrangePath: resolveTinyrangePath(isWin),
+      containerName,
+      sharedHost,
+      storageDirectory,
+      additionalDirectory,
+      isNfsAdditionalDirectory,
+      overrideDefaultServerArgs: serverInfo.overrideDefaultServerArgs
+    });
 
-  const ext = isWin ? 'bat' : 'sh';
-  const file = isWin ? toBatchFile(script) : { script, env: {} };
-  const scriptPath = path.join(launchDirectory, `launch.${ext}`);
-  fs.writeFileSync(scriptPath, file.script);
+    const ext = isWin ? 'bat' : 'sh';
+    file = isWin ? toBatchFile(script) : { script, env: {} };
+    scriptPath = path.join(launchDirectory, `launch.${ext}`);
+    fs.writeFileSync(scriptPath, file.script);
 
-  log.info(`Server launch script:\n${script}`);
+    log.info(`Server launch script:\n${script}`);
 
-  if (!isWin) {
-    fs.chmodSync(scriptPath, 0o700);
+    if (!isWin) {
+      fs.chmodSync(scriptPath, 0o700);
+    }
+  } catch (error) {
+    removeLaunchFile(tokenPath);
+    removeLaunchFile(scriptPath);
+    throw error;
   }
 
   return {
@@ -1257,7 +1265,14 @@ export class JupyterServer {
         //   )}`
         // );
 
-        this._nbServer = execFile(launchScriptPath, execOptions);
+        try {
+          this._nbServer = execFile(launchScriptPath, execOptions);
+        } catch (error) {
+          removeLaunchFile(launchScriptPath);
+          removeLaunchFile(this._tokenPath);
+          reject(error);
+          return;
+        }
 
         const deadline = { value: Date.now() + SERVER_LAUNCH_TIMEOUT };
 
@@ -1810,7 +1825,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
 
-    log.debug('~ createFreeServer', opts);
+    log.debug(
+      '~ createFreeServer',
+      opts?.token ? { ...opts, token: '<redacted>' } : opts
+    );
     item = this._createServer(opts);
     item.server.start().catch(error => {
       log.error('Failed to start server ~~', error);
@@ -1834,7 +1852,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     isWanted: () => boolean = () => true
   ): Promise<JupyterServerFactory.IFactoryItem> {
     let item: JupyterServerFactory.IFactoryItem;
-    log.info('~ createServer', opts);
+    log.info(
+      '~ createServer',
+      opts?.token ? { ...opts, token: '<redacted>' } : opts
+    );
 
     const unused = await this._findUnusedServer(opts);
     // Nothing may wait between the last check and "used", or two launches that

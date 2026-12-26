@@ -142,12 +142,27 @@ Function ${UN}EnvVarUpdate
     Goto EnvVarUpdate_Restore_Vars
   ${EndIf}
 
-  ; If ReadRegStr flagged an error with a non-empty string, the value exceeded
-  ; NSIS_MAX_STRLEN and was truncated; abort instead of overwriting PATH.
+  ; NSIS ReadRegStr returns an empty string with the error flag set both when
+  ; the value is missing and when it exceeds NSIS_MAX_STRLEN. Check via Win32
+  ; whether the key/value actually does not exist (ERROR_FILE_NOT_FOUND = 2)
+  ; before treating it as empty; otherwise abort so an oversized or unreadable
+  ; PATH is never overwritten.
   ${If} ${Errors}
-  ${AndIf} $5 != ""
-    DetailPrint "ERROR: $1 exceeds NSIS string limit; leaving unchanged"
-    Goto EnvVarUpdate_Restore_Vars
+    StrCpy $8 0
+    ${If} $3 == HKLM
+      System::Call 'ADVAPI32::RegOpenKeyExW(p 0x80000002, w "SYSTEM\CurrentControlSet\Control\Session Manager\Environment", i 0, i 0x0001, *p .r8)i.r9'
+    ${Else}
+      System::Call 'ADVAPI32::RegOpenKeyExW(p 0x80000001, w "Environment", i 0, i 0x0001, *p .r8)i.r9'
+    ${EndIf}
+    ${If} $9 == 0
+      System::Call 'ADVAPI32::RegQueryValueExW(p r8, w r1, p 0, p 0, p 0, p 0)i.r9'
+      System::Call 'ADVAPI32::RegCloseKey(p r8)'
+    ${EndIf}
+    ${If} $9 != 2
+      SetErrors
+      DetailPrint "ERROR: $1 could not be read safely (code $9); leaving unchanged"
+      Goto EnvVarUpdate_Restore_Vars
+    ${EndIf}
   ${EndIf}
   ClearErrors
  
@@ -376,7 +391,8 @@ FunctionEnd
 !macroend
 
 ; Returns "1" on the stack if the given path or command refers to a legacy
-; shared root install folder (C:\ScigetApp or C:\NeurodeskApp), else "0".
+; shared root install folder (C:\ScigetApp, C:\NeurodeskApp, or C:\JupyterLab),
+; else "0".
 Function IsLegacyInstallPath
   Exch $R0
   Push $R1
@@ -434,6 +450,21 @@ Function IsLegacyInstallPath
     ${EndIf}
   ${EndIf}
 
+  ; Check C:\JupyterLab (12 chars; written to HKCU by v0.1.0-v1.8.0).
+  ${If} $R2 == "0"
+    StrCpy $R1 $R0 12
+    ${If} $R1 == "C:\JupyterLab"
+      StrCpy $R1 $R0 1 12
+      ${If} $R1 == ""
+      ${OrIf} $R1 == "\"
+      ${OrIf} $R1 == '"'
+      ${OrIf} $R1 == " "
+      ${OrIf} $R1 == "$\t"
+        StrCpy $R2 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
   StrCpy $R0 $R2
   Pop $R2
   Pop $R1
@@ -464,14 +495,17 @@ FunctionEnd
     Pop $1
 
     StrCpy $INSTDIR "$0\${APP_FILENAME}"
+    ; Move working directory out of any legacy /D= folder before running tools.
+    SetOutPath "$TEMP"
   ${EndIf}
   Pop $0
 !macroend
 
 ; Runs inside the install section (after license approval) right before
 ; KeepShortcuts and uninstallOldVersion. Clears legacy shared-folder registry
-; entries so uninstallOldVersion never executes an uninstaller from
-; C:\ScigetApp or C:\NeurodeskApp, and shortcuts are recreated for $INSTDIR.
+; entries and verifies no legacy UninstallString remains so uninstallOldVersion
+; never executes an uninstaller from C:\ScigetApp, C:\NeurodeskApp, or
+; C:\JupyterLab, and shortcuts are recreated for $INSTDIR.
 !macro customCheckAppRunning
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
@@ -512,6 +546,31 @@ FunctionEnd
       DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
     ${EndIf}
   !endif
+
+  ; Verify deletion succeeded; abort if any legacy UninstallString remains.
+  ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  Push $0
+  Call IsLegacyInstallPath
+  Pop $1
+  ${If} $1 == "1"
+    MessageBox MB_OK|MB_ICONSTOP "Could not clear the legacy uninstaller registration. Installation stopped so the old uninstaller will not be run." /SD IDOK
+    DetailPrint "ERROR: Legacy UninstallString could not be removed; aborting."
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+    Push $0
+    Call IsLegacyInstallPath
+    Pop $1
+    ${If} $1 == "1"
+      MessageBox MB_OK|MB_ICONSTOP "Could not clear the legacy uninstaller registration. Installation stopped so the old uninstaller will not be run." /SD IDOK
+      DetailPrint "ERROR: Legacy UninstallString (key 2) could not be removed; aborting."
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  !endif
 !macroend
 
 !macro RemoveLegacyShortcut LINK_PATH KEEP_PATH
@@ -545,6 +604,10 @@ FunctionEnd
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\NeurodeskApp\"
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp$\"'
 	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp\$\"'
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\JupyterLab\"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab$\"'
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\JupyterLab\$\"'
 
 	${EnvVarUpdate} $0 "PATH" "A" "HKCU" "$INSTDIR"
 

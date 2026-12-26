@@ -36,7 +36,11 @@ import {
 } from '../config/settings';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
-import { generateLaunchScript, JupyterServer } from '../server';
+import {
+  generateLaunchScript,
+  JupyterServer,
+  JupyterServerFactory
+} from '../server';
 
 const getUserSetting = userSettings.getValue;
 const onUnix = process.platform === 'win32' ? describe.skip : describe;
@@ -236,6 +240,51 @@ onUnix('the token of a desktop', () => {
       expect(text).not.toContain(secret);
     }
   );
+
+  it('is deleted if writing the launch script fails after writing the token', async () => {
+    const tmpRoot = path.join(home, 'tmp');
+    const fsMod = require('fs');
+    const realWrite = fsMod.writeFileSync;
+    jest.spyOn(fsMod, 'writeFileSync').mockImplementation((...args: any[]) => {
+      if (String(args[0]).endsWith('launch.sh')) {
+        throw new Error('ENOSPC');
+      }
+      return realWrite.apply(fsMod, args);
+    });
+    await expect(createServer('tinyrange').server.start()).rejects.toThrow(
+      'ENOSPC'
+    );
+    const launchDirs = fs.readdirSync(tmpRoot);
+    expect(launchDirs.length).toBe(1);
+    expect(fs.readdirSync(path.join(tmpRoot, launchDirs[0]))).toEqual([]);
+  });
+
+  it('is deleted if execFile throws synchronously', async () => {
+    const tmpRoot = path.join(home, 'tmp');
+    (execFile as any).mockImplementationOnce(() => {
+      throw new Error('EAGAIN');
+    });
+    await expect(createServer('tinyrange').server.start()).rejects.toThrow(
+      'EAGAIN'
+    );
+    const launchDirs = fs.readdirSync(tmpRoot);
+    expect(launchDirs.length).toBe(1);
+    expect(fs.readdirSync(path.join(tmpRoot, launchDirs[0]))).toEqual([]);
+  });
+
+  it('does not log a token passed in createServer options', async () => {
+    const { logged } = createServer('docker');
+    const secret = 'secret-from-opts-99887766';
+    const factory = new JupyterServerFactory();
+    const item = await factory.createServer({
+      workingDirectory: home,
+      containerConfigName: 'neurodesk',
+      port: (jupyter.address() as AddressInfo).port,
+      token: `jlab:srvr:${secret}`
+    });
+    await item.server.start();
+    expect(logged.join('\n')).not.toContain(secret);
+  });
 });
 
 describe('TinyRange token handoff on Windows', () => {
