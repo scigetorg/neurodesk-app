@@ -20,7 +20,7 @@ function makeContext(
   return {
     port: '9999',
     serverPort: '8888',
-    launchDir: '/tmp/sciget_appX',
+    tokenDir: '/tmp/sciget_appX',
     cvmfsDisable: 'false',
     tinyrangePath: '/usr/local/bin/tinyrange',
     buildDir: '~/neurodesktop-storage/build',

@@ -44,7 +44,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    launchDirectory: '/tmp/sciget_appX',
+    tokenDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2204',
@@ -680,22 +680,22 @@ describe('generateLaunchScript', () => {
     });
 
     it('mounts a launch folder with any name for TinyRange', () => {
-      const launch = (platform: string, launchDirectory: string) =>
+      const launch = (platform: string, tokenDirectory: string) =>
         generateLaunchScript(
           baseParams({
             engineType: EngineType.TinyRange,
             platform,
-            launchDirectory
+            tokenDirectory
           })
         );
       expect(launch('linux', "/tmp/it's $x y")).toContain(
-        '--mount "/tmp/it\'s \\$x y":/run/sciget-launch '
+        '--mount "/tmp/it\'s \\$x y":/run/sciget-token '
       );
       expect(launch('win32', 'C:\\Users\\A B\\Temp\\x')).toContain(
-        '--mount "C://Users//A B//Temp//x":/run/sciget-launch '
+        '--mount "C://Users//A B//Temp//x":/run/sciget-token '
       );
       expect(launch('win32', 'C:\\Users\\A!\\x')).toContain(
-        '--mount "C://Users//A^!//x":/run/sciget-launch '
+        '--mount "C://Users//A^!//x":/run/sciget-token '
       );
     });
 

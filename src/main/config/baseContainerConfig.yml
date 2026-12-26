@@ -55,6 +55,8 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        # Private per-container runtime folder, not copied from the image.
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -65,6 +67,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700,notmpcopyup'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
         - '-v {volume_mount}:/home/jovyan'
@@ -77,6 +80,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID=1000 -e NB_GID=1000 -v {storageDir}:/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
@@ -86,6 +90,7 @@ launchArgs:
       args:
         - '{base_cmd}'
         - '{commonLaunchArgs}'
+        - '--tmpfs /etc/munge:mode=0700'
         - '-p 127.0.0.1:{port}:{containerPort}'
         - '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -v {storageDir}:/{storageMount}'
         - '--mount source={volume_mount},target=/home/jovyan --mac-address={macAddress}'
@@ -140,8 +145,8 @@ conditionalRunArgs:
 # TinyRange takes no variable without its value, and it saves these commands in
 # its build folder. So the desktop reads the token from a private file.
 tinyrangePrelude:
-  windows: '--mount {launchDir}:/run/sciget-launch -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "read JUPYTER_TOKEN < /run/sciget-launch/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse;'
-  unix: '--mount {launchDir}:/run/sciget-launch -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "read JUPYTER_TOKEN < /run/sciget-launch/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse; chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;'
+  windows: '--mount {tokenDir}:/run/sciget-token -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -E "read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse;'
+  unix: '--mount {tokenDir}:/run/sciget-token -e NEURODESKTOP_VERSION={tag} -e CVMFS_DISABLE={cvmfsDisable} -e GRANT_SUDO=yes -e NEURODESKTOP_CVMFS_STARTUP_MODE=eager -e NEURODESK_STORAGE_MOUNT={storageMount} -e NB_UID="$(id -u)" -e NB_GID="$(id -g)" -E "read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN; chmod 777 /dev/fuse; chown -hR "$(id -u)":"$(id -g)" /home/jovyan 2>/dev/null;'
 
 # Default server launch arguments (skipped when overrideDefaultServerArgs is set)
 # For Docker/Podman, {serverPort} resolves to {containerPort} (8888).

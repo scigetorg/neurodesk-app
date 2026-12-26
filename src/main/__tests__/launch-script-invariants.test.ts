@@ -44,7 +44,7 @@ function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
     parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
     engineType: EngineType.Docker,
     port: 8888,
-    launchDirectory: '/tmp/sciget_appX',
+    tokenDirectory: '/tmp/sciget_appX',
     platform,
     cvmfsMode: 'false',
     osVersion: '2404',
@@ -106,7 +106,8 @@ describe('launch script invariants', () => {
       ' --cgroups=',
       ' --user=',
       ' --mac-address',
-      ' --security-opt'
+      ' --security-opt',
+      ' --tmpfs '
     ];
 
     const cases: Array<[string, EngineType]> = [];
@@ -233,7 +234,7 @@ describe('launch script invariants', () => {
         );
         expect(script).toContain(
           engineType === EngineType.TinyRange
-            ? 'read JUPYTER_TOKEN < /run/sciget-launch/token; export JUPYTER_TOKEN;'
+            ? 'read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN;'
             : '-e JUPYTER_TOKEN '
         );
         expect(script).not.toContain('--ServerApp.token');
@@ -246,6 +247,29 @@ describe('launch script invariants', () => {
         );
       }
     });
+
+    it.each(PLATFORMS)(
+      'mounts a fresh private /etc/munge tmpfs for Docker and Podman on %s',
+      platform => {
+        const dockerScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Docker })
+        );
+        expect(dockerScript).toContain('--tmpfs /etc/munge:mode=0700 ');
+        expect(dockerScript).not.toContain('notmpcopyup');
+
+        const podmanScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.Podman })
+        );
+        expect(podmanScript).toContain(
+          '--tmpfs /etc/munge:mode=0700,notmpcopyup '
+        );
+
+        const tinyrangeScript = generateLaunchScript(
+          baseParams({ platform, engineType: EngineType.TinyRange })
+        );
+        expect(tinyrangeScript).not.toContain('--tmpfs');
+      }
+    );
   });
 
   // ── Cross-engine env parity ──

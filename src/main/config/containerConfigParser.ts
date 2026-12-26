@@ -14,7 +14,7 @@ export interface VariableContext {
   tinyrangePath: string;
   containerName?: string;
   /** Folder with the token file, for TinyRange. */
-  launchDir?: string;
+  tokenDir?: string;
   buildDir?: string;
   storageDir?: string;
   additionalDir?: string;
@@ -186,7 +186,7 @@ export class ContainerConfigParser {
       '{tag}': this.version,
       '{cvmfsDisable}': context.cvmfsDisable,
       '{tinyrangePath}': context.tinyrangePath,
-      '{launchDir}': context.launchDir || '',
+      '{tokenDir}': context.tokenDir || '',
       '{buildDir}': context.buildDir || '',
       '{storageDir}': context.storageDir || '',
       '{storageMount}': this.getDefaultStorageMount(),

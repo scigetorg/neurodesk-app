@@ -37,13 +37,16 @@
  
 ; ---- Fix for conflict if StrFunc.nsh is already includes in main file -----------------------
 !macro _IncludeStrFunction StrFuncName
-  !ifndef ${StrFuncName}_INCLUDED
-    ${${StrFuncName}}
+  !ifdef BUILD_UNINSTALLER
+    !ifndef Un${StrFuncName}_INCLUDED
+      ${Un${StrFuncName}}
+    !endif
+    !define un.${StrFuncName} "${Un${StrFuncName}}"
+  !else
+    !ifndef ${StrFuncName}_INCLUDED
+      ${${StrFuncName}}
+    !endif
   !endif
-  !ifndef Un${StrFuncName}_INCLUDED
-    ${Un${StrFuncName}}
-  !endif
-  !define un.${StrFuncName} "${Un${StrFuncName}}"
 !macroend
  
 !insertmacro _IncludeStrFunction StrTok
@@ -128,6 +131,7 @@ Function ${UN}EnvVarUpdate
     Goto EnvVarUpdate_Restore_Vars
   ${EndIf}
  
+  ClearErrors
   ${If} $3 == HKLM
     ReadRegStr $5 ${hklm_all_users} $1     ; Get EnvVarName from all users into $5
   ${ElseIf} $3 == HKCU
@@ -137,6 +141,15 @@ Function ${UN}EnvVarUpdate
     DetailPrint 'ERROR: Action is [$3] but must be "HKLM" or HKCU"'
     Goto EnvVarUpdate_Restore_Vars
   ${EndIf}
+
+  ; If ReadRegStr flagged an error with a non-empty string, the value exceeded
+  ; NSIS_MAX_STRLEN and was truncated; abort instead of overwriting PATH.
+  ${If} ${Errors}
+  ${AndIf} $5 != ""
+    DetailPrint "ERROR: $1 exceeds NSIS string limit; leaving unchanged"
+    Goto EnvVarUpdate_Restore_Vars
+  ${EndIf}
+  ClearErrors
  
   ; Check for empty PathString
   ${If} $4 == ""
@@ -257,6 +270,15 @@ Function ${UN}EnvVarUpdate
         DetailPrint "$1 was empty and has been updated with the target"
       ${EndIf}
     ${ElseIf} $2 == "A"                    ;  If Append (and EnvVar is not empty),
+      StrLen $7 $0
+      StrLen $8 $4
+      IntOp $7 $7 + $8
+      IntOp $7 $7 + 2
+      ${If} $7 > ${NSIS_MAX_STRLEN}
+        SetErrors
+        DetailPrint "ERROR: updated $1 would exceed NSIS string limit; leaving unchanged"
+        Goto EnvVarUpdate_Restore_Vars
+      ${EndIf}
       StrCpy $0 $0;$4                      ;     append PathString
       ${If} $6 == 1
         DetailPrint "appended to $1"
@@ -264,6 +286,15 @@ Function ${UN}EnvVarUpdate
         DetailPrint "Target was appended to $1"
       ${EndIf}
     ${Else}                                ;  If Prepend (and EnvVar is not empty),
+      StrLen $7 $0
+      StrLen $8 $4
+      IntOp $7 $7 + $8
+      IntOp $7 $7 + 2
+      ${If} $7 > ${NSIS_MAX_STRLEN}
+        SetErrors
+        DetailPrint "ERROR: updated $1 would exceed NSIS string limit; leaving unchanged"
+        Goto EnvVarUpdate_Restore_Vars
+      ${EndIf}
       StrCpy $0 $4;$0                      ;     prepend PathString
       ${If} $6 == 1
         DetailPrint "prepended to $1"
@@ -282,6 +313,12 @@ Function ${UN}EnvVarUpdate
     ${EndIf}
   ${EndIf}
  
+  ; Do not rewrite or broadcast if Action = Remove found nothing to remove
+  ${If} $2 == "R"
+  ${AndIf} $6 == 0
+    Goto EnvVarUpdate_Restore_Vars
+  ${EndIf}
+
   ; Step 5:  Update the registry at RegLoc with the updated EnvVar and announce the change
   ;
   ClearErrors
@@ -292,7 +329,7 @@ Function ${UN}EnvVarUpdate
   ${EndIf}
  
   IfErrors 0 +4
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Could not write updated $1 to $3"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Could not write updated $1 to $3" /SD IDOK
     DetailPrint "Could not write updated $1 to $3"
     Goto EnvVarUpdate_Restore_Vars
  
@@ -319,8 +356,11 @@ Function ${UN}EnvVarUpdate
 FunctionEnd
  
 !macroend   ; EnvVarUpdate UN
-!insertmacro EnvVarUpdate ""
-!insertmacro EnvVarUpdate "un."
+!ifdef BUILD_UNINSTALLER
+  !insertmacro EnvVarUpdate "un."
+!else
+  !insertmacro EnvVarUpdate ""
+!endif
 ;----------------------------------- EnvVarUpdate end----------------------------------------
  
 !verbose pop
@@ -329,21 +369,202 @@ FunctionEnd
 
 ;--- ScigetApp Custom Install Configuration ---
 
-!macro preInit
-	SetRegView 64
-	WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "C:\ScigetApp"
-	WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "C:\ScigetApp"
+!ifndef BUILD_UNINSTALLER
+!macro customHeader
+  !include "getProcessInfo.nsh"
+  Var pid
 !macroend
 
+; Returns "1" on the stack if the given path or command refers to a legacy
+; shared root install folder (C:\ScigetApp or C:\NeurodeskApp), else "0".
+Function IsLegacyInstallPath
+  Exch $R0
+  Push $R1
+  Push $R2
+
+  ; Trim leading spaces/tabs and an optional opening quote.
+  ${Do}
+    StrCpy $R1 $R0 1
+    ${If} $R1 == " "
+    ${OrIf} $R1 == "$\t"
+      StrCpy $R0 $R0 "" 1
+    ${Else}
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
+  StrCpy $R1 $R0 1
+  ${If} $R1 == '"'
+    StrCpy $R0 $R0 "" 1
+  ${EndIf}
+
+  ; Normalize forward slashes and strip an optional \\?\ prefix.
+  ${StrRep} $R0 $R0 "/" "\"
+  StrCpy $R1 $R0 4
+  ${If} $R1 == "\\?\"
+    StrCpy $R0 $R0 "" 4
+  ${EndIf}
+
+  StrCpy $R2 "0"
+
+  ; Check C:\ScigetApp (12 chars; NSIS == is case-insensitive).
+  StrCpy $R1 $R0 12
+  ${If} $R1 == "C:\ScigetApp"
+    StrCpy $R1 $R0 1 12
+    ${If} $R1 == ""
+    ${OrIf} $R1 == "\"
+    ${OrIf} $R1 == '"'
+    ${OrIf} $R1 == " "
+    ${OrIf} $R1 == "$\t"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+
+  ; Check C:\NeurodeskApp (15 chars).
+  ${If} $R2 == "0"
+    StrCpy $R1 $R0 15
+    ${If} $R1 == "C:\NeurodeskApp"
+      StrCpy $R1 $R0 1 15
+      ${If} $R1 == ""
+      ${OrIf} $R1 == "\"
+      ${OrIf} $R1 == '"'
+      ${OrIf} $R1 == " "
+      ${OrIf} $R1 == "$\t"
+        StrCpy $R2 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  StrCpy $R0 $R2
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
+; Redirects $INSTDIR in memory if a previous install (or /D=) pointed at a
+; legacy shared root folder. Makes no registry changes before license approval.
+!macro customInit
+  Push $0
+  Push $INSTDIR
+  Call IsLegacyInstallPath
+  Pop $0
+  ${If} $0 == "1"
+    StrCpy $0 "$LocalAppData\Programs"
+
+    Push $1
+    Push $2
+    StrCpy $2 0
+    System::Call 'SHELL32::SHGetKnownFolderPath(g "${FOLDERID_UserProgramFiles}", i ${KF_FLAG_CREATE}, p 0, *p .r2)i.r1'
+    ${If} $1 == 0
+      System::Call 'KERNEL32::lstrcpynW(w .r0, p r2, i ${NSIS_MAX_STRLEN})p'
+    ${EndIf}
+    ${If} $2 != 0
+      System::Call 'OLE32::CoTaskMemFree(p r2)'
+    ${EndIf}
+    Pop $2
+    Pop $1
+
+    StrCpy $INSTDIR "$0\${APP_FILENAME}"
+  ${EndIf}
+  Pop $0
+!macroend
+
+; Runs inside the install section (after license approval) right before
+; KeepShortcuts and uninstallOldVersion. Clears legacy shared-folder registry
+; entries so uninstallOldVersion never executes an uninstaller from
+; C:\ScigetApp or C:\NeurodeskApp, and shortcuts are recreated for $INSTDIR.
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+
+  ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  Push $0
+  Call IsLegacyInstallPath
+  Pop $1
+  ${If} $1 == "1"
+    DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+    DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
+    !ifdef UNINSTALL_REGISTRY_KEY_2
+      DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+      DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
+    !endif
+  ${EndIf}
+
+  ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  Push $0
+  Call IsLegacyInstallPath
+  Pop $1
+  ${If} $1 == "1"
+    DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+    DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" "QuietUninstallString"
+  ${EndIf}
+
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+    Push $0
+    Call IsLegacyInstallPath
+    Pop $1
+    ${If} $1 == "1"
+      DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "KeepShortcuts"
+      DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "UninstallString"
+      DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY_2}" "QuietUninstallString"
+    ${EndIf}
+  !endif
+!macroend
+
+!macro RemoveLegacyShortcut LINK_PATH KEEP_PATH
+  ${If} "${LINK_PATH}" != ""
+  ${AndIf} "${LINK_PATH}" != "${KEEP_PATH}"
+  ${AndIf} ${FileExists} "${LINK_PATH}"
+    WinShell::UninstShortcut "${LINK_PATH}"
+    Delete "${LINK_PATH}"
+  ${EndIf}
+!macroend
+
+!macro RemoveLegacyFileHandler SUBKEY
+  ReadRegStr $0 HKCU "${SUBKEY}\shell\open\command" ""
+  Push $0
+  Call IsLegacyInstallPath
+  Pop $1
+  ${If} $1 == "1"
+    DeleteRegKey HKCU "${SUBKEY}"
+  ${EndIf}
+!macroend
+!endif
+
 !macro customInstall
+	; Remove legacy shared install directories from the user's PATH without
+	; deleting the directories themselves (they may hold user files or links).
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\ScigetApp"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\ScigetApp\"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\ScigetApp$\"'
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\ScigetApp\$\"'
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\NeurodeskApp"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\NeurodeskApp\"
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp$\"'
+	${EnvVarUpdate} $0 "PATH" "R" "HKCU" '$\"C:\NeurodeskApp\$\"'
+
 	${EnvVarUpdate} $0 "PATH" "A" "HKCU" "$INSTDIR"
 
-	; --- Transition: clean up a previous NeurodeskApp install if it exists ---
-	; Previous releases installed to C:\NeurodeskApp. Remove it so
-	; files are not duplicated across two directories.
-	IfFileExists "C:\NeurodeskApp\NeurodeskApp.exe" 0 +3
-		RMDir /r "C:\NeurodeskApp"
-		${EnvVarUpdate} $0 "PATH" "R" "HKCU" "C:\NeurodeskApp"
+	; Remove stale per-user shortcuts that could still launch the old copy.
+	!insertmacro RemoveLegacyShortcut "$oldDesktopLink" "$newDesktopLink"
+	!insertmacro RemoveLegacyShortcut "$oldStartMenuLink" "$newStartMenuLink"
+	!insertmacro RemoveLegacyShortcut "$DESKTOP\NeurodeskApp.lnk" "$newDesktopLink"
+	!insertmacro RemoveLegacyShortcut "$SMPROGRAMS\NeurodeskApp.lnk" "$newStartMenuLink"
+	!insertmacro RemoveLegacyShortcut "$SMPROGRAMS\NeurodeskApp\NeurodeskApp.lnk" "$newStartMenuLink"
+	RMDir "$SMPROGRAMS\NeurodeskApp"
+	!insertmacro RemoveLegacyShortcut "$DESKTOP\ScigetApp.lnk" "$newDesktopLink"
+	!insertmacro RemoveLegacyShortcut "$SMPROGRAMS\ScigetApp.lnk" "$newStartMenuLink"
+
+	; Clean up per-user Open With / legacy ProgID handlers pointing to old folders.
+	!insertmacro RemoveLegacyFileHandler "Software\Classes\Applications\ScigetApp.exe"
+	!insertmacro RemoveLegacyFileHandler "Software\Classes\Applications\NeurodeskApp.exe"
+	!insertmacro RemoveLegacyFileHandler "Software\Classes\NeurodeskApp.ipynb"
+	!insertmacro RemoveLegacyFileHandler "Software\Classes\ScigetApp.ipynb"
+
+	!insertmacro UPDATEFILEASSOC
 !macroend
 
 !macro customUnInstall

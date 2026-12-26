@@ -74,16 +74,15 @@ function waitForDeadline(deadline: { value: number }): Promise<boolean> {
 const TOKEN_FILE = 'token';
 
 /** Only this user can open the folder. */
-function createLaunchFolder(isTinyRange: boolean): string {
-  const folder = os.tmpdir();
-  // TinyRange can't mount a path with a colon, except after a drive letter.
-  const isMountable =
-    !isTinyRange || process.platform === 'win32' || !folder.includes(':');
-  return fs.mkdtempSync(path.join(isMountable ? folder : '/tmp', 'sciget_app'));
+function createLaunchFolder(parent = os.tmpdir()): string {
+  return fs.mkdtempSync(path.join(parent, 'sciget_app'));
 }
 
 /** A file that can't be deleted must not end a desktop that has started. */
 function removeLaunchFile(file: string): void {
+  if (!file) {
+    return;
+  }
   try {
     fs.rmSync(file, { force: true });
   } catch (error) {
@@ -149,7 +148,7 @@ export interface ILaunchScriptParams {
   platform: string;
   port: number;
   /** Folder with the token file that the TinyRange desktop reads. */
-  launchDirectory?: string;
+  tokenDirectory?: string;
   cvmfsMode: string;
   /** Host OS version (Ubuntu YYMM); empty when unknown. */
   osVersion: string;
@@ -372,7 +371,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
     engineType,
     platform,
     port,
-    launchDirectory = '',
+    tokenDirectory = '',
     cvmfsMode,
     osVersion,
     tinyrangePath,
@@ -407,15 +406,10 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const storageDir = isWin
     ? resolvedStorageDirectory.replace(/\\/g, '//')
     : resolvedStorageDirectory;
-  // Only the default server arguments of TinyRange mount it.
-  const usedLaunchDirectory =
-    isTinyRange && !overrideDefaultServerArgs ? launchDirectory : '';
-  const launchDir = isWin
-    ? usedLaunchDirectory.replace(/\\/g, '//')
-    : usedLaunchDirectory;
+  const tokenDir = isWin ? tokenDirectory.replace(/\\/g, '//') : tokenDirectory;
   const hasDelayedExpansion =
     !isTinyRange ||
-    `${tinyrangePath}${launchDir}${storageDir}${additionalDirectory}`.includes(
+    `${tinyrangePath}${tokenDir}${storageDir}${additionalDirectory}`.includes(
       '!'
     );
   const escape = (text: string) =>
@@ -445,7 +439,7 @@ export function generateLaunchScript(params: ILaunchScriptParams): string {
   const context: VariableContext = {
     port: strPort,
     serverPort,
-    launchDir: quoteIfNeeded(launchDir),
+    tokenDir: quoteIfNeeded(tokenDir),
     cvmfsDisable: cvmfsMode,
     tinyrangePath: quoteIfNeeded(tinyrangePath),
     containerName,
@@ -896,6 +890,8 @@ function createLaunchScript(
   imageVersion?: string
 ): {
   scriptPath: string;
+  /** Empty if the desktop reads no token file. */
+  tokenPath: string;
   scriptEnv: Record<string, string>;
   containerName: string;
   notices: string[];
@@ -1016,11 +1012,17 @@ function createLaunchScript(
     `Additional directory diagnostics: raw="${serverInfo.serverArgs}" resolved="${additionalDirectory}" fsType="${additionalDirFsType}" isNfs=${isNfsAdditionalDirectory}`
   );
 
-  const launchDirectory = createLaunchFolder(isTinyRange);
-  if (isTinyRange) {
-    fs.writeFileSync(path.join(launchDirectory, TOKEN_FILE), `${token}\n`, {
-      mode: 0o600
-    });
+  const launchDirectory = createLaunchFolder();
+  let tokenPath = '';
+  // Only the default server arguments of TinyRange read the file.
+  if (isTinyRange && !serverInfo.overrideDefaultServerArgs) {
+    // TinyRange can't mount a path with a colon, except after a drive letter.
+    const isMountable = isWin || !launchDirectory.includes(':');
+    tokenPath = path.join(
+      isMountable ? launchDirectory : createLaunchFolder('/tmp'),
+      TOKEN_FILE
+    );
+    fs.writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
   }
 
   const script = generateLaunchScript({
@@ -1028,7 +1030,7 @@ function createLaunchScript(
     engineType,
     platform: process.platform,
     port,
-    launchDirectory,
+    tokenDirectory: tokenPath && path.dirname(tokenPath),
     cvmfsMode: serverInfo.cvmfsMode.toString(),
     osVersion: getHostOsVersion(),
     tinyrangePath: resolveTinyrangePath(isWin),
@@ -1051,7 +1053,13 @@ function createLaunchScript(
     fs.chmodSync(scriptPath, 0o700);
   }
 
-  return { scriptPath, scriptEnv: file.env, containerName, notices };
+  return {
+    scriptPath,
+    tokenPath,
+    scriptEnv: file.env,
+    containerName,
+    notices
+  };
 }
 
 async function checkIfUrlExists(url: URL): Promise<boolean> {
@@ -1140,9 +1148,12 @@ export class JupyterServer {
       return this._startServer;
     }
     let started = false;
-    // The desktop prints its link with the token.
-    const hideToken = (text: string) =>
-      text.split(this._info.token).join('<token>');
+    // The desktop prints its link with the token. The prefix is no secret, and
+    // a link can have it in another form ("jlab%3Asrvr%3A").
+    const hideToken = (text: string) => {
+      const secret = this._info.token.replace(SERVER_TOKEN_PREFIX, '');
+      return secret ? text.split(secret).join('<token>') : text;
+    };
     let stderrChunks: string[] = [];
     let stdoutChunks: string[] = [];
 
@@ -1195,6 +1206,7 @@ export class JupyterServer {
         try {
           ({
             scriptPath: launchScriptPath,
+            tokenPath: this._tokenPath,
             scriptEnv,
             containerName,
             notices
@@ -1245,7 +1257,6 @@ export class JupyterServer {
         //   )}`
         // );
 
-        const tokenPath = path.join(path.dirname(launchScriptPath), TOKEN_FILE);
         this._nbServer = execFile(launchScriptPath, execOptions);
 
         const deadline = { value: Date.now() + SERVER_LAUNCH_TIMEOUT };
@@ -1258,7 +1269,7 @@ export class JupyterServer {
             if (up) {
               started = true;
               removeLaunchFile(launchScriptPath);
-              removeLaunchFile(tokenPath);
+              removeLaunchFile(this._tokenPath);
               log.debug('delete launchScriptPath', launchScriptPath);
               resolve(this._info);
             } else {
@@ -1344,7 +1355,7 @@ export class JupyterServer {
         });
 
         this._nbServer.on('exit', (code, signal) => {
-          removeLaunchFile(tokenPath);
+          removeLaunchFile(this._tokenPath);
           const _code: number | null = code;
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
@@ -1555,6 +1566,8 @@ export class JupyterServer {
   }
 
   private _cleanupListeners(): void {
+    // The "exit" listener can't delete it any more.
+    removeLaunchFile(this._tokenPath);
     this._nbServer.removeAllListeners();
     this._nbServer.stderr?.removeAllListeners();
     this._nbServer.stdout?.removeAllListeners();
@@ -1568,6 +1581,7 @@ export class JupyterServer {
    * The child process object for the Jupyter server
    */
   private _nbServer: ChildProcess;
+  private _tokenPath = '';
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;
   private _options: JupyterServer.IOptions;

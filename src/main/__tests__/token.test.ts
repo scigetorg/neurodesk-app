@@ -34,7 +34,9 @@ import {
   userSettings,
   WorkspaceSettings
 } from '../config/settings';
-import { JupyterServer } from '../server';
+import { ContainerConfigParser } from '../config/containerConfigParser';
+import { EngineType } from '../config/settings';
+import { generateLaunchScript, JupyterServer } from '../server';
 
 const getUserSetting = userSettings.getValue;
 const onUnix = process.platform === 'win32' ? describe.skip : describe;
@@ -64,10 +66,12 @@ onUnix('the token of a desktop', () => {
       jupyter.listen(0, '127.0.0.1', () => resolve())
     );
     (execFile as any).mockImplementation((file: string, options: any) => {
-      const tokenFile = path.join(path.dirname(file), 'token');
+      const script = fs.readFileSync(file, 'utf8');
+      const mount = /--mount (\S+):\/run\/sciget-token /.exec(script);
+      const tokenFile = path.join(mount?.[1] ?? path.dirname(file), 'token');
       launch = {
         file,
-        script: fs.readFileSync(file, 'utf8'),
+        script,
         env: options.env,
         token: fs.existsSync(tokenFile)
           ? fs.readFileSync(tokenFile, 'utf8')
@@ -93,10 +97,11 @@ onUnix('the token of a desktop', () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  function createServer(engine: string) {
+  function createServer(engine: string, isReplaced = false) {
     const values: { [key: string]: any } = {
       [SettingType.engineType]: engine,
       [SettingType.serverArgs]: '',
+      [SettingType.overrideDefaultServerArgs]: isReplaced,
       [SettingType.neurodesktopStorageDirectory]: '',
       [SettingType.serverEnvVars]: { JUPYTER_TOKEN: 'from-settings' }
     };
@@ -145,7 +150,7 @@ onUnix('the token of a desktop', () => {
       if (engine === 'tinyrange') {
         expect(launch.token).toBe(`${token}\n`);
         expect(launch.script).toContain(
-          `--mount ${path.dirname(launch.file)}:/run/sciget-launch `
+          `--mount ${path.dirname(launch.file)}:/run/sciget-token `
         );
       } else {
         expect(launch.token).toBe('');
@@ -158,11 +163,23 @@ onUnix('the token of a desktop', () => {
   it('is handed over also if the temporary folder has a colon', async () => {
     fs.mkdirSync(path.join(home, 'a:b'));
     (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'a:b'));
-    await createServer('tinyrange').server.start();
-    const folder = path.dirname(launch.file);
-    expect(folder).not.toContain(':');
-    expect(launch.script).toContain(`--mount ${folder}:/run/sciget-launch `);
-    fs.rmdirSync(folder);
+    const { token } = await createServer('tinyrange').server.start();
+    // The script stays, because /tmp may not allow programs.
+    expect(launch.file).toContain('a:b');
+    const folder = /--mount (\S+):\/run\/sciget-token /.exec(launch.script)[1];
+    try {
+      expect(folder).not.toContain(':');
+      expect(launch.token).toBe(`${token}\n`);
+      expect(fs.readdirSync(folder)).toEqual([]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('is in no file if the server arguments are replaced', async () => {
+    await createServer('tinyrange', true).server.start();
+    expect(launch.token).toBe('');
+    expect(launch.script).not.toContain('/run/sciget-token');
   });
 
   it('may stay behind without ending the desktop', async () => {
@@ -181,14 +198,18 @@ onUnix('the token of a desktop', () => {
     expect(logged.join()).toContain('Could not delete');
   });
 
-  it('is deleted when a start fails', async () => {
+  it.each([
+    ['its end', () => child.emit('exit', 1, null)],
+    ['an error', () => child.emit('error', new Error('EACCES'))],
+    ['a panic', () => child.stderr.emit('data', 'panic: x')]
+  ])('is deleted when a start fails (%s)', async (_name, fail) => {
     isUp = false;
     const failure = createServer('tinyrange').server.start();
     failure.catch(() => undefined);
     while (!launch) {
       await new Promise(resolve => setTimeout(resolve, 5));
     }
-    child.emit('exit', 1, null);
+    fail();
     await expect(failure).rejects.toThrow();
     expect(fs.readdirSync(path.dirname(launch.file))).toEqual(['launch.sh']);
   });
@@ -202,16 +223,49 @@ onUnix('the token of a desktop', () => {
       while (!launch) {
         await new Promise(resolve => setTimeout(resolve, 5));
       }
-      const link = `lab?token=${launch.env.JUPYTER_TOKEN}`;
+      const secret = launch.env.JUPYTER_TOKEN.split(':').pop();
+      const link = `jlab:srvr:${secret} jlab%3Asrvr%3A${secret}`;
       child.stdout.emit('data', `out ${link}`);
       child.stderr.emit('data', `panic: ${link}`);
       child.emit('exit', 1, null);
       const text = [await failure, ...logged, ...shown].join('\n');
       expect(shown).toEqual([
-        'out lab?token=<token>',
-        'panic: lab?token=<token>'
+        'out jlab:srvr:<token> jlab%3Asrvr%3A<token>',
+        'panic: jlab:srvr:<token> jlab%3Asrvr%3A<token>'
       ]);
-      expect(text).not.toContain(launch.env.JUPYTER_TOKEN);
+      expect(text).not.toContain(secret);
     }
   );
+});
+
+describe('TinyRange token handoff on Windows', () => {
+  it('mounts the token directory and reads the token inside the guest', () => {
+    const parser = new ContainerConfigParser(
+      path.join(__dirname, '../config/baseContainerConfig.yml'),
+      path.join(__dirname, '../../../container_installer/neurodesk.yml'),
+      '2024-01-01'
+    );
+    const script = generateLaunchScript({
+      parser,
+      engineType: EngineType.TinyRange,
+      port: 8888,
+      tokenDirectory: 'C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\sciget_1',
+      platform: 'win32',
+      cvmfsMode: 'false',
+      osVersion: '',
+      tinyrangePath:
+        'C:\\Users\\Alice Smith\\AppData\\Local\\Programs\\neurodeskapp\\resources\\app\\tinyrange\\tinyrange.exe',
+      storageDirectory: 'C:\\neurodesktop-storage',
+      additionalDirectory: '',
+      isNfsAdditionalDirectory: false,
+      overrideDefaultServerArgs: false
+    });
+    expect(script).toContain(
+      '--mount "C://Users//Alice Smith//AppData//Local//Temp//sciget_1":/run/sciget-token'
+    );
+    expect(script).toContain(
+      'read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN;'
+    );
+    expect(script).not.toContain('--ServerApp.token');
+  });
 });
