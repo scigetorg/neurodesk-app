@@ -140,7 +140,7 @@ jobs:
 
   publish:
     needs: [lint, package-info, check-release]
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -191,6 +191,22 @@ jobs:
           fi
 
 
+      - name: Check Windows SignPath signing configuration
+        id: signpath-config
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PUBLISHER_NAME: ${{ vars.SIGNPATH_PUBLISHER_NAME }}
+        run: |
+          if [[ -n "$SIGNPATH_API_TOKEN" && -n "$SIGNPATH_ORGANIZATION_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "publisher_name=${SIGNPATH_PUBLISHER_NAME:-SignPath Foundation}" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create Application Installer for Test
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false # disable code signing if not release asset
@@ -211,16 +227,90 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          SIGNPATH_ENABLED: ${{ steps.signpath-config.outputs.enabled }}
+          SIGNPATH_PUBLISHER_NAME: ${{ steps.signpath-config.outputs.publisher_name }}
         run: |
           if [[ -z "$POSTHOG_HOST" || -z "$POSTHOG_API_KEY" ]]; then
             echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
             exit 1
           fi
-          DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
+          if [[ "${{ matrix.cfg.platform }}" == "win" && "$SIGNPATH_ENABLED" == "true" ]]; then
+            yarn build
+            CSC_IDENTITY_AUTO_DISCOVERY=false DEBUG=electron-builder \
+              npx electron-builder --win --publish never \
+              --config.win.verifyUpdateCodeSignature=true \
+              --config.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"
+          else
+            DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
+          fi
         if: github.event_name != 'pull_request' && needs.check-release.outputs.release_exists == 'true'
 
+      - name: Upload unsigned Windows installer for SignPath
+        id: upload-unsigned-win
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true' && steps.signpath-config.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-windows-installer
+          path: dist/ScigetApp-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Submit Windows installer to SignPath Foundation
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true' && steps.signpath-config.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'neurodesk-app' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1200
+          output-artifact-directory: dist/signed
+
+      - name: Verify signed Windows installer and regenerate release metadata
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true' && steps.signpath-config.outputs.enabled == 'true'
+        shell: powershell
+        env:
+          SIGNPATH_PUBLISHER_NAME: ${{ steps.signpath-config.outputs.publisher_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signed = Get-ChildItem -Path 'dist/signed' -Filter 'ScigetApp-Setup.exe' -Recurse | Select-Object -First 1
+          if (-not $signed) {
+            throw 'SignPath did not produce dist/signed/**/ScigetApp-Setup.exe'
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed installer failed Authenticode verification: status=$($sig.Status) message=$($sig.StatusMessage)"
+          }
+          $subject = $sig.SignerCertificate.Subject
+          Write-Host "Verified Authenticode signature: Subject=$subject"
+          $expected = $env:SIGNPATH_PUBLISHER_NAME
+          if ($expected) {
+            if ($expected.Contains('=')) {
+              foreach ($part in ($expected -split ',')) {
+                $trimmed = $part.Trim()
+                if ($trimmed -and -not $subject.Contains($trimmed)) {
+                  throw "Unexpected Authenticode signer subject '$subject' (missing '$trimmed')"
+                }
+              }
+            } elseif (-not $subject.Contains("CN=$expected")) {
+              throw "Unexpected Authenticode signer subject '$subject' (expected CN=$expected)"
+            }
+          }
+          Copy-Item -LiteralPath $signed.FullName -Destination 'dist/ScigetApp-Setup.exe' -Force
+          node scripts/finalize-signed-windows-release.js `
+            --signed-exe dist/ScigetApp-Setup.exe `
+            --blockmap-output dist/ScigetApp-Setup.exe.blockmap `
+            --manifest-input dist/latest.yml `
+            --manifest-output dist/latest.release.yml `
+            --release-filename ScigetApp-Setup-Windows.exe
+          if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) {
+            exit 1
+          }
+
       - name: Rewrite Windows update manifest for release filenames
-        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true' && steps.signpath-config.outputs.enabled != 'true'
         run: |
           node scripts/rewrite-update-manifest.js \
             --input dist/latest.yml \
