@@ -454,7 +454,7 @@ onLinux('folders of a launch', () => {
         fs.mkdirSync(folder);
         await launch(engine, { storage: isQuoted ? `"${folder}"` : folder });
         expect(script).toContain(
-          `"${folder.replace(/\$/g, '\\$')}":/neurodesktop-storage`
+          `"${folder.replace(/[\\$]/g, '\\$&')}":/neurodesktop-storage`
         );
       }
     );
