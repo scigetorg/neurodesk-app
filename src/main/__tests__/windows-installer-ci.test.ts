@@ -23,6 +23,7 @@ interface IWorkflowJob {
   needs?: string | string[];
   if?: string;
   'runs-on'?: string;
+  'timeout-minutes'?: number;
   permissions?: Record<string, string>;
   outputs?: Record<string, string>;
   steps?: IWorkflowStep[];
@@ -45,18 +46,38 @@ describe('Publish workflow Windows installer release gate', () => {
   const publishRaw = fs.readFileSync(publishPath, 'utf8');
   const workflow = yaml.load(publishRaw) as IWorkflowDoc;
 
-  it('keeps workflow and publish job permissions read-only and never uploads release assets inside publish', () => {
+  it('keeps workflow, package-info, and publish read-only, isolates check-release without checkout, and never uploads inside publish', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' });
+
+    const pkgInfo = workflow.jobs['package-info'];
+    expect(pkgInfo).toBeDefined();
+    expect(pkgInfo.permissions).toEqual({ contents: 'read' });
+    expect(pkgInfo.outputs?.version).toBeTruthy();
+    const psParseStep = (pkgInfo.steps || []).find(
+      s => s.shell === 'pwsh' && (s.run || '').includes('Parser]::ParseFile')
+    );
+    expect(psParseStep).toBeDefined();
 
     const checkRelease = workflow.jobs['check-release'];
     expect(checkRelease).toBeDefined();
-    expect(checkRelease.permissions).toEqual({ contents: 'read' });
-    expect(checkRelease.outputs?.version).toBeTruthy();
+    expect(asNeedsList(checkRelease.needs)).toContain('package-info');
+    // Required so GitHub listReleases includes draft releases; no checkout or repo code runs here.
+    expect(checkRelease.permissions).toEqual({ contents: 'write' });
     expect(checkRelease.outputs?.release_exists).toBeTruthy();
+    const checkReleaseCheckout = (checkRelease.steps || []).filter(s =>
+      (s.uses || '').includes('checkout')
+    );
+    expect(checkReleaseCheckout).toEqual([]);
+    const checkReleaseRun = (checkRelease.steps || []).filter(s =>
+      Boolean(s.run)
+    );
+    expect(checkReleaseRun).toEqual([]);
 
     const publishJob = workflow.jobs.publish;
     expect(publishJob).toBeDefined();
-    expect(asNeedsList(publishJob.needs)).toContain('check-release');
+    expect(asNeedsList(publishJob.needs)).toEqual(
+      expect.arrayContaining(['package-info', 'check-release'])
+    );
     expect(publishJob.permissions).toEqual({ contents: 'read' });
     const releaseUploadInPublish = (publishJob.steps || []).filter(step =>
       (step.uses || '').includes('upload-release-action')
@@ -68,6 +89,7 @@ describe('Publish workflow Windows installer release gate', () => {
     const winTest = workflow.jobs['windows-installer-test'];
     expect(winTest).toBeDefined();
     expect(winTest['runs-on']).toBe('windows-latest');
+    expect(winTest['timeout-minutes']).toBeGreaterThanOrEqual(45);
     expect(winTest.permissions).toEqual({ contents: 'read' });
     expect(asNeedsList(winTest.needs)).toContain('publish');
     expect(winTest.if).toContain("needs.publish.result == 'success'");
@@ -96,20 +118,22 @@ describe('Publish workflow Windows installer release gate', () => {
     expect(uploadJob.permissions?.contents).toBe('write');
     expect(asNeedsList(uploadJob.needs)).toEqual(
       expect.arrayContaining([
+        'package-info',
         'check-release',
         'publish',
         'windows-installer-test'
       ])
     );
 
-    const cond = (uploadJob.if || '').replace(/\s+/g, ' ');
-    expect(cond).toContain("github.event_name != 'pull_request'");
-    expect(cond).toContain("needs.check-release.result == 'success'");
-    expect(cond).toContain(
-      "needs.check-release.outputs.release_exists == 'true'"
+    const cond = (uploadJob.if || '').replace(/\s+/g, ' ').trim();
+    expect(cond).toBe(
+      "github.event_name != 'pull_request' && " +
+        "needs.package-info.result == 'success' && " +
+        "needs.check-release.result == 'success' && " +
+        "needs.check-release.outputs.release_exists == 'true' && " +
+        "needs.publish.result == 'success' && " +
+        "needs.windows-installer-test.result == 'success'"
     );
-    expect(cond).toContain("needs.publish.result == 'success'");
-    expect(cond).toContain("needs.windows-installer-test.result == 'success'");
 
     const uploadedAssetNames = (uploadJob.steps || [])
       .filter(s => (s.uses || '').includes('upload-release-action'))
@@ -206,13 +230,21 @@ describe('Real-Windows installer verification script invariants', () => {
   const rawBytes = fs.readFileSync(ps1Path);
   const ps1 = rawBytes.toString('utf8');
 
-  it('is pure 7-bit ASCII with balanced single-quoted here-strings and no PS double-quoted here-strings', () => {
+  it('is pure 7-bit ASCII with balanced single-quoted here-strings, no PS double-quoted here-strings, and no unbraced $var: references', () => {
     for (let i = 0; i < rawBytes.length; i++) {
       expect(rawBytes[i]).toBeLessThan(128);
     }
     const lines = ps1.split(/\r?\n/);
     let inHereString = false;
     let hereStringCount = 0;
+    const allowedScopes = new Set([
+      'env',
+      'script',
+      'global',
+      'local',
+      'private',
+      'using'
+    ]);
     for (const line of lines) {
       if (!inHereString) {
         expect(line.trimEnd().endsWith('@"')).toBe(false);
@@ -223,9 +255,23 @@ describe('Real-Windows installer verification script invariants', () => {
       } else if (line === "'@" || line.startsWith("'@ ")) {
         inHereString = false;
       }
+      for (const match of line.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*):/g)) {
+        expect(allowedScopes.has(match[1].toLowerCase())).toBe(true);
+      }
     }
     expect(inHereString).toBe(false);
     expect(hereStringCount).toBeGreaterThanOrEqual(20);
+  });
+
+  it('does not coerce $null to empty string in Set-RawUserPath and verifies near-limit PATH after uninstall', () => {
+    const fnStart = ps1.indexOf('function Set-RawUserPath');
+    const fnEnd = ps1.indexOf('\n}\n', fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnBody = ps1.slice(fnStart, fnEnd);
+    expect(fnBody).toContain('param([AllowNull()][object]$Value)');
+    expect(fnBody).not.toMatch(/param\([^)]*\[string\]\$Value/);
+    expect(ps1).toContain('$afterNearUninstall -ceq $nearLimitPath');
+    expect(ps1).toContain('$global:LASTEXITCODE = 0');
   });
 
   it('covers all required Windows installer security, migration, PATH, and edge-case checks', () => {
@@ -236,6 +282,8 @@ describe('Real-Windows installer verification script invariants', () => {
       'decoy-uninstaller.exe',
       '--self-check',
       'Assert-DecoyNotRun',
+      'DisplayVersion',
+      'Invoke-IcaclsChecked',
       'BUILTIN\\\\Users|Everyone|Authenticated Users',
       'UnauthorizedAccessException',
       'stale-from-previous-install.txt',

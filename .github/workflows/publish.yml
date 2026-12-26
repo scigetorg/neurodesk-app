@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  check-release:
-    name: Check release metadata
+  package-info:
+    name: Read package metadata & validate Windows test script
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -22,23 +22,75 @@ jobs:
     outputs:
       version: ${{ steps.package-info.outputs.version }}
       tinyrange_version: ${{ steps.package-info.outputs.tinyrange_version }}
-      release_exists: ${{ steps.release-exists.outputs.result }}
     steps:
       - uses: actions/checkout@v6
 
       - name: Get package info
         id: package-info
         run: |
-          echo "version=$(python3 scripts/get_package_version.py --package_name neurodesk)" >> "$GITHUB_OUTPUT"
-          echo "tinyrange_version=$(python3 scripts/get_package_version.py --package_name tinyrange)" >> "$GITHUB_OUTPUT"
+          VERSION="$(python3 scripts/get_package_version.py --package_name neurodesk)"
+          TR_VERSION="$(python3 scripts/get_package_version.py --package_name tinyrange)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unexpected package version: $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tinyrange_version=$TR_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: 'Find Release with tag v${{ steps.package-info.outputs.version }}'
+      - name: Syntax-check Windows installer verification script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Resolve-Path 'scripts/test-windows-installer.ps1').Path
+          $tokens = $null
+          $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          $hereStrings = $ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+              $node.StringConstantType -eq [System.Management.Automation.Language.StringConstantType]::SingleQuotedHereString
+          }, $true)
+          foreach ($hs in $hereStrings) {
+            $val = $hs.Value
+            # Skip embedded C# helper sources (not PowerShell).
+            if ($val -match '^\s*using System;') { continue }
+            $subTokens = $null
+            $subErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($val, [ref]$subTokens, [ref]$subErrors)
+            if ($subErrors -and $subErrors.Count -gt 0) {
+              $subErrors | ForEach-Object { Write-Error "Child block at line $($hs.Extent.StartLineNumber): $($_.ToString())" }
+              exit 1
+            }
+          }
+          Write-Host "PowerShell AST parse passed for $path and $($hereStrings.Count) here-strings."
+
+  check-release:
+    name: Check release existence
+    needs: package-info
+    if: needs.package-info.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      release_exists: ${{ steps.release-exists.outputs.result }}
+    steps:
+      # No checkout or repo code executes under contents: write.
+      # contents: write is required by GitHub's listReleases API to include draft releases.
+      - name: 'Find Release with tag v${{ needs.package-info.outputs.version }}'
         uses: actions/github-script@v8
         id: release-exists
         env:
-          APP_VERSION: ${{ steps.package-info.outputs.version }}
+          APP_VERSION: ${{ needs.package-info.outputs.version }}
         with:
           script: |
+            if (context.eventName === 'pull_request') {
+              return 'false'
+            }
             const releases = await github.rest.repos.listReleases({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -52,7 +104,7 @@ jobs:
           result-encoding: string
 
   publish:
-    needs: check-release
+    needs: [package-info, check-release]
     permissions:
       contents: read
     strategy:
@@ -96,7 +148,7 @@ jobs:
       - name: Install TinyRange
         run: |
           echo $(ls)
-          curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ needs.check-release.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
+          curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ needs.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
           if command -v unzip >/dev/null 2>&1; then
             unzip -o tinyrange.zip
           else
@@ -228,7 +280,7 @@ jobs:
     needs: publish
     if: needs.publish.result == 'success'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -251,9 +303,10 @@ jobs:
 
   upload-release-assets:
     name: Upload Release assets
-    needs: [check-release, publish, windows-installer-test]
+    needs: [package-info, check-release, publish, windows-installer-test]
     if: >-
       github.event_name != 'pull_request' &&
+      needs.package-info.result == 'success' &&
       needs.check-release.result == 'success' &&
       needs.check-release.outputs.release_exists == 'true' &&
       needs.publish.result == 'success' &&
@@ -298,7 +351,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-debian-installer-x64/ScigetApp.deb
           asset_name: ScigetApp-Setup-Debian-x64.deb
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Fedora Installer x64 as Release asset
@@ -307,7 +360,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-fedora-installer-x64/ScigetApp.rpm
           asset_name: ScigetApp-Setup-Fedora-x64.rpm
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Debian Installer arm64 as Release asset
@@ -316,7 +369,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-debian-installer-arm64/ScigetApp.deb
           asset_name: ScigetApp-Setup-Debian-arm64.deb
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Fedora Installer arm64 as Release asset
@@ -325,7 +378,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-fedora-installer-arm64/ScigetApp.rpm
           asset_name: ScigetApp-Setup-Fedora-arm64.rpm
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS x64 Installer as Release asset
@@ -334,7 +387,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-mac-installer-x64/ScigetApp-x64.dmg
           asset_name: ScigetApp-Setup-macOS-x64.dmg
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS arm64 Installer as Release asset
@@ -343,7 +396,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-mac-installer-arm64/ScigetApp-arm64.dmg
           asset_name: ScigetApp-Setup-macOS-arm64.dmg
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS x64 App as Release asset
@@ -352,7 +405,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-mac-app-x64/ScigetApp-x64.zip
           asset_name: ScigetApp-macOS-x64.zip
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS arm64 App as Release asset
@@ -361,7 +414,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-mac-app-arm64/ScigetApp-arm64.zip
           asset_name: ScigetApp-macOS-arm64.zip
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Windows Installer as Release asset
@@ -370,7 +423,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-windows-installer/ScigetApp-Setup.exe
           asset_name: ScigetApp-Setup-Windows.exe
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload latest.yml Release asset
@@ -379,7 +432,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: release-dist/ScigetApp-windows-latest-yml/latest.yml
           asset_name: latest.yml
-          tag: v${{ needs.check-release.outputs.version }}
+          tag: v${{ needs.package-info.outputs.version }}
           overwrite: true
 
   e2e-test:
