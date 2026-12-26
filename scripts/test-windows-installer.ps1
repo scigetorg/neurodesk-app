@@ -48,7 +48,9 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$InstallerPath,
 
-  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+  [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+
+  [switch]$AllowCleanPreexisting
 )
 
 Set-StrictMode -Version Latest
@@ -179,10 +181,25 @@ function Format-PsSingleQuoted {
   return "'" + ($Value -replace "'", "''") + "'"
 }
 
+function Invoke-IcaclsChecked {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Context
+  )
+  $out = (& icacls @Arguments) -join "`n"
+  Assert-True ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($out)) "icacls failed ($Context, exit=$LASTEXITCODE):`n$out"
+  return $out
+}
+
 function Ensure-StandardLocalUser {
   param([string]$Name)
   $existing = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
   if ($existing) {
+    if (-not $AllowCleanPreexisting -and $env:GITHUB_ACTIONS -ne 'true') {
+      throw "Refusing to delete pre-existing local user '$Name' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
+    }
     Remove-LocalUser -Name $Name
   }
   $userObj = New-LocalUser -Name $Name -Password $TestPassSec -PasswordNeverExpires -UserMayNotChangePassword
@@ -221,13 +238,13 @@ function Get-RawUserPath {
 }
 
 function Set-RawUserPath {
-  param([AllowNull()][string]$Value)
+  param([AllowNull()][object]$Value)
   $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
   try {
     if ($null -eq $Value) {
       $k.DeleteValue('PATH', $false)
     } else {
-      $k.SetValue('PATH', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+      $k.SetValue('PATH', [string]$Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
     }
   } finally {
     $k.Close()
@@ -419,6 +436,23 @@ function Invoke-AsUser {
   return @{ ExitCode = $proc.ExitCode; Log = $logText }
 }
 
+$script:AllPassed = $false
+
+# Refuse to remove pre-existing directories or local users outside a disposable
+# CI runner unless explicitly opted in via -AllowCleanPreexisting.
+if (-not $AllowCleanPreexisting -and $env:GITHUB_ACTIONS -ne 'true') {
+  foreach ($d in @($TestRoot) + $LegacyDirsToClean) {
+    if (Test-Path -LiteralPath $d) {
+      throw "Refusing to delete pre-existing directory '$d' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
+    }
+  }
+  foreach ($uName in @($User1, $User2, $UserAccent)) {
+    if (Get-LocalUser -Name $uName -ErrorAction SilentlyContinue) {
+      throw "Refusing to delete pre-existing local user '$uName' outside GitHub Actions (pass -AllowCleanPreexisting on a disposable test VM)."
+    }
+  }
+}
+
 try {
   # ---------------------------------------------------------------------------
   # 0. Setup shared test workspace, compile helpers, start seclogon, add users
@@ -574,9 +608,9 @@ class GrantLogonRight {
   Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $GrantRightExe)) 'Failed to compile grant-logon-right.exe'
 
   # Grant standard Users read/execute on TestRoot/bin/run and modify on markers/logs
-  & icacls $TestRoot /grant 'BUILTIN\Users:(OI)(CI)RX' | Out-Null
-  & icacls $MarkerDir /grant 'BUILTIN\Users:(OI)(CI)M' | Out-Null
-  & icacls $LogDir /grant 'BUILTIN\Users:(OI)(CI)M' | Out-Null
+  Invoke-IcaclsChecked -Arguments @($TestRoot, '/grant', 'BUILTIN\Users:(OI)(CI)RX') -Context 'grant Users RX on TestRoot' | Out-Null
+  Invoke-IcaclsChecked -Arguments @($MarkerDir, '/grant', 'BUILTIN\Users:(OI)(CI)M') -Context 'grant Users M on MarkerDir' | Out-Null
+  Invoke-IcaclsChecked -Arguments @($LogDir, '/grant', 'BUILTIN\Users:(OI)(CI)M') -Context 'grant Users M on LogDir' | Out-Null
 
   # Enable Secondary Logon service so Start-Process -Credential works
   Set-Service -Name seclogon -StartupType Manual
@@ -628,14 +662,18 @@ New-Item -ItemType Directory -Path 'C:\ScigetApp' -Force | Out-Null
 [System.IO.File]::WriteAllText('C:\ScigetApp\u1-file.txt', 'created-by-u1')
 '@
   if ($u1CreatedLegacy.ExitCode -eq 0) {
-    $legacyAclOut = (& icacls 'C:\ScigetApp') -join "`n"
+    $legacyAclOut = Invoke-IcaclsChecked -Arguments @('C:\ScigetApp') -Context 'inspect C:\ScigetApp ACLs'
     Write-Host "icacls C:\ScigetApp:`n$legacyAclOut"
     if ($legacyAclOut -match 'BUILTIN\\Users:.*(WD|AD|W|M|F)') {
-      Invoke-AsUser -Credential $Cred2 -Label 'test1-u2-writes-legacy-root' -ScriptBody @'
+      $u2LegacyWrite = Invoke-AsUser -Credential $Cred2 -Label 'test1-u2-writes-legacy-root' -AllowNonZero -ScriptBody @'
 [System.IO.File]::WriteAllText('C:\ScigetApp\u2-tamper.txt', 'written-by-second-user')
 Assert-Cond (Test-Path -LiteralPath 'C:\ScigetApp\u2-tamper.txt') 'Expected second standard user to be able to create files in C:\ScigetApp'
-'@ | Out-Null
-      Write-Host 'PASS [1]: Confirmed C:\ScigetApp allows cross-user file creation on real Windows'
+'@
+      if ($u2LegacyWrite.ExitCode -eq 0) {
+        Write-Host 'PASS [1]: Confirmed C:\ScigetApp allows cross-user file creation on real Windows'
+      } else {
+        Write-Host 'INFO [1]: Runner C:\ScigetApp did not allow cross-user file creation; Test 2 strictly enforces per-user ACL isolation'
+      }
     } else {
       Write-Host 'INFO [1]: Runner C:\ScigetApp did not inherit BUILTIN\Users write ACEs; Test 2 strictly enforces per-user ACL isolation'
     }
@@ -668,8 +706,10 @@ Assert-Cond (-not (Test-Path -LiteralPath 'C:\ScigetApp')) 'Fresh install must N
 $instLoc = (Get-ItemProperty -LiteralPath "HKCU:\$InstallRegSubKey").InstallLocation
 Assert-Eq $instLoc $expectedDir 'HKCU InstallLocation'
 
-$uninstStr = (Get-ItemProperty -LiteralPath "HKCU:\$UninstallRegSubKey").UninstallString
+$uninstProps = Get-ItemProperty -LiteralPath "HKCU:\$UninstallRegSubKey"
+$uninstStr = $uninstProps.UninstallString
 Assert-Cond ($uninstStr -like "*$expectedUninst*") "HKCU UninstallString should point to new uninstaller, got: $uninstStr"
+Assert-Eq ([string]$uninstProps.DisplayVersion) $AppVersion 'HKCU Uninstall DisplayVersion'
 
 $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sciget App.lnk'
 $smLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Sciget App.lnk'
@@ -685,8 +725,8 @@ Assert-Cond ($openCmd -like "*$expectedExe*") ".ipynb open command should point 
 '@ | Out-Null
 
   # Check icacls on u1's install directory: NO Users / Everyone / Authenticated Users!
-  $u1AclOut = (& icacls $U1InstDir) -join "`n"
-  Write-Host "icacls $U1InstDir:`n$u1AclOut"
+  $u1AclOut = Invoke-IcaclsChecked -Arguments @($U1InstDir) -Context 'inspect u1 install dir ACLs'
+  Write-Host "icacls ${U1InstDir}:`n$u1AclOut"
   Assert-True ($u1AclOut -notmatch 'BUILTIN\\Users|Everyone|Authenticated Users') "Per-user install dir must NOT grant access to Users/Everyone/Authenticated Users:`n$u1AclOut"
 
   # Second standard user u2 MUST be denied both write and read to u1's install dir!
@@ -813,7 +853,7 @@ Wait-UninstallComplete $instDir
   [System.IO.File]::WriteAllText('C:\ScigetApp\my-data.txt', 'important-user-data')
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\ScigetApp\ScigetApp.exe' -Force
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\ScigetApp\Uninstall ScigetApp.exe' -Force
-  & icacls 'C:\ScigetApp' /grant 'BUILTIN\Users:(OI)(CI)RX' | Out-Null
+  Invoke-IcaclsChecked -Arguments @('C:\ScigetApp', '/grant', 'BUILTIN\Users:(OI)(CI)RX') -Context 'grant Users RX on C:\ScigetApp' | Out-Null
 
   Invoke-AsUser -Credential $Cred1 -Label 'test6-upgrade-from-scigetapp' -ScriptBody @'
 Clear-AppRegistryAndShortcuts
@@ -899,7 +939,7 @@ Wait-UninstallComplete $expectedDir
   [System.IO.File]::WriteAllText('C:\NeurodeskApp\user-notes.txt', 'keep-neurodesk-file')
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\NeurodeskApp\NeurodeskApp.exe' -Force
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\NeurodeskApp\Uninstall NeurodeskApp.exe' -Force
-  & icacls 'C:\NeurodeskApp' /grant 'BUILTIN\Users:(OI)(CI)RX' | Out-Null
+  Invoke-IcaclsChecked -Arguments @('C:\NeurodeskApp', '/grant', 'BUILTIN\Users:(OI)(CI)RX') -Context 'grant Users RX on C:\NeurodeskApp' | Out-Null
 
   Invoke-AsUser -Credential $Cred1 -Label 'test7-upgrade-from-neurodeskapp' -ScriptBody @'
 Clear-AppRegistryAndShortcuts
@@ -966,7 +1006,7 @@ Wait-UninstallComplete $expectedDir
   [System.IO.File]::WriteAllText('C:\JupyterLab\jlab-user.txt', 'keep-jlab-file')
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\JupyterLab\NeurodeskApp.exe' -Force
   Copy-Item -LiteralPath $DecoyExe -Destination 'C:\JupyterLab\Uninstall NeurodeskApp.exe' -Force
-  & icacls 'C:\JupyterLab' /grant 'BUILTIN\Users:(OI)(CI)RX' | Out-Null
+  Invoke-IcaclsChecked -Arguments @('C:\JupyterLab', '/grant', 'BUILTIN\Users:(OI)(CI)RX') -Context 'grant Users RX on C:\JupyterLab' | Out-Null
 
   Invoke-AsUser -Credential $Cred1 -Label 'test8a-upgrade-from-jupyterlab-v180-shape' -ScriptBody @'
 Clear-AppRegistryAndShortcuts
@@ -1103,6 +1143,9 @@ Assert-Eq $afterNear.Length $nearLimitPath.Length 'near-limit PATH length unchan
 Assert-Cond ($afterNear -ceq $nearLimitPath) 'near-limit PATH must be byte-for-byte identical after install'
 
 Wait-UninstallComplete $expectedDir
+$afterNearUninstall = Get-RawUserPath
+Assert-Eq $afterNearUninstall.Length $nearLimitPath.Length 'near-limit PATH length unchanged after uninstall'
+Assert-Cond ($afterNearUninstall -ceq $nearLimitPath) 'near-limit PATH must be byte-for-byte identical after uninstall'
 Set-RawUserPath 'C:\KeepMeInPath'
 '@ | Out-Null
   Assert-DecoyNotRun 'test11-oversized-and-nearlimit-path'
@@ -1153,7 +1196,7 @@ try {
   foreach ($nonLegacy in @('C:\ScigetApp2', 'C:\NeurodeskAppBackup', 'C:\JupyterLab2')) {
     Reset-Directory $nonLegacy
     New-Item -ItemType Directory -Path $nonLegacy -Force | Out-Null
-    & icacls $nonLegacy /grant "${User1}:(OI)(CI)F" | Out-Null
+    Invoke-IcaclsChecked -Arguments @($nonLegacy, '/grant', "${User1}:(OI)(CI)F") -Context "grant u1 F on $nonLegacy" | Out-Null
   }
 
   Invoke-AsUser -Credential $Cred1 -Label 'test13a-similar-nonspace-not-redirected' -ScriptBody @'
@@ -1163,10 +1206,12 @@ foreach ($dir in @('C:\ScigetApp2', 'C:\NeurodeskAppBackup', 'C:\JupyterLab2')) 
   New-Item -Path "HKCU:\$InstallRegSubKey" -Force | Out-Null
   Set-ItemProperty -LiteralPath "HKCU:\$InstallRegSubKey" -Name 'InstallLocation' -Value $dir
 
-  # Non-legacy Open With handler pointing to similar-named dir must NOT be deleted.
-  $appKey = 'HKCU:\Software\Classes\Applications\ScigetApp.exe\shell\open\command'
+  # Non-legacy Open With handler pointing to similar-named dir must NOT be deleted or modified.
+  $appSubKey = 'Software\Classes\Applications\ScigetApp.exe\shell\open\command'
+  $appKey = "HKCU:\$appSubKey"
+  $expectedAppCmd = "`"$dir\ScigetApp.exe`" `"%1`""
   New-Item -Path $appKey -Force | Out-Null
-  Set-ItemProperty -LiteralPath $appKey -Name '(default)' -Value "`"$dir\ScigetApp.exe`" `"%1`""
+  Set-ItemProperty -LiteralPath $appKey -Name '(default)' -Value $expectedAppCmd
 
   $rc = Run-Installer '/S'
   Assert-Eq $rc 0 "install for non-legacy similar dir $dir exit code"
@@ -1174,6 +1219,7 @@ foreach ($dir in @('C:\ScigetApp2', 'C:\NeurodeskAppBackup', 'C:\JupyterLab2')) 
   Assert-Cond (Test-Path -LiteralPath (Join-Path $dir 'ScigetApp.exe')) "ScigetApp.exe should be in $dir"
   Assert-Cond (-not (Test-Path -LiteralPath (Join-Path $defaultDir 'ScigetApp.exe'))) "Should NOT redirect $dir to $defaultDir"
   Assert-Cond (Test-Path -LiteralPath $appKey) "Non-legacy Applications\ScigetApp.exe handler for $dir must be kept"
+  Assert-Eq (Get-RegDefault $appSubKey) $expectedAppCmd "Non-legacy Applications\ScigetApp.exe command for $dir must stay unchanged"
 
   Wait-UninstallComplete $dir
 }
@@ -1186,7 +1232,7 @@ foreach ($dir in @('C:\ScigetApp2', 'C:\NeurodeskAppBackup', 'C:\JupyterLab2')) 
     [System.IO.File]::WriteAllText((Join-Path $spaceDir 'marker.txt'), "keep-$spaceDir")
     Copy-Item -LiteralPath $DecoyExe -Destination (Join-Path $spaceDir 'Uninstall ScigetApp.exe') -Force
     Copy-Item -LiteralPath $DecoyExe -Destination (Join-Path $spaceDir 'Uninstall NeurodeskApp.exe') -Force
-    & icacls $spaceDir /grant 'BUILTIN\Users:(OI)(CI)RX' | Out-Null
+    Invoke-IcaclsChecked -Arguments @($spaceDir, '/grant', 'BUILTIN\Users:(OI)(CI)RX') -Context "grant Users RX on $spaceDir" | Out-Null
   }
 
   Invoke-AsUser -Credential $Cred1 -Label 'test13b-similar-space-safe-redirect' -ScriptBody @'
@@ -1297,6 +1343,7 @@ Remove-Item -LiteralPath $stubOut -Force -ErrorAction SilentlyContinue
   Assert-DecoyNotRun 'final-check'
   Write-Host ''
   Write-Host 'ALL REAL-WINDOWS INSTALLER VERIFICATION CHECKS PASSED (14/14 groups).'
+  $script:AllPassed = $true
 } finally {
   Write-Host 'Cleaning up temporary test users and directories...'
   foreach ($u in $CreatedUsers) {
@@ -1313,5 +1360,8 @@ Remove-Item -LiteralPath $stubOut -Force -ErrorAction SilentlyContinue
   }
   foreach ($d in @($TestRoot) + $LegacyDirsToClean) {
     try { Reset-Directory $d } catch {}
+  }
+  if ($script:AllPassed) {
+    $global:LASTEXITCODE = 0
   }
 }
