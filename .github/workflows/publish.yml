@@ -3,16 +3,51 @@ name: Publish
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint & Prettier
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.x'
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: |
+          npm install --global yarn --prefer-offline
+          yarn install --frozen-lockfile
+
+      - name: Check Lint & Prettier
+        run: yarn lint:check
+
   package-info:
     name: Read package metadata & validate Windows test script
     runs-on: ubuntu-latest
@@ -104,7 +139,8 @@ jobs:
           result-encoding: string
 
   publish:
-    needs: [package-info, check-release]
+    needs: [lint, package-info, check-release]
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -140,10 +176,6 @@ jobs:
       # - uses: actions/download-artifact@v6
       #   with:
       #     pattern: tinyrange-${{ matrix.cfg.tinyrange_os }}*
-
-      - name: Check Lint & Prettier
-        run: |
-          yarn lint:check
 
       - name: Install TinyRange
         run: |
@@ -193,6 +225,7 @@ jobs:
           path: |
             dist/ScigetApp.deb
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Fedora x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -202,6 +235,7 @@ jobs:
           path: |
             dist/ScigetApp.rpm
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Debian arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -211,6 +245,7 @@ jobs:
           path: |
             dist/ScigetApp.deb
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Fedora arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -220,6 +255,7 @@ jobs:
           path: |
             dist/ScigetApp.rpm
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload macOS x64 Installer
         if: matrix.cfg.platform == 'mac'
@@ -229,6 +265,7 @@ jobs:
           path: |
             dist/ScigetApp-x64.dmg
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload macOS arm64 Installer
         if: matrix.cfg.platform == 'mac'
@@ -238,6 +275,7 @@ jobs:
           path: |
             dist/ScigetApp-arm64.dmg
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload macOS x64 App (for Release)
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
@@ -247,6 +285,7 @@ jobs:
           path: |
             dist/ScigetApp-x64.zip
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload macOS arm64 App (for Release)
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
@@ -256,6 +295,7 @@ jobs:
           path: |
             dist/ScigetApp-arm64.zip
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Windows Installer
         if: matrix.cfg.platform == 'win'
@@ -265,6 +305,7 @@ jobs:
           path: |
             dist/ScigetApp-Setup.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Windows latest.yml (for Release)
         if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
@@ -274,6 +315,7 @@ jobs:
           path: |
             dist/latest.yml
           if-no-files-found: error
+          retention-days: 7
 
   windows-installer-test:
     name: Windows installer verification
@@ -438,3 +480,6 @@ jobs:
   e2e-test:
     needs: publish
     uses: ./.github/workflows/e2e-app-test.yml
+    with:
+      # unit-test.yml already triggers standalone on push and pull_request.
+      run_unit_tests: ${{ github.event_name == 'workflow_dispatch' }}
