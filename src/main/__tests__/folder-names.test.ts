@@ -82,4 +82,39 @@ describe('a batch file', () => {
     );
     expect(env).toEqual({ SCIGET_TEXT_0: 'ü', SCIGET_TEXT_1: '日本' });
   });
+
+  it.each([EngineType.Docker, EngineType.Podman, EngineType.TinyRange])(
+    'quotes storage and additional folders with spaces on Windows (%s)',
+    engine => {
+      const script = generateLaunchScript({
+        parser: new ContainerConfigParser(
+          path.join(__dirname, '../config/baseContainerConfig.yml'),
+          path.join(__dirname, '../../../container_installer/neurodesk.yml'),
+          '2024-01-01'
+        ),
+        engineType: engine,
+        port: 8888,
+        platform: 'win32',
+        cvmfsMode: 'false',
+        osVersion: '',
+        tinyrangePath: 'C:\\Program Files\\tinyrange.exe',
+        storageDirectory: 'C:\\Users\\My Name\\neurodesktop-storage',
+        additionalDirectory: 'C:\\Users\\My Name\\my data'
+      });
+      if (engine === EngineType.TinyRange) {
+        expect(script).toContain(
+          '--buildDir "C://Users//My Name//neurodesktop-storage/build"'
+        );
+        expect(script).toContain(
+          '--mount-rw "C://Users//My Name//neurodesktop-storage":/neurodesktop-storage'
+        );
+        expect(script).toContain('--mount-rw "C:/Users/My Name/my data":/data');
+      } else {
+        expect(script).toContain(
+          '-v "C://Users//My Name//neurodesktop-storage":/neurodesktop-storage'
+        );
+        expect(script).toContain('--volume "C:/Users/My Name/my data":/data');
+      }
+    }
+  );
 });
