@@ -48,10 +48,6 @@ export function getUserDataDir(): string {
   return userDataDir;
 }
 
-export function getSchemasDir(): string {
-  return path.normalize(path.join(getAppDir(), './build/schemas'));
-}
-
 export function isDarkTheme(themeType: string) {
   if (themeType === 'light') {
     return false;

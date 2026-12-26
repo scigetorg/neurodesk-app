@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { getContainerInstallerDir } from '../appPaths';
 
 const DEFAULT_CONTAINER_CONFIG = 'neurodesk';
 
@@ -24,18 +25,10 @@ export function readDefaultStorageMount(
     throw new Error('Invalid container configuration name');
   }
 
-  // The first location is used by the packaged app; the second by source tests.
-  const bundledPath = path.join(
-    __dirname,
-    '../../container_installer',
+  const configPath = path.join(
+    getContainerInstallerDir(),
     `${containerConfigName}.yml`
   );
-  const sourcePath = path.join(
-    __dirname,
-    '../../../container_installer',
-    `${containerConfigName}.yml`
-  );
-  const configPath = fs.existsSync(bundledPath) ? bundledPath : sourcePath;
   const config = yaml.load(fs.readFileSync(configPath, 'utf8')) as {
     defaultStorageMount?: unknown;
   };

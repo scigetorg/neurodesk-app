@@ -10,10 +10,10 @@ Neurodesk App is a cross-platform Electron desktop application that bundles Jupy
 
 ```bash
 yarn                  # Install dependencies
-yarn build            # TypeScript compile + webpack preload bundle + asset extraction
+yarn build            # TypeScript typecheck + esbuild main/preload bundle + asset copy
 yarn start            # Launch Electron app
 yarn dev              # Build then start (typical dev workflow)
-yarn watch            # Watch mode for TypeScript and assets (live recompilation)
+yarn watch            # Watch mode for esbuild bundle and assets (live recompilation)
 yarn clean            # Remove build/ and dist/ directories
 ```
 

@@ -11,6 +11,7 @@ import {
 } from 'electron';
 import log from 'electron-log';
 import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
 import {
   clearSession,
   DarkThemeBGColor,
@@ -60,7 +61,7 @@ export class LabView implements IDisposable {
     }
     this._view = new WebContentsView({
       webPreferences: {
-        preload: path.join(__dirname, './preload.js'),
+        preload: getPreloadPath('labview'),
         partition
       }
     });

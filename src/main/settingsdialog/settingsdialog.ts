@@ -3,10 +3,11 @@
 
 import * as ejs from 'ejs';
 import { BrowserWindow } from 'electron';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { getDefaultStorageDirectory } from '../config/storageMount';
 import { defaultStorageMount } from '../config/catalogInstance';
+import { isPlatformAutoUpdateSupported } from '../updates/appUpdater';
 import {
   CtrlWBehavior,
   CvmfsMode,
@@ -27,7 +28,7 @@ export class SettingsDialog {
       title: 'Settings',
       width: 700,
       height: 400,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('settingsdialog')
     });
 
     const {
@@ -48,9 +49,12 @@ export class SettingsDialog {
       ctrlWBehavior,
       telemetryConsent
     } = options;
-    const installUpdatesAutomaticallyEnabled = process.platform === 'darwin';
+    const installUpdatesAutomaticallyEnabled = isPlatformAutoUpdateSupported();
     const installUpdatesAutomatically =
       installUpdatesAutomaticallyEnabled && options.installUpdatesAutomatically;
+    const tinyrangeSupported = !(
+      process.platform === 'darwin' && process.arch === 'x64'
+    );
 
     let strServerEnvVars = '';
     if (Object.keys(serverEnvVars).length > 0) {
@@ -205,7 +209,7 @@ export class SettingsDialog {
                 <label slot="label">Engine Options</label>
                 <jp-radio name="engine-type" value="docker" <%= engineType === 'docker' ? 'checked' : '' %>>Docker</jp-radio>
                 <jp-radio name="engine-type" value="podman" <%= engineType === 'podman' ? 'checked' : '' %>>Podman</jp-radio>
-                <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' ? 'checked' : '' %>>TinyRange</jp-radio>
+                <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' && tinyrangeSupported ? 'checked' : '' %> <%= tinyrangeSupported ? '' : 'disabled title="TinyRange is not available on Intel Macs"' %>>TinyRange</jp-radio>
                 </jp-radio-group>
 
               <jp-radio-group orientation="horizontal">
@@ -469,6 +473,7 @@ export class SettingsDialog {
       checkForUpdatesAutomatically,
       installUpdatesAutomaticallyEnabled,
       installUpdatesAutomatically,
+      tinyrangeSupported,
       // frontEndMode,
       defaultWorkingDirectory,
       neurodesktopStorageDirectory,

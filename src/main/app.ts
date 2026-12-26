@@ -1,24 +1,15 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
-import {
-  app,
-  autoUpdater,
-  BrowserWindow,
-  dialog,
-  MessageBoxOptions,
-  net,
-  session,
-  shell
-} from 'electron';
+import { app, BrowserWindow, dialog, session, shell } from 'electron';
 import log from 'electron-log';
-import * as yaml from 'js-yaml';
-import * as semver from 'semver';
 import * as fs from 'fs';
 import { clearSession, customRelaunch, isDarkTheme } from './utils';
 import { IServerFactory, JupyterServerFactory } from './server';
 import { connectAndGetServerInfo, IJupyterServerInfo } from './connect';
 import { UpdateDialog } from './updatedialog/updatedialog';
+import { AppUpdater } from './updates/appUpdater';
+import { IUpdateState } from './updates/updateMachine';
 import {
   CtrlWBehavior,
   DEFAULT_WIN_HEIGHT,
@@ -43,7 +34,6 @@ import { EventTypeMain, EventTypeRenderer } from './eventtypes';
 import { SettingsDialog } from './settingsdialog/settingsdialog';
 import { AboutDialog } from './aboutdialog/aboutdialog';
 import { AuthDialog } from './authdialog/authdialog';
-import * as path from 'path';
 import { ConsentDialog } from './consentdialog/consentdialog';
 import { closeTelemetry, initTelemetry } from './telemetry';
 import { getDefaultStorageDirectory } from './config/storageMount';
@@ -51,8 +41,6 @@ import {
   defaultStorageMount,
   getContainerCatalog
 } from './config/catalogInstance';
-
-const release = require(path.join(__dirname, '..', 'package.json')).version;
 
 export interface IApplication {
   createNewEmptySession(): void;
@@ -296,24 +284,50 @@ export class JupyterApplication implements IApplication, IDisposable {
     // });
     this._registerListeners();
 
-    if (
-      userSettings.getValue(SettingType.checkForUpdatesAutomatically) !== false
-    ) {
-      let checkDirectly = true;
-      if (
-        process.platform === 'darwin' &&
-        userSettings.getValue(SettingType.installUpdatesAutomatically) !== false
-      ) {
-        this._setupAutoUpdater();
-        checkDirectly = false;
+    this._updater = new AppUpdater({
+      shouldCheckAutomatically: () =>
+        userSettings.getValue(SettingType.checkForUpdatesAutomatically) !==
+        false,
+      shouldAutoDownload: () => {
+        if (process.platform === 'darwin') {
+          return (
+            userSettings.getValue(SettingType.installUpdatesAutomatically) !==
+            false
+          );
+        }
+        if (process.platform === 'win32') {
+          return (
+            userSettings.getValue(
+              SettingType.installUpdatesAutomaticallyOnWindows
+            ) === true
+          );
+        }
+        return false;
+      },
+      beforeInstall: async () => {
+        appData.save();
+        userSettings.save();
+        await this.dispose();
+        await closeTelemetry();
+      },
+      onStateChange: state => {
+        this._updateDialog?.updateState(state);
+      },
+      onUpdatePrompt: state => {
+        this._showUpdateDialog(state);
+      },
+      onInstallError: message => {
+        // Sessions and windows were already disposed prior to quitAndInstall;
+        // surface the error clearly and relaunch into a clean app instance.
+        dialog.showErrorBox(
+          'Update Failed',
+          `Sciget App could not install the update (${message}). The app will restart.`
+        );
+        app.relaunch();
+        app.exit(1);
       }
-
-      if (checkDirectly) {
-        setTimeout(() => {
-          this.checkForUpdates('on-new-version');
-        }, 5000);
-      }
-    }
+    });
+    this._updater.start();
 
     this._isDarkTheme = isDarkTheme(userSettings.getValue(SettingType.theme));
 
@@ -413,9 +427,12 @@ export class JupyterApplication implements IApplication, IDisposable {
       checkForUpdatesAutomatically: settings.getValue(
         SettingType.checkForUpdatesAutomatically
       ),
-      installUpdatesAutomatically: settings.getValue(
-        SettingType.installUpdatesAutomatically
-      ),
+      installUpdatesAutomatically:
+        process.platform === 'win32'
+          ? settings.getValue(
+              SettingType.installUpdatesAutomaticallyOnWindows
+            ) === true
+          : settings.getValue(SettingType.installUpdatesAutomatically),
       // Show the folder that a desktop gets, or the user could not remove it.
       defaultWorkingDirectory:
         userSettings.getValue(SettingType.serverArgs) ||
@@ -475,6 +492,13 @@ export class JupyterApplication implements IApplication, IDisposable {
     }
   }
 
+  closeUpdateDialog() {
+    if (this._updateDialog) {
+      this._updateDialog.window.window.close();
+      this._updateDialog = null;
+    }
+  }
+
   dispose(): Promise<void> {
     if (this._disposePromise) {
       return this._disposePromise;
@@ -482,6 +506,10 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     this.closeSettingsDialog();
     this.closeAboutDialog();
+    this.closeUpdateDialog();
+    if (!this._updater.isInstallingUpdate) {
+      this._updater.dispose();
+    }
 
     this._disposePromise = new Promise<void>((resolve, reject) => {
       Promise.all([
@@ -502,44 +530,6 @@ export class JupyterApplication implements IApplication, IDisposable {
     });
 
     return this._disposePromise;
-  }
-
-  private _setupAutoUpdater() {
-    autoUpdater.on('update-downloaded', (event, releaseNotes, releaseName) => {
-      const dialogOpts: MessageBoxOptions = {
-        type: 'info',
-        buttons: ['Restart', 'Later'],
-        title: 'Application Update',
-        message: process.platform === 'win32' ? releaseNotes : releaseName,
-        detail:
-          'A new version has been downloaded. Restart the application to apply the updates.'
-      };
-
-      dialog.showMessageBox(dialogOpts).then(returnValue => {
-        if (returnValue.response === 0) {
-          // On macOS, Squirrel replaces the .app bundle with the new
-          // productName (ScigetApp.app), so the old relaunch path
-          // (NeurodeskApp.app) no longer exists.  Tell Electron to
-          // relaunch from the new location before Squirrel quits the app.
-          if (process.platform === 'darwin') {
-            const newExecPath = process.execPath
-              .replace(/NeurodeskApp\.app/g, 'ScigetApp.app')
-              .replace(/\/MacOS\/NeurodeskApp$/, '/MacOS/ScigetApp');
-            if (newExecPath !== process.execPath) {
-              app.relaunch({ execPath: newExecPath });
-            }
-          }
-          autoUpdater.quitAndInstall();
-        }
-      });
-    });
-
-    autoUpdater.on('error', message => {
-      log.error('There was a problem updating the application');
-      log.error(message);
-    });
-
-    require('update-electron-app')();
   }
 
   private _validateRemoteServerUrl(url: string): Promise<IJupyterServerInfo> {
@@ -603,6 +593,18 @@ export class JupyterApplication implements IApplication, IDisposable {
     });
 
     app.on('will-quit', event => {
+      if (this._updater?.isTearingDownForInstall) {
+        // Container teardown is still running for an update install; prevent
+        // premature exit (e.g. from closing the last window or Cmd+Q) until
+        // installUpdate() hands off to quitAndInstall().
+        event.preventDefault();
+        return;
+      }
+      if (this._updater?.isReadyForInstallerQuit) {
+        // Teardown already completed in beforeInstall(); let Electron exit
+        // normally so Squirrel/NSIS can complete the update installation.
+        return;
+      }
       event.preventDefault();
       appData.save();
       userSettings.save();
@@ -624,6 +626,12 @@ export class JupyterApplication implements IApplication, IDisposable {
       EventTypeMain.SetInstallUpdatesAutomatically,
       (_event, install) => {
         userSettings.setValue(SettingType.installUpdatesAutomatically, install);
+        if (process.platform === 'win32') {
+          userSettings.setValue(
+            SettingType.installUpdatesAutomaticallyOnWindows,
+            install
+          );
+        }
       }
     );
 
@@ -797,6 +805,18 @@ export class JupyterApplication implements IApplication, IDisposable {
       this.checkForUpdates('always');
     });
 
+    this._evm.registerSyncEventHandler(EventTypeMain.GetUpdateState, () => {
+      return this._updater.state;
+    });
+
+    this._evm.registerEventHandler(EventTypeMain.DownloadUpdate, _event => {
+      void this._updater.downloadUpdate();
+    });
+
+    this._evm.registerEventHandler(EventTypeMain.InstallUpdate, _event => {
+      void this._updater.installUpdate();
+    });
+
     this._evm.registerEventHandler(
       EventTypeMain.SetLogLevel,
       (_event, logLevel: LogLevel) => {
@@ -915,52 +935,32 @@ export class JupyterApplication implements IApplication, IDisposable {
     );
   }
 
-  private _showUpdateDialog(
-    type: 'updates-available' | 'error' | 'no-updates'
-  ) {
+  private _showUpdateDialog(state: IUpdateState) {
+    if (this._updateDialog && !this._updateDialog.window.window.isDestroyed()) {
+      this._updateDialog.updateState(state);
+      this._updateDialog.window.window.focus();
+      return;
+    }
+
     const dialog = new UpdateDialog({
       isDarkTheme: isDarkTheme(userSettings.getValue(SettingType.theme)),
-      type
+      initialState: state
     });
 
+    this._updateDialog = dialog;
+    dialog.window.window.on('closed', () => {
+      this._updateDialog = null;
+    });
     dialog.load();
   }
 
   checkForUpdates(showDialog: 'on-new-version' | 'always') {
-    // Electron net.fetch uses the Chromium network stack (handles broken cert
-    // chains, respects system proxy) instead of EOL node-fetch's Node TLS.
-    // cache: no-store prevents serving a stale latest.yml across sessions.
-    net
-      .fetch(
-        'https://github.com/scigetorg/neurodesk-app/releases/latest/download/latest.yml',
-        { cache: 'no-store' }
-      )
-      .then(async response => {
-        try {
-          const data = await response.text();
-          const latestReleaseData = yaml.load(data);
-          const latestVersion = (latestReleaseData as any).version;
-          const currentVersion = release;
-          const newVersionAvailable =
-            semver.compare(currentVersion, latestVersion) === -1;
-          if (showDialog === 'always' || newVersionAvailable) {
-            this._showUpdateDialog(
-              newVersionAvailable ? 'updates-available' : 'no-updates'
-            );
-          }
-        } catch (error) {
-          if (showDialog === 'always') {
-            this._showUpdateDialog('error');
-          }
-          console.error('Failed to check for updates:', error);
-        }
-      })
-      .catch(error => {
-        if (showDialog === 'always') {
-          this._showUpdateDialog('error');
-        }
-        console.error('Failed to check for updates:', error);
-      });
+    if (showDialog === 'always') {
+      this._showUpdateDialog(this._updater.state);
+      void this._updater.checkForUpdates('interactive');
+    } else {
+      void this._updater.checkForUpdates('background');
+    }
   }
 
   private _showConsentDialogIfNeeded(): void {
@@ -1032,5 +1032,7 @@ export class JupyterApplication implements IApplication, IDisposable {
   private _evm = new EventManager();
   private _settingsDialog: SettingsDialog;
   private _aboutDialog: AboutDialog;
+  private _updateDialog: UpdateDialog | null = null;
+  private _updater: AppUpdater;
   private _isDarkTheme: boolean;
 }

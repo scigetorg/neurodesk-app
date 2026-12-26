@@ -1,6 +1,5 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { app } from 'electron';
+import { getContainerInstallerDir } from '../appPaths';
 import { ContainerCatalog, createContainerCatalog } from './containerCatalog';
 import { IContainerCatalogEntry } from './containerCatalogSchema';
 import { readDefaultStorageMount } from './storageMount';
@@ -25,10 +24,7 @@ let catalog: ContainerCatalog | null = null;
  * the second the source tree (unit tests).
  */
 export function bundledContainerDir(): string {
-  const built = path.join(__dirname, '../../container_installer');
-  return fs.existsSync(built)
-    ? built
-    : path.join(__dirname, '../../../container_installer');
+  return getContainerInstallerDir();
 }
 
 export function getContainerCatalog(): ContainerCatalog {

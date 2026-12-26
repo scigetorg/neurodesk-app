@@ -10,10 +10,15 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'start-'));
 const mockApp = JupyterApplication as jest.Mock;
 const events: Record<string, (...args: any[]) => void> = {};
 
-jest.mock('fix-path', () => jest.fn());
-jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
+jest.mock('../shellEnv', () => ({
+  startShellEnvDiscovery: jest.fn(() => Promise.resolve()),
+  ensureShellEnvReady: jest.fn(() => Promise.resolve())
+}));
 jest.mock('../app', () => ({
-  JupyterApplication: jest.fn(() => ({ handleOpenFilesOrFolders: jest.fn() }))
+  JupyterApplication: jest.fn(() => ({
+    handleOpenFilesOrFolders: jest.fn(),
+    openSession: jest.fn()
+  }))
 }));
 
 afterAll(() => fs.rmSync(directory, { recursive: true }));
@@ -48,16 +53,24 @@ describe('a file that macOS opens with the app', () => {
     try {
       require('../main');
       open('/data/early.ipynb');
+      // A second-instance event arriving before ready should be queued and
+      // replayed once JupyterApplication is constructed.
+      events['second-instance']({}, [], directory, {
+        fileToOpenInMainInstance: '/data/queued.ipynb'
+      });
       events.ready();
       await settle();
       expect(mockApp).toHaveBeenCalledTimes(1);
       expect(mockApp.mock.calls[0][0]._).toEqual(['/data/early.ipynb']);
       const { handleOpenFilesOrFolders } = mockApp.mock.results[0].value;
-      expect(handleOpenFilesOrFolders).not.toHaveBeenCalled();
+      expect(handleOpenFilesOrFolders.mock.calls).toEqual([
+        [['/data/queued.ipynb']]
+      ]);
 
       open('/data/later.ipynb');
       await settle();
       expect(handleOpenFilesOrFolders.mock.calls).toEqual([
+        [['/data/queued.ipynb']],
         [['/data/later.ipynb']]
       ]);
     } finally {

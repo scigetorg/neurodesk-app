@@ -3,7 +3,7 @@
 
 import * as ejs from 'ejs';
 import { BrowserWindow } from 'electron';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 
 export class AuthDialog {
@@ -16,7 +16,7 @@ export class AuthDialog {
       width: 400,
       height: 260,
       resizable: false,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('authdialog')
     });
 
     const host = options.host;

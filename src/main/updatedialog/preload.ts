@@ -1,4 +1,4 @@
-import { EventTypeMain } from '../eventtypes';
+import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -19,6 +19,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   launchInstallerDownloadPage: () => {
     ipcRenderer.send(EventTypeMain.LaunchInstallerDownloadPage);
+  },
+  getUpdateState: () => {
+    return ipcRenderer.invoke(EventTypeMain.GetUpdateState);
+  },
+  checkForUpdates: () => {
+    ipcRenderer.send(EventTypeMain.CheckForUpdates);
+  },
+  downloadUpdate: () => {
+    ipcRenderer.send(EventTypeMain.DownloadUpdate);
+  },
+  installUpdate: () => {
+    ipcRenderer.send(EventTypeMain.InstallUpdate);
+  },
+  onUpdateStateChanged: (callback: (state: any) => void) => {
+    const listener = (_event: any, state: any) => callback(state);
+    ipcRenderer.on(EventTypeRenderer.UpdateStateChanged, listener);
+    return () =>
+      ipcRenderer.removeListener(
+        EventTypeRenderer.UpdateStateChanged,
+        listener
+      );
   }
 });
 

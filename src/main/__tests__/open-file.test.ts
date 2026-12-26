@@ -11,6 +11,11 @@ const mockChild = Object.assign(new EventEmitter(), {
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd: string, _opts: any, cb?: any) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    callback?.(null, '', '');
+    return mockChild;
+  }),
   execFile: jest.fn(() => mockChild),
   execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
@@ -31,7 +36,7 @@ jest.mock('../titlebarview/titlebarview', () => ({
 }));
 jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
 
-import { execFile, execFileSync, execSync, spawn } from 'child_process';
+import { exec, execFile, execFileSync, execSync, spawn } from 'child_process';
 import { BrowserWindow, dialog } from 'electron';
 import { SessionWindowManager } from '../app';
 import { parseArgs } from '../cliargs';
@@ -287,7 +292,7 @@ describe('a session window', () => {
         );
         expect(running.server.stop).not.toHaveBeenCalled();
         expect(session._contentViewType).toBe('welcome');
-        for (const run of [execFile, execFileSync, execSync, spawn]) {
+        for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
           expect(run).not.toHaveBeenCalled();
         }
       }
@@ -931,7 +936,7 @@ describe('a session window', () => {
           ? env
           : ''
       );
-    for (const run of [execFile, execSync, spawn]) {
+    for (const run of [exec, execFile, execSync, spawn]) {
       ((run as unknown) as jest.Mock).mockClear();
     }
     const { server } = await new JupyterServerFactory().createServer({
@@ -940,7 +945,7 @@ describe('a session window', () => {
     await server.started;
     env.DOCKER_HOST = 'unix:///changed-later.sock';
     void server.stop();
-    const used = [spawn, execSync, execFile]
+    const used = [spawn, exec, execSync, execFile]
       .flatMap(run => ((run as unknown) as jest.Mock).mock.calls)
       .filter(([command]) => !command.includes('lsb_release'))
       .map(args => args.find((arg: any) => arg?.env)?.env);

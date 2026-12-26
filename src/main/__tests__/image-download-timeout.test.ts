@@ -9,6 +9,11 @@ const mockChild = Object.assign(new EventEmitter(), {
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd: string, _opts: any, cb?: any) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    callback?.(null, '', '');
+    return mockChild;
+  }),
   execFile: jest.fn(() => mockChild),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)

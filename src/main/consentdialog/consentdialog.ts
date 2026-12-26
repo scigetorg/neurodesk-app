@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { BrowserWindow } from 'electron';
+import { getAppAssetsDir, getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 
 export class ConsentDialog {
@@ -11,14 +12,12 @@ export class ConsentDialog {
       width: 500,
       height: 340,
       resizable: false,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('consentdialog')
     });
 
     this._resolve = options.onResult;
 
-    const logoSrc = fs.readFileSync(
-      path.join(__dirname, '../../../app-assets/icon.svg')
-    );
+    const logoSrc = fs.readFileSync(path.join(getAppAssetsDir(), 'icon.svg'));
 
     this._pageBody = `
       <style>

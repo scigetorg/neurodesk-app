@@ -5,6 +5,8 @@ import { WebContentsView } from 'electron';
 import { DarkThemeBGColor, LightThemeBGColor } from '../utils';
 import * as path from 'path';
 import * as fs from 'fs';
+import { getAppAssetsDir, getPreloadPath } from '../appPaths';
+import { registerViewHtml } from '../protocol';
 import { EventTypeRenderer } from '../eventtypes';
 import { getContainerCatalog } from '../config/catalogInstance';
 import { IMiniApp, toInlineScriptJson, toMiniApps } from './miniapps';
@@ -21,7 +23,7 @@ export class WelcomeView {
     this._isDarkTheme = options.isDarkTheme;
     this._view = new WebContentsView({
       webPreferences: {
-        preload: path.join(__dirname, './preload.js'),
+        preload: getPreloadPath('welcomeview'),
         devTools: process.env.NODE_ENV === 'development'
       }
     });
@@ -31,7 +33,7 @@ export class WelcomeView {
     );
 
     const scigetLogo = fs.readFileSync(
-      path.join(__dirname, '../../../app-assets/sciget.svg')
+      path.join(getAppAssetsDir(), 'sciget.svg')
     );
 
     // The catalog as it is now (cache or bundled); load() pushes the
@@ -954,9 +956,8 @@ export class WelcomeView {
   }
 
   load() {
-    this._view.webContents.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(this._pageSource)}`
-    );
+    const url = registerViewHtml(this._view.webContents, this._pageSource);
+    void this._view.webContents.loadURL(url);
 
     this._viewReady = new Promise<void>(resolve => {
       this._view.webContents.on('dom-ready', () => {

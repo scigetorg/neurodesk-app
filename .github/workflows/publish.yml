@@ -54,11 +54,11 @@ jobs:
     strategy:
       matrix:
         cfg:
-          - { platform: linux-64, platform_name: Linux x64,  os: ubuntu-latest, tinyrange_os: linux-amd64 }
-          - { platform: linux-arm64, platform_name: Linux arm64,  os: ubuntu-latest, tinyrange_os: linux-arm64 }
+          - { platform: linux-64, platform_name: Linux x64, os: ubuntu-latest, tinyrange_os: linux-amd64 }
+          - { platform: linux-arm64, platform_name: Linux arm64, os: ubuntu-latest, tinyrange_os: linux-arm64 }
           - { platform: mac, platform_name: macOS, os: macos-latest, tinyrange_os: darwin-arm64 }
           - { platform: win, platform_name: Windows, os: windows-latest, tinyrange_os: windows-amd64 }
-  
+
     name: '${{ matrix.cfg.platform_name }} installer'
     runs-on: ${{ matrix.cfg.os }}
     defaults:
@@ -76,14 +76,18 @@ jobs:
           cache: 'yarn'
 
       - name: Install dependencies
-        # pin Pillow version to prevent Windows build errors
         run: |
           npm install --global yarn --prefer-offline
-          yarn install
+          yarn install --frozen-lockfile
 
-      # - uses: actions/download-artifact@v6
-      #   with:
-      #     pattern: tinyrange-${{ matrix.cfg.tinyrange_os }}*
+      - name: Cache Linux packaging tool archives
+        if: matrix.cfg.platform == 'linux-64' || matrix.cfg.platform == 'linux-arm64'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron-builder/fpm
+            ~/.cache/electron-builder/7zip
+          key: electron-builder-linux-tools-${{ matrix.cfg.platform }}-${{ hashFiles('yarn.lock') }}
 
       - name: Get package info
         shell: bash
@@ -94,20 +98,18 @@ jobs:
 
       - name: Install TinyRange
         run: |
-          echo $(ls)
-          curl -o tinyrange.zip -L https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version}}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip
+          curl -fSL -o tinyrange.zip "https://github.com/tinyrange/tinyrange/releases/download/v${{ steps.package-info.outputs.tinyrange_version }}/tinyrange-${{ matrix.cfg.tinyrange_os }}.zip"
           if command -v unzip >/dev/null 2>&1; then
-            unzip tinyrange.zip
+            unzip -q tinyrange.zip
           else
             python -m zipfile -e tinyrange.zip .
           fi
-          echo $(ls)
 
-      - name: 'Find Release with tag v${{ steps.package-info.outputs.version}}'
+      - name: 'Find Release with tag v${{ steps.package-info.outputs.version }}'
         uses: actions/github-script@v8
         id: release-exists
         env:
-          APP_VERSION: ${{ steps.package-info.outputs.version}}
+          APP_VERSION: ${{ steps.package-info.outputs.version }}
         with:
           script: |
             const releases = await github.rest.repos.listReleases({
@@ -144,9 +146,27 @@ jobs:
             echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
             exit 1
           fi
-          set env DEBUG=electron-builder
-          yarn dist:${{ matrix.cfg.platform }}
+          DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
         if: steps.release-exists.outputs.result == 'true'
+
+      - name: Rewrite Windows update manifest for release filenames
+        if: matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
+        run: |
+          node scripts/rewrite-update-manifest.js \
+            --input dist/latest.yml \
+            --output dist/latest.release.yml \
+            --keep-only-mapped \
+            --map ScigetApp-Setup.exe=ScigetApp-Setup-Windows.exe
+
+      - name: Rewrite macOS update manifest for release filenames
+        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        run: |
+          node scripts/rewrite-update-manifest.js \
+            --input dist/latest-mac.yml \
+            --output dist/latest-mac.release.yml \
+            --keep-only-mapped \
+            --map ScigetApp-arm64.zip=ScigetApp-macOS-arm64.zip \
+            --map ScigetApp-x64.zip=ScigetApp-macOS-x64.zip
 
       - name: Upload Debian x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -218,7 +238,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.deb
           asset_name: ScigetApp-Setup-Debian-x64.deb
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Fedora Installer x64 as Release asset
@@ -228,7 +248,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.rpm
           asset_name: ScigetApp-Setup-Fedora-x64.rpm
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Debian Installer arm64 as Release asset
@@ -238,7 +258,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.deb
           asset_name: ScigetApp-Setup-Debian-arm64.deb
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Fedora Installer arm64 as Release asset
@@ -248,7 +268,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp.rpm
           asset_name: ScigetApp-Setup-Fedora-arm64.rpm
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS x64 Installer as Release asset
@@ -258,7 +278,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-x64.dmg
           asset_name: ScigetApp-Setup-macOS-x64.dmg
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS arm64 Installer as Release asset
@@ -268,7 +288,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-arm64.dmg
           asset_name: ScigetApp-Setup-macOS-arm64.dmg
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS x64 App as Release asset
@@ -278,7 +298,17 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-x64.zip
           asset_name: ScigetApp-macOS-x64.zip
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload macOS x64 Blockmap as Release asset
+        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/ScigetApp-x64.zip.blockmap
+          asset_name: ScigetApp-macOS-x64.zip.blockmap
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload macOS arm64 App as Release asset
@@ -288,7 +318,27 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-arm64.zip
           asset_name: ScigetApp-macOS-arm64.zip
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload macOS arm64 Blockmap as Release asset
+        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/ScigetApp-arm64.zip.blockmap
+          asset_name: ScigetApp-macOS-arm64.zip.blockmap
+          tag: v${{ steps.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload latest-mac.yml Release asset
+        if: matrix.cfg.platform == 'mac' && steps.release-exists.outputs.result == 'true'
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/latest-mac.release.yml
+          asset_name: latest-mac.yml
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload Windows Installer as Release asset
@@ -298,7 +348,17 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/ScigetApp-Setup.exe
           asset_name: ScigetApp-Setup-Windows.exe
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
+          overwrite: true
+
+      - name: Upload Windows Blockmap as Release asset
+        if: matrix.cfg.platform == 'win' && steps.release-exists.outputs.result == 'true'
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/ScigetApp-Setup.exe.blockmap
+          asset_name: ScigetApp-Setup-Windows.exe.blockmap
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
 
       - name: Upload latest.yml Release asset
@@ -306,10 +366,65 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/latest.yml
+          file: dist/latest.release.yml
           asset_name: latest.yml
-          tag: v${{ steps.package-info.outputs.version}}
+          tag: v${{ steps.package-info.outputs.version }}
           overwrite: true
+
+  verify-release-manifests:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Get package version
+        id: package-info
+        run: |
+          echo "version=$(python3 scripts/get_package_version.py --package_name neurodesk)" >> $GITHUB_OUTPUT
+
+      - name: Verify every manifest URL exists on the release
+        uses: actions/github-script@v8
+        env:
+          APP_VERSION: ${{ steps.package-info.outputs.version }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const tag = `v${process.env.APP_VERSION}`;
+            const releases = await github.rest.repos.listReleases({ owner, repo });
+            const release = releases.data.find(r => r.tag_name === tag && (r.draft || r.prerelease));
+            if (!release) {
+              core.info(`No draft/prerelease found for ${tag}; skipping manifest verification.`);
+              return;
+            }
+            const assetNames = new Set(release.assets.map(a => a.name));
+            for (const manifestName of ['latest.yml', 'latest-mac.yml']) {
+              const asset = release.assets.find(a => a.name === manifestName);
+              if (!asset) {
+                core.setFailed(`Release ${tag} is missing required manifest ${manifestName}`);
+                continue;
+              }
+              const res = await github.request('GET /repos/{owner}/{repo}/releases/assets/{asset_id}', {
+                owner,
+                repo,
+                asset_id: asset.id,
+                headers: { accept: 'application/octet-stream' }
+              });
+              const text = Buffer.from(res.data).toString('utf8');
+              const urls = [...text.matchAll(/^\s*-?\s*url:\s*(.+)$/gm)].map(m => m[1].trim().replace(/^['"]|['"]$/g, ''));
+              if (urls.length === 0) {
+                core.setFailed(`${manifestName} contains no file URLs`);
+              }
+              for (const url of urls) {
+                if (!assetNames.has(url)) {
+                  core.setFailed(`${manifestName} references missing release asset: ${url}`);
+                }
+                if (!assetNames.has(`${url}.blockmap`)) {
+                  core.setFailed(`${manifestName} references ${url} without matching ${url}.blockmap`);
+                }
+              }
+            }
 
   e2e-test:
     needs: publish

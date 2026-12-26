@@ -1,12 +1,12 @@
 // Copyright (c) Jupyter Development Team.
 // Distributed under the terms of the Modified BSD License.
 
+import { app } from 'electron';
 import * as ejs from 'ejs';
 import * as path from 'path';
 import * as fs from 'fs';
+import { getAppAssetsDir, getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
-
-const release = require(path.join(__dirname, '../..', 'package.json')).version;
 
 export class AboutDialog {
   constructor(options: AboutDialog.IOptions) {
@@ -15,12 +15,10 @@ export class AboutDialog {
       title: 'About Sciget Desktop App',
       width: 400,
       height: 275,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('aboutdialog')
     });
 
-    const logoSrc = fs.readFileSync(
-      path.join(__dirname, '../../../app-assets/icon.svg')
-    );
+    const logoSrc = fs.readFileSync(path.join(getAppAssetsDir(), 'icon.svg'));
 
     const template = `
       <style>
@@ -94,7 +92,7 @@ export class AboutDialog {
       </div>
     `;
     this._pageBody = ejs.render(template, {
-      version: release,
+      version: app.getVersion(),
       thisYear: new Date().getFullYear()
     });
   }

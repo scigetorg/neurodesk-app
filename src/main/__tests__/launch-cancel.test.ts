@@ -12,6 +12,11 @@ const mockChild = Object.assign(new EventEmitter(), {
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd: string, _opts: any, cb?: any) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    callback?.(null, '', '');
+    return mockChild;
+  }),
   execFile: jest.fn(() => mockChild),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
@@ -487,8 +492,10 @@ describe('ending a launch', () => {
   it('keeps track of the other servers when one cannot be stopped', async () => {
     const factory = new JupyterServerFactory();
     const first = await factory.createServer(options);
+    await settle();
     first.server.info.containerName = 'another-desktop';
     const second = await factory.createServer({ ...options, port: 57024 });
+    await settle();
     const stopped = expect(factory.stopServer(first.factoryId)).rejects.toThrow(
       'no engine'
     );

@@ -3,7 +3,7 @@
 
 import * as ejs from 'ejs';
 import { BrowserWindow } from 'electron';
-import * as path from 'path';
+import { getPreloadPath } from '../appPaths';
 import { appData } from '../config/appdata';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { EventManager } from '../eventmanager';
@@ -18,7 +18,7 @@ export class RemoteServerSelectDialog {
       title: 'Connect to existing Neurodesk Server',
       width: 700,
       height: 400,
-      preload: path.join(__dirname, './preload.js')
+      preload: getPreloadPath('remoteserverselectdialog')
     });
 
     const recentServers = appData.recentRemoteURLs;
