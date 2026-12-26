@@ -232,6 +232,42 @@ describe('Publish workflow Windows installer release gate', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('gates SignPath Windows code signing to release builds and regenerates metadata before artifact upload', () => {
+    const steps = workflow.jobs.publish.steps || [];
+    const signIndex = steps.findIndex(s =>
+      (s.uses || '').startsWith(
+        'signpath/github-action-submit-signing-request@'
+      )
+    );
+    const verifySignedIndex = steps.findIndex(s =>
+      (s.run || '').includes('scripts/finalize-signed-windows-release.js')
+    );
+    const uploadWinIndex = steps.findIndex(
+      s =>
+        (s.uses || '').startsWith('actions/upload-artifact@') &&
+        s.with?.name === 'ScigetApp-windows-installer'
+    );
+
+    expect(signIndex).toBeGreaterThan(-1);
+    expect(verifySignedIndex).toBeGreaterThan(signIndex);
+    expect(uploadWinIndex).toBeGreaterThan(verifySignedIndex);
+
+    const signStep = steps[signIndex];
+    expect(signStep.if).toContain("github.event_name != 'pull_request'");
+    expect(signStep.if).toContain(
+      "needs.check-release.outputs.release_exists == 'true'"
+    );
+    expect(signStep.if).toContain(
+      "steps.signpath-config.outputs.enabled == 'true'"
+    );
+    expect(signStep.with?.['wait-for-completion']).toBe(true);
+
+    const verifySignedStep = steps[verifySignedIndex];
+    expect(verifySignedStep.shell).toBe('powershell');
+    expect(verifySignedStep.run).toContain('Get-AuthenticodeSignature');
+    expect(verifySignedStep.run).toContain('ScigetApp-Setup-Windows.exe');
+  });
 });
 
 describe('Real-Windows installer verification script invariants', () => {

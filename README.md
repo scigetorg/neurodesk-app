@@ -74,3 +74,7 @@ Sciget stores its data in the following locations:
 ### See [troubleshooting guide](troubleshoot.md) for troubleshooting issues
 
 ### For contributing, see [developer documentation](dev.md)
+
+## Code Signing
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See our [Code Signing Policy](docs/code-signing-policy.md) for details on build provenance, team roles, and verification.
