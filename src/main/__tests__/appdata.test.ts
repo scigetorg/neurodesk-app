@@ -54,7 +54,34 @@ describe('ApplicationData', () => {
       ]);
       expect(saved.recentRemoteURLs).toHaveLength(1);
       expect(saved.sessions).toHaveLength(1);
+      expect(saved).not.toHaveProperty('supportBannerDismissed');
     } finally {
+      getPath.mockRestore();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists and restores supportBannerDismissed', () => {
+    const dataDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'neurodesk-appdata-')
+    );
+    const appDataPath = path.join(dataDir, 'app-data.json');
+    const getPath = jest.spyOn(app, 'getPath').mockImplementation(name => {
+      return name === 'userData' ? dataDir : os.homedir();
+    });
+
+    try {
+      appData.supportBannerDismissed = true;
+      appData.save();
+
+      const saved = JSON.parse(fs.readFileSync(appDataPath, 'utf8'));
+      expect(saved.supportBannerDismissed).toBe(true);
+
+      appData.supportBannerDismissed = false;
+      appData.read();
+      expect(appData.supportBannerDismissed).toBe(true);
+    } finally {
+      appData.supportBannerDismissed = false;
       getPath.mockRestore();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

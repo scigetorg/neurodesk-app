@@ -10,6 +10,7 @@ import { registerViewHtml } from '../protocol';
 import { EventTypeRenderer } from '../eventtypes';
 import { getContainerCatalog } from '../config/catalogInstance';
 import { IMiniApp, toInlineScriptJson, toMiniApps } from './miniapps';
+import { DONATE_URL, isSurveyActive, SURVEY_URL } from './supportBanner';
 
 function catalogMiniApps(): IMiniApp[] {
   const catalog = getContainerCatalog();
@@ -40,6 +41,14 @@ export class WelcomeView {
     // refreshed one when the network fetch completes.
     this._miniApps = catalogMiniApps();
     const miniAppsJson = toInlineScriptJson(this._miniApps);
+    const supportBannerDismissed = Boolean(options.supportBannerDismissed);
+    const surveyActive = isSurveyActive(options.now);
+    const supportBannerConfigJson = toInlineScriptJson({
+      donateUrl: DONATE_URL,
+      surveyUrl: SURVEY_URL,
+      surveyActive,
+      dismissed: supportBannerDismissed
+    });
 
     this._pageSource = `
       <!DOCTYPE html>
@@ -450,7 +459,7 @@ export class WelcomeView {
             .search-container {
                 position: relative;
                 max-width: 500px;
-                margin: 0 auto 40px auto;
+                margin: 0 auto 24px auto;
             }
 
             .search-input {
@@ -524,85 +533,181 @@ export class WelcomeView {
             .app-ui-dark #notification-panel .close-button {
               fill: #bcbcbc;
             }
-            #survey-reminder {
-              position: fixed;
-              bottom: 24px;
-              right: 24px;
-              width: 280px;
-              background: white;
+            #support-banner {
+              background: #f8fafc;
+              border: 1px solid #e2e8f0;
+              border-left: 3px solid #d97706;
               border-radius: 4px;
-              box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-              padding: 16px;
-              z-index: 1000;
+              padding: 10px 14px;
+              margin: 0 auto 24px auto;
+            }
+            .app-ui-dark #support-banner {
+              background: #2d2d2d;
+              border-color: #444444;
+              border-left-color: #ffd0a3;
+            }
+            #support-banner[hidden],
+            #support-feedback-details[hidden],
+            #support-footer[hidden],
+            #support-feedback-btn[hidden],
+            #support-footer-sep[hidden],
+            #support-footer-feedback[hidden] {
               display: none;
             }
-            .app-ui-dark #survey-reminder {
-              background: #4f4f4f;
-              box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-            }
-            #survey-reminder-header {
+            .support-banner-row {
               display: flex;
+              align-items: center;
               justify-content: space-between;
-              align-items: flex-start;
-              margin-bottom: 8px;
+              gap: 12px;
+              flex-wrap: wrap;
             }
-            #survey-reminder-title {
-              font-weight: 600;
-              font-size: 0.9rem;
-              color: #2d3748;
+            .support-banner-copy {
+              display: flex;
+              align-items: baseline;
+              gap: 8px;
+              flex-wrap: wrap;
+              min-width: 0;
+              flex: 1;
             }
-            .app-ui-dark #survey-reminder-title {
-              color: #e2e8f0;
-            }
-            #survey-reminder-close {
-              cursor: pointer;
-              width: 16px;
-              height: 16px;
-              fill: #a0aec0;
-              flex-shrink: 0;
-              margin-left: 8px;
-              margin-top: 1px;
-            }
-            #survey-reminder-close:hover {
-              fill: #718096;
-            }
-            .app-ui-dark #survey-reminder-close:hover {
-              fill: #e2e8f0;
-            }
-            .scroll-box {
-              max-height: 150px;
-              overflow-y: auto;
-              margin-bottom: 12px;
-            }
-            #survey-reminder-desc {
-              font-size: 0.72rem;
-              color: #718096;
-              margin-bottom: 12px;
-              line-height: 1.4;
-            }
-            #survey-reminder-desc-small {
-              font-size: 0.62rem;
-              color: #718096;
-              margin-bottom: 12px;
-              line-height: 1.4;
-            }
-            .app-ui-dark #survey-reminder-desc {
-              color: #a0aec0;
-            }
-            #survey-reminder-btn {
-              display: inline-block;
-              padding: 8px 16px;
-              background: #ffd0a3;
-              color: black;
+            .support-banner-title {
               font-weight: 600;
               font-size: 0.85rem;
-              border-radius: 4px;
-              cursor: pointer;
-              border: none;
-              transition: background 0.2s ease;
+              color: #2d3748;
+              white-space: nowrap;
             }
-            #survey-reminder-btn:hover {
+            .app-ui-dark .support-banner-title {
+              color: #e2e8f0;
+            }
+            .support-banner-desc {
+              font-size: 0.8rem;
+              color: #4a5568;
+              line-height: 1.4;
+            }
+            .app-ui-dark .support-banner-desc {
+              color: #cbd5e0;
+            }
+            .support-banner-actions {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              flex-shrink: 0;
+            }
+            .support-btn {
+              padding: 5px 12px;
+              border-radius: 4px;
+              font-weight: 600;
+              font-size: 0.78rem;
+              cursor: pointer;
+              transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+              white-space: nowrap;
+            }
+            .support-btn-primary {
+              background: #ffd0a3;
+              color: #1a202c;
+              border: 1px solid transparent;
+            }
+            .support-btn-primary:hover {
               background: #d97706;
+              color: #ffffff;
+            }
+            .support-btn-secondary {
+              background: transparent;
+              color: #2d3748;
+              border: 1px solid #cbd5e0;
+            }
+            .support-btn-secondary:hover {
+              background: #edf2f7;
+              border-color: #a0aec0;
+            }
+            .app-ui-dark .support-btn-secondary {
+              color: #e2e8f0;
+              border-color: #666666;
+            }
+            .app-ui-dark .support-btn-secondary:hover {
+              background: #3d3d3d;
+              border-color: #888888;
+            }
+            .support-banner-close {
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              background: none;
+              border: none;
+              padding: 4px;
+              cursor: pointer;
+              border-radius: 4px;
+              color: #a0aec0;
+              transition: color 0.15s ease;
+            }
+            .support-banner-close svg {
+              width: 15px;
+              height: 15px;
+              fill: currentColor;
+            }
+            .support-banner-close:hover {
+              color: #4a5568;
+            }
+            .app-ui-dark .support-banner-close:hover {
+              color: #e2e8f0;
+            }
+            #support-feedback-details {
+              margin-top: 10px;
+              padding-top: 10px;
+              border-top: 1px solid #e2e8f0;
+            }
+            .app-ui-dark #support-feedback-details {
+              border-top-color: #444444;
+            }
+            .support-feedback-text {
+              font-size: 0.78rem;
+              color: #4a5568;
+              line-height: 1.45;
+              margin-bottom: 6px;
+            }
+            .support-feedback-note {
+              font-size: 0.72rem;
+              color: #718096;
+              line-height: 1.45;
+              margin-bottom: 10px;
+            }
+            .app-ui-dark .support-feedback-text {
+              color: #cbd5e0;
+            }
+            .app-ui-dark .support-feedback-note {
+              color: #a0aec0;
+            }
+            .support-feedback-actions {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+            }
+            #support-footer {
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              gap: 8px;
+              padding: 4px 0 16px 0;
+              font-size: 0.78rem;
+              color: #718096;
+            }
+            .app-ui-dark #support-footer {
+              color: #a0aec0;
+            }
+            .support-footer-link {
+              background: none;
+              border: none;
+              padding: 0;
+              font: inherit;
+              color: inherit;
+              text-decoration: underline;
+              text-underline-offset: 2px;
+              cursor: pointer;
+            }
+            .support-footer-link:hover {
+              color: #d97706;
+            }
+            .app-ui-dark .support-footer-link:hover {
+              color: #ffd0a3;
             }
           </style>
           <script>
@@ -639,9 +744,51 @@ export class WelcomeView {
                   <div class="search-icon">&#128269;</div>
               </div>
 
+              <aside id="support-banner" aria-label="Support Sciget"${
+                supportBannerDismissed ? ' hidden' : ''
+              }>
+                <div class="support-banner-row">
+                  <div class="support-banner-copy">
+                    <span class="support-banner-title">Support us</span>
+                    <span class="support-banner-desc">Sciget is free, open research infrastructure. Help keep it sustainable.</span>
+                  </div>
+                  <div class="support-banner-actions">
+                    <button type="button" id="support-donate-btn" class="support-btn support-btn-primary">Donate</button>
+                    <button type="button" id="support-feedback-btn" class="support-btn support-btn-secondary" aria-expanded="false" aria-controls="support-feedback-details"${
+                      surveyActive ? '' : ' hidden'
+                    }>Provide feedback</button>
+                    <button type="button" id="support-banner-close" class="support-banner-close" title="Dismiss" aria-label="Dismiss support banner">
+                      <svg viewBox="0 0 512 512" aria-hidden="true">
+                        <use href="#circle-xmark" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="support-feedback-details" hidden>
+                  <p class="support-feedback-text">The Neurodesk team is conducting a voluntary online survey lasting approximately 15 minutes, or up to 25 minutes if you use more than one of the platforms, about experiences with Neurodesk, NeurodeskEDU and/or Sciget, priorities for future features, and views about possible future collection of platform usage data.</p>
+                  <p class="support-feedback-note">The research survey does not collect usage logs. Most questions use rating scales or multiple-choice responses. No compensation is offered, and taking part will not affect your access or support. Read the study information and decide whether to participate in the survey.</p>
+                  <div class="support-feedback-actions">
+                    <button type="button" id="support-survey-btn" class="support-btn support-btn-primary">Open survey</button>
+                  </div>
+                </div>
+              </aside>
+
               <div class="apps-grid" id="appsGrid">
                   <!-- Apps will be dynamically generated here -->
               </div>
+
+              <footer id="support-footer" aria-label="Support Sciget"${
+                supportBannerDismissed ? '' : ' hidden'
+              }>
+                <span>Support us:</span>
+                <button type="button" id="support-footer-donate" class="support-footer-link">Donate</button>
+                <span id="support-footer-sep" class="support-footer-sep" aria-hidden="true"${
+                  surveyActive ? '' : ' hidden'
+                }>&middot;</span>
+                <button type="button" id="support-footer-feedback" class="support-footer-link"${
+                  surveyActive ? '' : ' hidden'
+                }>Provide feedback</button>
+              </footer>
           </div>
           <div id="notification-panel">
             <div id="notification-panel-message">
@@ -651,20 +798,6 @@ export class WelcomeView {
                 <use href="#circle-xmark" />
               </svg>
             </div>
-          </div>
-
-          <div id="survey-reminder">
-            <div id="survey-reminder-header">
-              <span id="survey-reminder-title">Help us understand user needs</span>
-              <svg id="survey-reminder-close" onclick="this.parentElement.parentElement.style.display = 'none';" viewBox="0 0 512 512" title="Dismiss">
-                <use href="#circle-xmark" />
-              </svg>
-            </div>
-            <div class="scroll-box">
-            <p id="survey-reminder-desc">The Neurodesk team is conducting a voluntary online survey lasting approximately 15 minutes, or up to 25 minutes if you use more than one of the platforms, about experiences with Neurodesk, NeurodeskEDU and/or Sciget, priorities for future features, and views about possible future collection of platform usage data.</p>
-            <p id="survey-reminder-desc-small">The research survey does not collect usage logs. Most questions use rating scales or multiple-choice responses. No compensation is offered, and taking part will not affect your access or support. Read the study information and decide whether to participate in the survey.</p>
-            </div>
-            <button id="survey-reminder-btn" onclick="openSurveyLink()">Participate</button>
           </div>
 
           <script>
@@ -928,22 +1061,70 @@ export class WelcomeView {
             showNotificationPanel(message, closable);
           });
 
-          // Survey reminder: visible Oct 1 – Dec 1, 2026 (two-month window)
-          const SURVEY_URL = 'https://uniofqueensland.au1.qualtrics.com/jfe/form/SV_1MvJiHaCQZ4I0Tk';
-          const SURVEY_START = new Date('2026-10-01');
-          const SURVEY_END = new Date('2027-03-15');
+          const supportBannerConfig = ${supportBannerConfigJson};
 
-          function initSurveyReminder() {
-            const now = new Date();
-            if (now < SURVEY_START || now > SURVEY_END) return;
-            document.getElementById('survey-reminder').style.display = 'block';
+          function initSupportBanner() {
+            const banner = document.getElementById('support-banner');
+            const footer = document.getElementById('support-footer');
+            const donateBtn = document.getElementById('support-donate-btn');
+            const feedbackBtn = document.getElementById('support-feedback-btn');
+            const closeBtn = document.getElementById('support-banner-close');
+            const feedbackDetails = document.getElementById('support-feedback-details');
+            const surveyBtn = document.getElementById('support-survey-btn');
+            const footerDonate = document.getElementById('support-footer-donate');
+            const footerSep = document.getElementById('support-footer-sep');
+            const footerFeedback = document.getElementById('support-footer-feedback');
+
+            function setBannerVisible(visible) {
+              banner.hidden = !visible;
+              footer.hidden = visible;
+              if (!visible) {
+                feedbackDetails.hidden = true;
+                feedbackBtn.setAttribute('aria-expanded', 'false');
+              }
+            }
+
+            if (!supportBannerConfig.surveyActive) {
+              feedbackBtn.hidden = true;
+              feedbackDetails.hidden = true;
+              footerSep.hidden = true;
+              footerFeedback.hidden = true;
+            }
+
+            setBannerVisible(!supportBannerConfig.dismissed);
+
+            donateBtn.addEventListener('click', () => {
+              window.electronAPI.openNewsLink(supportBannerConfig.donateUrl);
+            });
+
+            footerDonate.addEventListener('click', () => {
+              window.electronAPI.openNewsLink(supportBannerConfig.donateUrl);
+            });
+
+            feedbackBtn.addEventListener('click', () => {
+              const expanded = feedbackDetails.hidden;
+              feedbackDetails.hidden = !expanded;
+              feedbackBtn.setAttribute('aria-expanded', String(expanded));
+            });
+
+            surveyBtn.addEventListener('click', () => {
+              window.electronAPI.openNewsLink(supportBannerConfig.surveyUrl);
+            });
+
+            footerFeedback.addEventListener('click', () => {
+              setBannerVisible(true);
+              feedbackDetails.hidden = false;
+              feedbackBtn.setAttribute('aria-expanded', 'true');
+              banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            });
+
+            closeBtn.addEventListener('click', () => {
+              setBannerVisible(false);
+              window.electronAPI.setSupportBannerDismissed(true);
+            });
           }
 
-          function openSurveyLink() {
-            window.electronAPI.openNewsLink(SURVEY_URL);
-          }
-
-          document.addEventListener('DOMContentLoaded', initSurveyReminder);
+          document.addEventListener('DOMContentLoaded', initSupportBanner);
 
           </script>
         </body>
@@ -1002,5 +1183,7 @@ export class WelcomeView {
 export namespace WelcomeView {
   export interface IOptions {
     isDarkTheme: boolean;
+    supportBannerDismissed?: boolean;
+    now?: Date;
   }
 }
