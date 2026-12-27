@@ -77,6 +77,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openNewsLink: (newsLink: string) => {
     ipcRenderer.send(EventTypeMain.OpenNewsLink, newsLink);
   },
+  setSupportBannerDismissed: (dismissed: boolean) => {
+    ipcRenderer.send(EventTypeMain.SetSupportBannerDismissed, dismissed);
+  },
   getFavorites: (): Promise<string[]> => {
     return ipcRenderer.invoke(EventTypeMain.GetFavorites);
   },

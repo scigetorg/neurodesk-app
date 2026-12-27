@@ -330,7 +330,8 @@ export class SessionWindow implements IDisposable {
 
   private _loadWelcomeView() {
     const welcomeView = new WelcomeView({
-      isDarkTheme: this._isDarkTheme
+      isDarkTheme: this._isDarkTheme,
+      supportBannerDismissed: appData.supportBannerDismissed
     });
     this._window.contentView.addChildView(welcomeView.view);
     welcomeView.view.setBounds({
@@ -507,6 +508,17 @@ export class SessionWindow implements IDisposable {
         } catch (error) {
           console.error('Invalid news URL');
         }
+      }
+    );
+
+    this._evm.registerEventHandler(
+      EventTypeMain.SetSupportBannerDismissed,
+      (event, dismissed) => {
+        if (event.sender !== this._welcomeView?.view?.webContents) {
+          return;
+        }
+        appData.supportBannerDismissed = Boolean(dismissed);
+        appData.save();
       }
     );
 

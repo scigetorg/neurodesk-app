@@ -99,6 +99,8 @@ export class ApplicationData {
         });
       }
     }
+
+    this.supportBannerDismissed = jsonData.supportBannerDismissed === true;
   }
 
   save() {
@@ -126,6 +128,10 @@ export class ApplicationData {
         title: newsItem.title,
         link: newsItem.link
       });
+    }
+
+    if (this.supportBannerDismissed) {
+      appDataJSON.supportBannerDismissed = true;
     }
 
     fs.writeFileSync(appDataPath, JSON.stringify(appDataJSON, null, 2));
@@ -183,6 +189,7 @@ export class ApplicationData {
   sessions: SessionConfig[] = [];
   recentRemoteURLs: IRecentRemoteURL[] = [];
   persistentRemotePartitions: string[] = [];
+  supportBannerDismissed = false;
 }
 
 export const appData = ApplicationData.getSingleton();

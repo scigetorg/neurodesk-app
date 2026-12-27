@@ -56,7 +56,8 @@ export enum EventTypeMain {
   SetTelemetryConsent = 'set-telemetry-consent',
   FetchReleases = 'fetch-releases',
   GetFavorites = 'get-favorites',
-  ToggleFavorite = 'toggle-favorite'
+  ToggleFavorite = 'toggle-favorite',
+  SetSupportBannerDismissed = 'set-support-banner-dismissed'
 }
 
 // events sent to Renderer process
