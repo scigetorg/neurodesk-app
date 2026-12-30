@@ -9,12 +9,56 @@ import * as yaml from 'js-yaml';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
   finalizeSignedWindowsRelease,
+  matchesElectronUpdaterPublisher,
   parseDistinguishedName,
   verifySignerSubject
 } = require('../../../scripts/finalize-signed-windows-release');
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { parseDn } = require('builder-util-runtime');
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const {
+  verifySignature: verifyElectronUpdaterSignature
+} = require('electron-updater/out/windowsExecutableCodeSignatureVerifier');
+
+async function verifyWithElectronUpdater(
+  subject: string,
+  expectedPublisher: string
+): Promise<boolean> {
+  const dummyPath = path.join(os.tmpdir(), 'ScigetApp-Setup.exe');
+  const payload = JSON.stringify({
+    Status: 0,
+    Path: dummyPath,
+    SignerCertificate: {
+      Subject: subject
+    }
+  });
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn()
+  };
+  const nodeChildProcess = require('child_process');
+  const spy = jest
+    .spyOn(nodeChildProcess, 'execFile')
+    .mockImplementation((...args: any[]) => {
+      const cb = args[args.length - 1];
+      cb(null, payload, '');
+      return {} as any;
+    });
+  try {
+    const result = await verifyElectronUpdaterSignature(
+      [expectedPublisher],
+      dummyPath,
+      logger
+    );
+    return result === null;
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 const scriptPath = path.resolve(
   __dirname,
@@ -229,38 +273,125 @@ describe('Authenticode signer DN parsing and exact identity verification', () =>
     expect(verifySignerSubject(stSubject, stSubject).mode).toBe('dn');
   });
 
-  it('accepts quoted DN values and cross-representation escaped DNs', () => {
+  it('accepts updater-compatible quoted DN values and escaped commas', async () => {
     const quotedSubject =
       'CN="SignPath Foundation, Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US';
 
-    // Plain publisher name containing a comma matches quoted CN.
+    // Plain publisher name containing a comma matches quoted CN in both validators.
     expect(
       verifySignerSubject(quotedSubject, 'SignPath Foundation, Inc.').mode
     ).toBe('cn');
-
-    // Quoted expected DN matches quoted subject DN.
-    expect(verifySignerSubject(quotedSubject, quotedSubject).mode).toBe('dn');
-
-    // RFC 2253 backslash-escaped expected DN matches quoted subject DN.
     expect(
-      verifySignerSubject(
+      await verifyWithElectronUpdater(
         quotedSubject,
-        'CN=SignPath Foundation\\, Inc., O=SignPath Foundation\\, Inc., L=Lewes, S=Delaware, C=US'
-      ).mode
-    ).toBe('dn');
+        'SignPath Foundation, Inc.'
+      )
+    ).toBe(true);
 
-    // Windows doubled quotes and backslash-escaped quotes represent the same value.
+    // Quoted expected DN matches quoted subject DN in both validators.
+    expect(verifySignerSubject(quotedSubject, quotedSubject).mode).toBe('dn');
+    expect(await verifyWithElectronUpdater(quotedSubject, quotedSubject)).toBe(
+      true
+    );
+
+    // RFC 2253 backslash-escaped comma DN matches quoted subject DN in both validators.
+    const escapedCommaDn =
+      'CN=SignPath Foundation\\, Inc., O=SignPath Foundation\\, Inc., L=Lewes, S=Delaware, C=US';
+    expect(verifySignerSubject(quotedSubject, escapedCommaDn).mode).toBe('dn');
+    expect(await verifyWithElectronUpdater(quotedSubject, escapedCommaDn)).toBe(
+      true
+    );
+
+    // Identical Windows doubled-quote DN is accepted by both strict DN and electron-updater.
     const doubledQuoteSubject =
       'CN="SignPath ""Open"", Inc.", O="SignPath Foundation", C=US';
     expect(
-      verifySignerSubject(doubledQuoteSubject, 'SignPath "Open", Inc.').mode
-    ).toBe('cn');
-    expect(
-      verifySignerSubject(
-        doubledQuoteSubject,
-        'CN="SignPath \\"Open\\", Inc.", O="SignPath Foundation", C=US'
-      ).mode
+      verifySignerSubject(doubledQuoteSubject, doubledQuoteSubject).mode
     ).toBe('dn');
+    expect(
+      await verifyWithElectronUpdater(doubledQuoteSubject, doubledQuoteSubject)
+    ).toBe(true);
+  });
+
+  it('rejects quoted and escaped identities that electron-updater@6.8.11 rejects at runtime', async () => {
+    const doubledQuoteSubject =
+      'CN="SignPath ""Open"", Inc.", O="SignPath Foundation", C=US';
+    const backslashQuoteSubject =
+      'CN="SignPath \\"Open\\", Inc.", O="SignPath Foundation", C=US';
+
+    // builder-util-runtime parseDn strips "" inside quotes ("SignPath Open, Inc."),
+    // so electron-updater@6.8.11 rejects plain CN 'SignPath "Open", Inc.'.
+    expect(
+      await verifyWithElectronUpdater(
+        doubledQuoteSubject,
+        'SignPath "Open", Inc.'
+      )
+    ).toBe(false);
+    expect(() =>
+      verifySignerSubject(doubledQuoteSubject, 'SignPath "Open", Inc.')
+    ).toThrow(/rejected by electron-updater CN verification/);
+
+    // builder-util-runtime parseDn does not unescape \" inside quotes, so it
+    // misparses the DN and drops subsequent attributes (O, C).
+    expect(
+      await verifyWithElectronUpdater(
+        doubledQuoteSubject,
+        backslashQuoteSubject
+      )
+    ).toBe(false);
+    expect(() =>
+      verifySignerSubject(doubledQuoteSubject, backslashQuoteSubject)
+    ).toThrow(/electron-updater's DN parser drops expected attribute/);
+
+    // Even when both sides use \" inside quotes, parseDn silently drops O and C,
+    // which would weaken runtime checks; CI must reject it.
+    expect(() =>
+      verifySignerSubject(backslashQuoteSubject, backslashQuoteSubject)
+    ).toThrow(/electron-updater's DN parser drops expected attribute/);
+
+    // Plain CN against a backslash-escaped quoted subject is also rejected by updater.
+    expect(
+      await verifyWithElectronUpdater(
+        backslashQuoteSubject,
+        'SignPath "Open", Inc.'
+      )
+    ).toBe(false);
+    expect(() =>
+      verifySignerSubject(backslashQuoteSubject, 'SignPath "Open", Inc.')
+    ).toThrow(/rejected by electron-updater CN verification/);
+
+    // Quote-stripped plain CN that updater would accept loosely must still be
+    // rejected by strict DN validation (prevents accepting wrong CN).
+    expect(
+      await verifyWithElectronUpdater(
+        doubledQuoteSubject,
+        'SignPath Open, Inc.'
+      )
+    ).toBe(true);
+    expect(() =>
+      verifySignerSubject(doubledQuoteSubject, 'SignPath Open, Inc.')
+    ).toThrow(/Unexpected Authenticode signer subject/);
+
+    // RFC 2253 multi-byte UTF-8 hex escapes (\C3\A9) are decoded as Latin-1 by
+    // parseDn, so electron-updater rejects them against UTF-8 subjects.
+    const utf8Subject = 'CN=Café, O=SignPath Foundation, C=US';
+    const utf8HexExpected = 'CN=Caf\\C3\\A9, O=SignPath Foundation, C=US';
+    expect(await verifyWithElectronUpdater(utf8Subject, utf8HexExpected)).toBe(
+      false
+    );
+    expect(() => verifySignerSubject(utf8Subject, utf8HexExpected)).toThrow(
+      /rejected by electron-updater DN verification/
+    );
+
+    // Backslash-space followed by a hex digit (\ a) is misparsed as 0x0a by parseDn.
+    const spaceHexSubject = 'CN=SignPath a, O=SignPath Foundation, C=US';
+    const spaceHexExpected = 'CN=SignPath\\ a, O=SignPath Foundation, C=US';
+    expect(
+      await verifyWithElectronUpdater(spaceHexSubject, spaceHexExpected)
+    ).toBe(false);
+    expect(() =>
+      verifySignerSubject(spaceHexSubject, spaceHexExpected)
+    ).toThrow(/rejected by electron-updater DN verification/);
   });
 
   it('rejects partial, prefix, suffix, and superstring CN or DN matches', () => {
@@ -380,7 +511,7 @@ describe('Authenticode signer DN parsing and exact identity verification', () =>
     );
   });
 
-  it('agrees with builder-util-runtime parseDn used by electron-updater', () => {
+  it('maintains exact parity with electron-updater@6.8.11 verifier and never accepts what updater rejects', async () => {
     const samples = [
       standardSubject,
       'CN="SignPath Foundation, Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US',
@@ -393,11 +524,101 @@ describe('Authenticode signer DN parsing and exact identity verification', () =>
         expect(ours.get(key)).toEqual([value]);
       }
     }
+
+    const matrix: Array<{
+      subject: string;
+      expected: string;
+      updaterAccepts: boolean;
+      strictAndUpdaterAccepts: boolean;
+    }> = [
+      {
+        subject: standardSubject,
+        expected: 'SignPath Foundation',
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: true
+      },
+      {
+        subject: standardSubject,
+        expected: standardSubject,
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: true
+      },
+      {
+        subject:
+          'CN="SignPath Foundation, Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US',
+        expected: 'SignPath Foundation, Inc.',
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: true
+      },
+      {
+        subject:
+          'CN="SignPath Foundation, Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US',
+        expected:
+          'CN=SignPath Foundation\\, Inc., O=SignPath Foundation\\, Inc., L=Lewes, S=Delaware, C=US',
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: true
+      },
+      {
+        subject: 'CN="SignPath ""Open"", Inc.", O="SignPath Foundation", C=US',
+        expected: 'SignPath "Open", Inc.',
+        updaterAccepts: false,
+        strictAndUpdaterAccepts: false
+      },
+      {
+        subject: 'CN="SignPath ""Open"", Inc.", O="SignPath Foundation", C=US',
+        expected:
+          'CN="SignPath \\"Open\\", Inc.", O="SignPath Foundation", C=US',
+        updaterAccepts: false,
+        strictAndUpdaterAccepts: false
+      },
+      {
+        subject: 'CN=Attacker Corp, CN=SignPath Foundation, O=Attacker, C=US',
+        expected: 'SignPath Foundation',
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: false
+      },
+      {
+        subject: standardSubject,
+        expected: 'CN=SignPath Foundation, bogus',
+        updaterAccepts: true,
+        strictAndUpdaterAccepts: false
+      },
+      {
+        subject: standardSubject,
+        expected: 'SignPath',
+        updaterAccepts: false,
+        strictAndUpdaterAccepts: false
+      }
+    ];
+
+    for (const row of matrix) {
+      const actualUpdater = await verifyWithElectronUpdater(
+        row.subject,
+        row.expected
+      );
+      expect(actualUpdater).toBe(row.updaterAccepts);
+      expect(
+        matchesElectronUpdaterPublisher(row.subject, row.expected).matches
+      ).toBe(actualUpdater);
+
+      let verifierAccepted = false;
+      try {
+        verifySignerSubject(row.subject, row.expected);
+        verifierAccepted = true;
+      } catch {
+        verifierAccepted = false;
+      }
+      expect(verifierAccepted).toBe(row.strictAndUpdaterAccepts);
+      // Critical invariant: CI verifier must NEVER accept what electron-updater rejects.
+      if (verifierAccepted) {
+        expect(actualUpdater).toBe(true);
+      }
+    }
   });
 
   it('supports --verify-signer-only CLI mode via environment variables', () => {
     const quotedSubject =
-      'CN="SignPath ""Foundation"", Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US';
+      'CN="SignPath Foundation, Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US';
 
     const ok = childProcess.spawnSync(
       process.execPath,
@@ -407,12 +628,29 @@ describe('Authenticode signer DN parsing and exact identity verification', () =>
           ...process.env,
           SIGNER_SUBJECT: quotedSubject,
           EXPECTED_PUBLISHER:
-            'CN="SignPath \\"Foundation\\", Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US'
+            'CN=SignPath Foundation\\, Inc., O=SignPath Foundation\\, Inc., L=Lewes, S=Delaware, C=US'
         },
         encoding: 'utf8'
       }
     );
     expect(ok.status).toBe(0);
+
+    const failIncompatibleQuotes = childProcess.spawnSync(
+      process.execPath,
+      [scriptPath, '--verify-signer-only'],
+      {
+        env: {
+          ...process.env,
+          SIGNER_SUBJECT:
+            'CN="SignPath ""Foundation"", Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US',
+          EXPECTED_PUBLISHER:
+            'CN="SignPath \\"Foundation\\", Inc.", O="SignPath Foundation, Inc.", L=Lewes, S=Delaware, C=US'
+        },
+        encoding: 'utf8'
+      }
+    );
+    expect(failIncompatibleQuotes.status).not.toBe(0);
+    expect(failIncompatibleQuotes.stderr).toContain('electron-updater');
 
     const fail = childProcess.spawnSync(
       process.execPath,

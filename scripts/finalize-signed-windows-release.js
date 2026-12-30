@@ -5,6 +5,27 @@ const {
   buildBlockMap
 } = require('app-builder-lib/out/targets/blockmap/blockmap');
 
+function loadElectronUpdaterParseDn() {
+  try {
+    const updaterDir = path.dirname(
+      require.resolve('electron-updater/package.json')
+    );
+    const runtimePath = require.resolve('builder-util-runtime', {
+      paths: [updaterDir]
+    });
+    const runtime = require(runtimePath);
+    if (runtime && typeof runtime.parseDn === 'function') {
+      return runtime.parseDn;
+    }
+  } catch {
+    // Fall back to direct builder-util-runtime resolution below.
+  }
+  const { parseDn } = require('builder-util-runtime');
+  return parseDn;
+}
+
+const parseElectronUpdaterDn = loadElectronUpdaterParseDn();
+
 /**
  * Regenerate a standalone gzip `.blockmap` and update `latest.yml` for a
  * Windows NSIS installer that was code-signed after `electron-builder` ran
@@ -304,9 +325,59 @@ function hasUnquotedEquals(str) {
 }
 
 /**
+ * Mirror electron-updater's Windows signature verifier subject matching
+ * (`windowsExecutableCodeSignatureVerifier.ts` + `builder-util-runtime`'s
+ * `parseDn`) so CI never accepts a signer subject / expected publisher pair
+ * that electron-updater would reject on end-user auto-updates.
+ */
+function matchesElectronUpdaterPublisher(subject, expectedPublisher) {
+  const updaterSubject = parseElectronUpdaterDn(subject);
+  const updaterExpected = parseElectronUpdaterDn(expectedPublisher);
+
+  if (updaterExpected.size > 0) {
+    const mismatched = [];
+    for (const [key, expectedValue] of updaterExpected.entries()) {
+      const actualValue = updaterSubject.get(key);
+      if (actualValue !== expectedValue) {
+        mismatched.push(
+          `attribute '${key}' expected '${expectedValue}', got '${
+            actualValue === undefined ? '<missing>' : actualValue
+          }'`
+        );
+      }
+    }
+    return {
+      matches: mismatched.length === 0,
+      mode: 'dn',
+      reason: mismatched.join('; '),
+      updaterExpected,
+      updaterSubject
+    };
+  }
+
+  const actualCn = updaterSubject.get('CN');
+  const matches = expectedPublisher === actualCn;
+  return {
+    matches,
+    mode: 'cn',
+    reason: matches
+      ? ''
+      : `expected exact CN='${expectedPublisher}', got '${
+          actualCn === undefined ? '<missing>' : actualCn
+        }'`,
+    updaterExpected,
+    updaterSubject
+  };
+}
+
+/**
  * Verify that an Authenticode certificate Subject DN matches the expected
- * publisher identity using exact DN attribute comparison (aligned with
- * electron-updater's Windows signature verifier, without substring matching).
+ * publisher identity using BOTH:
+ * 1. Strict X.500 / RFC 2253 / Windows DN exact attribute comparison
+ *    (rejecting partial, prefix, suffix, duplicate, and malformed DNs), AND
+ * 2. Exact `electron-updater` / `builder-util-runtime` `parseDn` runtime
+ *    compatibility (ensuring CI never accepts a subject/publisher pair that
+ *    `electron-updater` would reject during auto-update).
  *
  * `expectedPublisher` may be either:
  * - A plain Common Name (e.g. "SignPath Foundation"), matched strictly against
@@ -366,6 +437,31 @@ function verifySignerSubject(subject, expectedPublisher) {
       }
     }
 
+    const updaterCheck = matchesElectronUpdaterPublisher(
+      subject,
+      expectedPublisher
+    );
+    if (updaterCheck.mode !== 'dn') {
+      throw new Error(
+        `Unexpected Authenticode signer subject '${subject}': expected publisher DN '${expectedPublisher}' is not parsed as a DN by electron-updater`
+      );
+    }
+    const droppedKeys = Array.from(expectedAttrs.keys()).filter(
+      key => !updaterCheck.updaterExpected.has(key)
+    );
+    if (droppedKeys.length > 0) {
+      throw new Error(
+        `Unexpected Authenticode signer subject '${subject}': electron-updater's DN parser drops expected attribute(s) [${droppedKeys.join(
+          ', '
+        )}] from publisher '${expectedPublisher}'`
+      );
+    }
+    if (!updaterCheck.matches) {
+      throw new Error(
+        `Unexpected Authenticode signer subject '${subject}': rejected by electron-updater DN verification for publisher '${expectedPublisher}' (${updaterCheck.reason})`
+      );
+    }
+
     return {
       mode: 'dn',
       matchedAttributes: Object.fromEntries(expectedAttrs.entries()),
@@ -378,6 +474,20 @@ function verifySignerSubject(subject, expectedPublisher) {
     const gotDesc = cnValues ? cnValues.join(', ') : '<missing>';
     throw new Error(
       `Unexpected Authenticode signer subject '${subject}': expected exact CN='${expectedPublisher}', got '${gotDesc}'`
+    );
+  }
+
+  const updaterCheck = matchesElectronUpdaterPublisher(
+    subject,
+    expectedPublisher
+  );
+  if (updaterCheck.mode !== 'cn' || !updaterCheck.matches) {
+    const detail =
+      updaterCheck.mode !== 'cn'
+        ? 'parsed as DN instead of plain CN'
+        : updaterCheck.reason;
+    throw new Error(
+      `Unexpected Authenticode signer subject '${subject}': rejected by electron-updater CN verification for publisher '${expectedPublisher}' (${detail})`
     );
   }
 
@@ -469,6 +579,7 @@ if (require.main === module) {
 
 module.exports = {
   finalizeSignedWindowsRelease,
+  matchesElectronUpdaterPublisher,
   parseCliArgs,
   parseDistinguishedName,
   verifySignerSubject
