@@ -15,6 +15,7 @@ interface IWorkflowStep {
   uses?: string;
   shell?: string;
   run?: string;
+  env?: Record<string, string | boolean>;
   with?: Record<string, string | boolean>;
 }
 
@@ -231,6 +232,87 @@ describe('Publish workflow Windows installer release gate', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('gates SignPath Windows code signing to release builds and regenerates metadata before artifact upload', () => {
+    const steps = workflow.jobs.publish.steps || [];
+    const signIndex = steps.findIndex(s =>
+      (s.uses || '').startsWith(
+        'signpath/github-action-submit-signing-request@'
+      )
+    );
+    const verifySignedIndex = steps.findIndex(s =>
+      (s.run || '').includes('scripts/finalize-signed-windows-release.js')
+    );
+    const uploadWinIndex = steps.findIndex(
+      s =>
+        (s.uses || '').startsWith('actions/upload-artifact@') &&
+        s.with?.name === 'ScigetApp-windows-installer'
+    );
+
+    expect(signIndex).toBeGreaterThan(-1);
+    expect(verifySignedIndex).toBeGreaterThan(signIndex);
+    expect(uploadWinIndex).toBeGreaterThan(verifySignedIndex);
+
+    const signStep = steps[signIndex];
+    expect(signStep.if).toContain("github.event_name != 'pull_request'");
+    expect(signStep.if).toContain(
+      "needs.check-release.outputs.release_exists == 'true'"
+    );
+    expect(signStep.if).toContain(
+      "steps.signpath-config.outputs.enabled == 'true'"
+    );
+    expect(signStep.with?.['wait-for-completion']).toBe(true);
+
+    const verifySignedStep = steps[verifySignedIndex];
+    expect(verifySignedStep.shell).toBe('powershell');
+    expect(verifySignedStep.run).toContain('Get-AuthenticodeSignature');
+    expect(verifySignedStep.run).toContain('--verify-signer-only');
+    expect(verifySignedStep.run).toContain('$env:SIGNER_SUBJECT');
+    expect(verifySignedStep.run).toContain('$env:EXPECTED_PUBLISHER');
+    expect(verifySignedStep.run).not.toContain('.Contains(');
+    expect(verifySignedStep.run).toContain('ScigetApp-Setup-Windows.exe');
+  });
+
+  it('scopes Apple CSC_LINK and CSC_KEY_PASSWORD strictly to macOS and disables local Windows signing', () => {
+    const steps = workflow.jobs.publish.steps || [];
+    const appleSecretKeys = [
+      'CSC_LINK',
+      'CSC_KEY_PASSWORD',
+      'APPLEID',
+      'APPLEIDPASS',
+      'APPLE_TEAM_ID'
+    ];
+
+    const stepsWithAppleSecrets = steps.filter(step =>
+      appleSecretKeys.some(key => step.env && key in step.env)
+    );
+    expect(stepsWithAppleSecrets.length).toBe(1);
+    const macReleaseStep = stepsWithAppleSecrets[0];
+    expect(macReleaseStep.if).toContain("matrix.cfg.platform == 'mac'");
+    expect(macReleaseStep.if).not.toContain("matrix.cfg.platform == 'win'");
+    expect(macReleaseStep.env?.CSC_LINK).toBe('${{ secrets.CSC_LINK }}');
+    expect(macReleaseStep.env?.CSC_KEY_PASSWORD).toBe(
+      '${{ secrets.CSC_KEY_PASSWORD }}'
+    );
+
+    const winReleaseStep = steps.find(
+      s =>
+        (s.if || '').includes("matrix.cfg.platform == 'win'") &&
+        (s.run || '').includes('electron-builder --win')
+    );
+    expect(winReleaseStep).toBeDefined();
+    expect(winReleaseStep?.env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe(false);
+    for (const key of appleSecretKeys) {
+      expect(winReleaseStep?.env?.[key]).toBeUndefined();
+    }
+    expect(winReleaseStep?.run).toContain('--config.win.signExecutable=false');
+    expect(winReleaseStep?.run).toContain(
+      '--config.win.verifyUpdateCodeSignature=true'
+    );
+    expect(winReleaseStep?.run).toContain(
+      '--config.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"'
+    );
   });
 });
 
