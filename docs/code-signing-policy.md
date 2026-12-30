@@ -4,9 +4,9 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 
 ## Scope
 
-Official Windows release installers (`ScigetApp-Setup-Windows.exe`) published on the [GitHub Releases](https://github.com/scigetorg/neurodesk-app/releases) page of `scigetorg/neurodesk-app` are Authenticode-signed using a code signing certificate issued to **SignPath Foundation**.
+When SignPath signing is enabled for `scigetorg/neurodesk-app`, official Windows release installers (`ScigetApp-Setup-Windows.exe`) published on the [GitHub Releases](https://github.com/scigetorg/neurodesk-app/releases) page are Authenticode-signed using a code signing certificate issued to **SignPath Foundation**. Until SignPath credentials are configured in the `master`-restricted `release-signing` GitHub environment, unsigned Windows releases remain supported (with Windows in-app updates staying in manual check-only mode).
 
-- Windows displays **SignPath Foundation** as the verified publisher when installing or updating Sciget App.
+- For signed releases, Windows displays **SignPath Foundation** as the verified publisher when installing or updating Sciget App.
 - Only release binaries built directly from this open-source repository are submitted for signing. Third-party runtimes and container images downloaded or executed by the user at runtime (such as Docker, Podman, TinyRange, or Neurodesk container images) are published by their respective maintainers and are not signed with this certificate.
 
 ## Build Provenance and Signing Process

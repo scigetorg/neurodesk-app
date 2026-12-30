@@ -31,14 +31,16 @@ automatically in `.github/workflows/publish.yml` via [SignPath Foundation](https
 2. Install the SignPath GitHub App on `scigetorg/neurodesk-app` and enforce MFA for all
    maintainers with Reviewer or Approver roles on both GitHub and SignPath.
 3. In SignPath, create:
-   - Project slug: `neurodesk-app` (or set `SIGNPATH_PROJECT_SLUG` repo variable)
-   - Artifact configuration covering `ScigetApp-Setup.exe` (PE/Authenticode signing)
-   - Signing policy slug: `release-signing` (or set `SIGNPATH_SIGNING_POLICY_SLUG` repo variable)
-4. In GitHub repository **Settings → Secrets and variables → Actions**:
-   - Add **Secrets**:
+   - Project slug: `neurodesk-app` (or set the `SIGNPATH_PROJECT_SLUG` variable in the `release-signing` environment)
+   - Artifact configuration with a ZIP archive root (matching the GitHub Actions
+     artifact format uploaded by `actions/upload-artifact`) containing the PE
+     installer `ScigetApp-Setup.exe` for PE/Authenticode signing
+   - Signing policy slug: `release-signing` (or set the `SIGNPATH_SIGNING_POLICY_SLUG` variable in the `release-signing` environment)
+4. In GitHub repository **Settings → Environments → `release-signing`** (restricted to the `master` branch):
+   - Add **Environment secrets** (do not store SignPath credentials as repository-wide secrets):
      - `SIGNPATH_API_TOKEN`
      - `SIGNPATH_ORGANIZATION_ID`
-   - Optionally add **Variables** (defaults shown):
+   - Optionally add **Environment variables** (defaults shown):
      - `SIGNPATH_PROJECT_SLUG` (`neurodesk-app`)
      - `SIGNPATH_SIGNING_POLICY_SLUG` (`release-signing`)
      - `SIGNPATH_PUBLISHER_NAME` (`SignPath Foundation`, or the full certificate Subject DN once issued)

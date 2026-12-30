@@ -80,8 +80,319 @@ async function finalizeSignedWindowsRelease(options) {
   };
 }
 
-function parseCliArgs(args) {
+const HEX_PAIR_RE = /^[0-9a-fA-F]{2}$/;
+const DN_KEY_RE = /^(?:[A-Za-z][A-Za-z0-9.-]*|\d+(?:\.\d+)+)$/;
+
+function decodeHexEscapes(str, startIndex) {
+  const bytes = [];
+  let i = startIndex;
+  while (
+    i + 2 < str.length &&
+    str[i] === '\\' &&
+    HEX_PAIR_RE.test(str.slice(i + 1, i + 3))
+  ) {
+    bytes.push(parseInt(str.slice(i + 1, i + 3), 16));
+    i += 3;
+  }
+  return {
+    text: Buffer.from(bytes).toString('utf8'),
+    nextIndex: i
+  };
+}
+
+/**
+ * Parse an X.500 / RFC 2253 / Windows X509Certificate2.Subject Distinguished
+ * Name into a Map from attribute key (e.g. "CN", "O", "L", "S", "ST", "C")
+ * to an array of exact unescaped attribute values.
+ *
+ * Handles:
+ * - Quoted attribute values containing commas, semicolons, pluses, or equals
+ * - Escaped quotes inside quoted values (`""` from Windows CertNameToStr and
+ *   `\"` from RFC-style escaping)
+ * - Backslash-escaped characters (`\,`, `\"`, `\\`, `\ `, etc.) and RFC 2253
+ *   UTF-8 hex escapes (`\2C`, `\C3\A9`)
+ * - Multi-valued RDNs (`+`) and semicolon separators (`;`)
+ */
+function parseDistinguishedName(dn) {
+  if (typeof dn !== 'string') {
+    throw new Error('Distinguished Name must be a string');
+  }
+
+  const len = dn.length;
+  const result = new Map();
+  let i = 0;
+
+  while (i < len && (dn[i] === ' ' || dn[i] === '\t')) {
+    i++;
+  }
+  if (i === len) {
+    return result;
+  }
+
+  while (i < len) {
+    while (i < len && (dn[i] === ' ' || dn[i] === '\t')) {
+      i++;
+    }
+
+    const keyStart = i;
+    while (
+      i < len &&
+      dn[i] !== '=' &&
+      dn[i] !== ',' &&
+      dn[i] !== ';' &&
+      dn[i] !== '+' &&
+      dn[i] !== '"' &&
+      dn[i] !== '\\'
+    ) {
+      i++;
+    }
+
+    if (i >= len || dn[i] !== '=') {
+      throw new Error(
+        `Malformed Distinguished Name near '${dn.slice(keyStart)}'`
+      );
+    }
+
+    const key = dn.slice(keyStart, i).trim();
+    if (!DN_KEY_RE.test(key)) {
+      throw new Error(`Invalid Distinguished Name attribute key '${key}'`);
+    }
+    i++; // consume '='
+
+    while (i < len && (dn[i] === ' ' || dn[i] === '\t')) {
+      i++;
+    }
+
+    let value = '';
+    let trailingSpaces = '';
+    let inQuotes = false;
+    let sawClosingQuote = false;
+    let hasDelimiterAfter = false;
+
+    while (i < len) {
+      const ch = dn[i];
+
+      if (inQuotes) {
+        if (ch === '\\') {
+          if (i + 1 >= len) {
+            throw new Error(
+              'Malformed Distinguished Name: trailing backslash inside quotes'
+            );
+          }
+          if (i + 2 < len && HEX_PAIR_RE.test(dn.slice(i + 1, i + 3))) {
+            const decoded = decodeHexEscapes(dn, i);
+            value += decoded.text;
+            i = decoded.nextIndex;
+          } else {
+            value += dn[i + 1];
+            i += 2;
+          }
+        } else if (ch === '"') {
+          if (i + 1 < len && dn[i + 1] === '"') {
+            value += '"';
+            i += 2;
+          } else {
+            inQuotes = false;
+            sawClosingQuote = true;
+            i++;
+          }
+        } else {
+          value += ch;
+          i++;
+        }
+        continue;
+      }
+
+      if (ch === ',' || ch === ';' || ch === '+') {
+        hasDelimiterAfter = true;
+        i++;
+        break;
+      }
+
+      if (ch === ' ' || ch === '\t') {
+        trailingSpaces += ch;
+        i++;
+        continue;
+      }
+
+      if (sawClosingQuote) {
+        throw new Error(
+          `Malformed Distinguished Name: unexpected character '${ch}' after closing quote`
+        );
+      }
+
+      if (ch === '"') {
+        if (value.length > 0 || trailingSpaces.length > 0) {
+          throw new Error(
+            'Malformed Distinguished Name: unexpected quote in unquoted value'
+          );
+        }
+        inQuotes = true;
+        i++;
+        continue;
+      }
+
+      if (trailingSpaces.length > 0) {
+        value += trailingSpaces;
+        trailingSpaces = '';
+      }
+
+      if (ch === '\\') {
+        if (i + 1 >= len) {
+          throw new Error('Malformed Distinguished Name: trailing backslash');
+        }
+        if (i + 2 < len && HEX_PAIR_RE.test(dn.slice(i + 1, i + 3))) {
+          const decoded = decodeHexEscapes(dn, i);
+          value += decoded.text;
+          i = decoded.nextIndex;
+        } else {
+          value += dn[i + 1];
+          i += 2;
+        }
+        continue;
+      }
+
+      value += ch;
+      i++;
+    }
+
+    if (inQuotes) {
+      throw new Error('Malformed Distinguished Name: unclosed quote');
+    }
+
+    const existing = result.get(key);
+    if (existing) {
+      existing.push(value);
+    } else {
+      result.set(key, [value]);
+    }
+
+    if (hasDelimiterAfter) {
+      while (i < len && (dn[i] === ' ' || dn[i] === '\t')) {
+        i++;
+      }
+      if (i >= len) {
+        throw new Error('Malformed Distinguished Name: trailing delimiter');
+      }
+    }
+  }
+
+  return result;
+}
+
+function hasUnquotedEquals(str) {
+  let inQuotes = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      if (inQuotes && i + 1 < str.length && str[i + 1] === '"') {
+        i++;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && ch === '=') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Verify that an Authenticode certificate Subject DN matches the expected
+ * publisher identity using exact DN attribute comparison (aligned with
+ * electron-updater's Windows signature verifier, without substring matching).
+ *
+ * `expectedPublisher` may be either:
+ * - A plain Common Name (e.g. "SignPath Foundation"), matched strictly against
+ *   the certificate's single CN attribute value.
+ * - A Distinguished Name (e.g. "CN=SignPath Foundation, O=SignPath Foundation,
+ *   L=Lewes, S=Delaware, C=US"), where every specified attribute key must match
+ *   the certificate's exact attribute value(s).
+ */
+function verifySignerSubject(subject, expectedPublisher) {
+  if (typeof subject !== 'string' || subject.trim().length === 0) {
+    throw new Error('Authenticode signer certificate subject is empty');
+  }
+  if (
+    typeof expectedPublisher !== 'string' ||
+    expectedPublisher.trim().length === 0
+  ) {
+    throw new Error('Expected Authenticode publisher name is empty');
+  }
+
+  const subjectAttrs = parseDistinguishedName(subject);
+  if (subjectAttrs.size === 0) {
+    throw new Error(`Unable to parse Authenticode signer subject '${subject}'`);
+  }
+
+  if (hasUnquotedEquals(expectedPublisher)) {
+    const expectedAttrs = parseDistinguishedName(expectedPublisher);
+    if (expectedAttrs.size === 0) {
+      throw new Error(
+        `Unable to parse expected Authenticode publisher DN '${expectedPublisher}'`
+      );
+    }
+
+    for (const [key, expectedValues] of expectedAttrs.entries()) {
+      if (expectedValues.some(v => v.length === 0)) {
+        throw new Error(
+          `Expected Authenticode publisher DN '${expectedPublisher}' has an empty '${key}' attribute`
+        );
+      }
+      const actualValues = subjectAttrs.get(key);
+      if (
+        !actualValues ||
+        actualValues.length !== expectedValues.length ||
+        actualValues.some((v, idx) => v !== expectedValues[idx])
+      ) {
+        const gotDesc = actualValues ? actualValues.join(', ') : '<missing>';
+        const keyHint =
+          !actualValues &&
+          ((key === 'ST' && subjectAttrs.has('S')) ||
+            (key === 'S' && subjectAttrs.has('ST')))
+            ? '; note Windows and electron-updater require exact DN attribute keys (e.g. S vs ST)'
+            : '';
+        throw new Error(
+          `Unexpected Authenticode signer subject '${subject}': attribute '${key}' expected '${expectedValues.join(
+            ', '
+          )}', got '${gotDesc}'${keyHint}`
+        );
+      }
+    }
+
+    return {
+      mode: 'dn',
+      matchedAttributes: Object.fromEntries(expectedAttrs.entries()),
+      subjectAttributes: Object.fromEntries(subjectAttrs.entries())
+    };
+  }
+
+  const cnValues = subjectAttrs.get('CN');
+  if (!cnValues || cnValues.length !== 1 || cnValues[0] !== expectedPublisher) {
+    const gotDesc = cnValues ? cnValues.join(', ') : '<missing>';
+    throw new Error(
+      `Unexpected Authenticode signer subject '${subject}': expected exact CN='${expectedPublisher}', got '${gotDesc}'`
+    );
+  }
+
+  return {
+    mode: 'cn',
+    matchedAttributes: { CN: [expectedPublisher] },
+    subjectAttributes: Object.fromEntries(subjectAttrs.entries())
+  };
+}
+
+function parseCliArgs(args, env = process.env) {
   const opts = {
+    verifySignerOnly: false,
+    signerSubject: env.SIGNER_SUBJECT || '',
+    expectedPublisher: env.EXPECTED_PUBLISHER || '',
     signedExePath: '',
     blockmapOutputPath: '',
     manifestInputPath: '',
@@ -91,19 +402,34 @@ function parseCliArgs(args) {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--signed-exe' && args[i + 1]) {
+    if (arg === '--verify-signer-only') {
+      opts.verifySignerOnly = true;
+    } else if (arg === '--signer-subject' && i + 1 < args.length) {
+      opts.signerSubject = args[++i];
+    } else if (arg === '--expected-publisher' && i + 1 < args.length) {
+      opts.expectedPublisher = args[++i];
+    } else if (arg === '--signed-exe' && i + 1 < args.length) {
       opts.signedExePath = args[++i];
-    } else if (arg === '--blockmap-output' && args[i + 1]) {
+    } else if (arg === '--blockmap-output' && i + 1 < args.length) {
       opts.blockmapOutputPath = args[++i];
-    } else if (arg === '--manifest-input' && args[i + 1]) {
+    } else if (arg === '--manifest-input' && i + 1 < args.length) {
       opts.manifestInputPath = args[++i];
-    } else if (arg === '--manifest-output' && args[i + 1]) {
+    } else if (arg === '--manifest-output' && i + 1 < args.length) {
       opts.manifestOutputPath = args[++i];
-    } else if (arg === '--release-filename' && args[i + 1]) {
+    } else if (arg === '--release-filename' && i + 1 < args.length) {
       opts.releaseFileName = args[++i];
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+
+  if (opts.verifySignerOnly) {
+    if (!opts.signerSubject || !opts.expectedPublisher) {
+      throw new Error(
+        'Usage: node scripts/finalize-signed-windows-release.js --verify-signer-only [--signer-subject <dn>] [--expected-publisher <name-or-dn>] (or set SIGNER_SUBJECT and EXPECTED_PUBLISHER)'
+      );
+    }
+    return opts;
   }
 
   if (!opts.signedExePath || !opts.manifestInputPath) {
@@ -118,11 +444,22 @@ function parseCliArgs(args) {
 if (require.main === module) {
   Promise.resolve()
     .then(() => parseCliArgs(process.argv.slice(2)))
-    .then(opts => finalizeSignedWindowsRelease(opts))
-    .then(result => {
-      console.log(
-        `[finalize-signed-windows-release] Updated ${result.manifestOutputPath} and ${result.blockmapOutputPath} (size=${result.size})`
-      );
+    .then(opts => {
+      if (opts.verifySignerOnly) {
+        const verified = verifySignerSubject(
+          opts.signerSubject,
+          opts.expectedPublisher
+        );
+        console.log(
+          `[finalize-signed-windows-release] Verified signer identity (mode=${verified.mode})`
+        );
+        return;
+      }
+      return finalizeSignedWindowsRelease(opts).then(result => {
+        console.log(
+          `[finalize-signed-windows-release] Updated ${result.manifestOutputPath} and ${result.blockmapOutputPath} (size=${result.size})`
+        );
+      });
     })
     .catch(error => {
       console.error(error instanceof Error ? error.message : String(error));
@@ -132,5 +469,7 @@ if (require.main === module) {
 
 module.exports = {
   finalizeSignedWindowsRelease,
-  parseCliArgs
+  parseCliArgs,
+  parseDistinguishedName,
+  verifySignerSubject
 };

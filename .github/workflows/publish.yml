@@ -351,7 +351,8 @@ jobs:
           yarn dist:${{ matrix.cfg.platform }}
         if: needs.check-release.outputs.release_exists == 'false'
 
-      - name: Create Application Installer for Release
+      - name: Create macOS Application Installer for Release
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'mac' && needs.check-release.outputs.release_exists == 'true'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: true
           APPLEID: ${{ secrets.APPLEID }}
@@ -361,6 +362,19 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+        run: |
+          if [[ -z "$POSTHOG_HOST" || -z "$POSTHOG_API_KEY" ]]; then
+            echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
+            exit 1
+          fi
+          DEBUG=electron-builder yarn dist:mac
+
+      - name: Create Windows Application Installer for Release
+        if: github.event_name != 'pull_request' && matrix.cfg.platform == 'win' && needs.check-release.outputs.release_exists == 'true'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
           SIGNPATH_ENABLED: ${{ steps.signpath-config.outputs.enabled }}
           SIGNPATH_PUBLISHER_NAME: ${{ steps.signpath-config.outputs.publisher_name }}
         run: |
@@ -368,16 +382,30 @@ jobs:
             echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
             exit 1
           fi
-          if [[ "${{ matrix.cfg.platform }}" == "win" && "$SIGNPATH_ENABLED" == "true" ]]; then
-            yarn build
-            CSC_IDENTITY_AUTO_DISCOVERY=false DEBUG=electron-builder \
-              npx electron-builder --win --publish never \
+          yarn build
+          if [[ "$SIGNPATH_ENABLED" == "true" ]]; then
+            DEBUG=electron-builder npx electron-builder --win --publish never \
+              --config.win.signExecutable=false \
               --config.win.verifyUpdateCodeSignature=true \
               --config.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"
           else
-            DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
+            DEBUG=electron-builder npx electron-builder --win --publish never \
+              --config.win.signExecutable=false \
+              --config.win.verifyUpdateCodeSignature=false
           fi
-        if: github.event_name != 'pull_request' && needs.check-release.outputs.release_exists == 'true'
+
+      - name: Create Linux Application Installer for Release
+        if: github.event_name != 'pull_request' && (matrix.cfg.platform == 'linux-64' || matrix.cfg.platform == 'linux-arm64') && needs.check-release.outputs.release_exists == 'true'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+        run: |
+          if [[ -z "$POSTHOG_HOST" || -z "$POSTHOG_API_KEY" ]]; then
+            echo "::error::POSTHOG_HOST and POSTHOG_API_KEY must be configured for release builds"
+            exit 1
+          fi
+          DEBUG=electron-builder yarn dist:${{ matrix.cfg.platform }}
 
       - name: Upload unsigned Windows installer for SignPath
         id: upload-unsigned-win
@@ -417,20 +445,16 @@ jobs:
           if ($sig.Status -ne 'Valid') {
             throw "Signed installer failed Authenticode verification: status=$($sig.Status) message=$($sig.StatusMessage)"
           }
+          if (-not $sig.SignerCertificate -or -not $sig.SignerCertificate.Subject) {
+            throw 'Signed installer is missing a SignerCertificate subject'
+          }
           $subject = $sig.SignerCertificate.Subject
           Write-Host "Verified Authenticode signature: Subject=$subject"
-          $expected = $env:SIGNPATH_PUBLISHER_NAME
-          if ($expected) {
-            if ($expected.Contains('=')) {
-              foreach ($part in ($expected -split ',')) {
-                $trimmed = $part.Trim()
-                if ($trimmed -and -not $subject.Contains($trimmed)) {
-                  throw "Unexpected Authenticode signer subject '$subject' (missing '$trimmed')"
-                }
-              }
-            } elseif (-not $subject.Contains("CN=$expected")) {
-              throw "Unexpected Authenticode signer subject '$subject' (expected CN=$expected)"
-            }
+          $env:SIGNER_SUBJECT = $subject
+          $env:EXPECTED_PUBLISHER = $env:SIGNPATH_PUBLISHER_NAME
+          node scripts/finalize-signed-windows-release.js --verify-signer-only
+          if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) {
+            exit 1
           }
           Copy-Item -LiteralPath $signed.FullName -Destination 'dist/ScigetApp-Setup.exe' -Force
           node scripts/finalize-signed-windows-release.js `
