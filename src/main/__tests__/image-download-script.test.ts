@@ -1,3 +1,4 @@
+/* eslint-env es2017 */
 import { execFileSync, spawn } from 'child_process';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
@@ -7,6 +8,26 @@ import * as os from 'os';
 import * as path from 'path';
 
 const isWin = process.platform === 'win32';
+// Longer than the stop assertions, but finite if a regression leaves a child running.
+const pause = 'setTimeout(() => process.exit(2), 30000)';
+
+async function waitUntil(condition: () => boolean, description: string) {
+  const deadline = Date.now() + 8000;
+  while (!condition()) {
+    if (Date.now() >= deadline)
+      throw new Error(`Timed out waiting for ${description}`);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+function hasExited(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+}
 
 // Runs inside a copy of Node named "docker", which works on every platform.
 const ENGINE = `
@@ -32,13 +53,14 @@ if (args[0] === 'pull') {
 } else if (args[0] === 'rm' && mode === 'slow run') {
   record('container removed');
 } else if (args[0] === 'run' && args.includes('-d')) {
+  record('run started ' + process.pid);
   record('arguments ' + JSON.stringify(args));
   if (mode === 'slow run') {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
   }
   record('container started');
   console.log('test-container');
-} else if (args[0] === 'image' && mode === 'slow run') {
+} else if (args[0] === 'image' && (mode === 'slow run' || mode === 'cached')) {
   console.log('exists');
 } else if (args[0] === 'image') {
   process.exit(1);
@@ -46,9 +68,8 @@ if (args[0] === 'pull') {
 process.exit(0);
 `;
 
-describe('stopping a failed launch', () => {
+describe('stopping a launch', () => {
   it('also ends what the script started', async () => {
-    const pause = 'setInterval(() => {}, 1000)';
     const script = spawn(
       process.execPath,
       [
@@ -61,24 +82,14 @@ describe('stopping a failed launch', () => {
     const pid = await new Promise<number>(resolve =>
       script.stdout.once('data', data => resolve(Number(data)))
     );
-    const isRunning = () => {
-      try {
-        return process.kill(pid, 0);
-      } catch {
-        return false;
-      }
-    };
-    expect(isRunning()).toBe(true);
+    expect(hasExited(pid)).toBe(false);
 
     const server = Object.create(JupyterServer.prototype);
     server._info = { engine: EngineType.TinyRange };
     server._nbServer = script;
-    server._stopAfterFailure();
-    for (let i = 0; i < 50 && isRunning(); i++) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    expect(isRunning()).toBe(false);
-  });
+    await server.stop();
+    await waitUntil(() => hasExited(pid), 'the script’s child process to exit');
+  }, 15000);
 });
 
 describe('stopping when the app is killed', () => {
@@ -86,15 +97,14 @@ describe('stopping when the app is killed', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'app-killed-'));
     const removal = path.join(directory, 'removal');
     const engine = path.join(directory, 'engine.js');
-    const pause = '"setInterval(() => {}, 1000)"';
     // Not a child of this process, which cannot notice its end while it is
     // blocked below.
     const pid = Number(
       isWin
-        ? spawn(process.execPath, ['-e', pause.slice(1, -1)]).pid
+        ? spawn(process.execPath, ['-e', pause]).pid
         : execFileSync('bash', [
             '-c',
-            `set -m; "${process.execPath}" -e ${pause} >/dev/null 2>&1 & echo $!`
+            `set -m; "${process.execPath}" -e "${pause}" >/dev/null 2>&1 & echo $!`
           ])
     );
     // Two containers with the same name. The other one belongs to an app that
@@ -126,11 +136,13 @@ describe('stopping when the app is killed', () => {
       Atomics.wait(block, 0, 0, 100);
     }
     Atomics.wait(block, 0, 0, 100);
-    expect(fs.existsSync(removal)).toBe(true);
-    expect(fs.readFileSync(removal, 'utf8')).toBe(
-      'rm -f mine after the script'
-    );
-    fs.rmSync(directory, { recursive: true });
+    try {
+      expect(fs.readFileSync(removal, 'utf8')).toBe(
+        'rm -f mine after the script'
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   }, 15000);
 });
 
@@ -150,6 +162,9 @@ describe('removing the container', () => {
            console.error('engine is gone');
            process.exit(1);
          }
+         if (process.argv[2] === 'rm' && '${failing}' === 'none') {
+           require('fs').writeFileSync(require('path').join(__dirname, 'unexpected-rm'), 'called');
+         }
          if (process.argv[2] === 'ps' && '${failing}' === 'rm') console.log('mine');`
       );
       const server = Object.create(JupyterServer.prototype);
@@ -164,6 +179,10 @@ describe('removing the container', () => {
           await expect(server.stop()).rejects.toThrow(message);
         } else {
           await server.stop();
+          expect(server.stopped).toBe(true);
+          expect(fs.existsSync(path.join(directory, 'unexpected-rm'))).toBe(
+            false
+          );
         }
       } finally {
         fs.rmSync(directory, { recursive: true });
@@ -182,31 +201,34 @@ describe('removing the container', () => {
     ])(
       '%s',
       async (_what, setup) => {
-        const directory = fs.mkdtempSync(
-          path.join(os.tmpdir(), 'left-behind-')
-        );
-        const marker = path.join(directory, 'ready');
-        const child = `${setup} require('fs').writeFileSync('${marker}', String(process.pid)); setInterval(() => {}, 1000)`;
+        const child = `${setup} process.send(process.pid); ${pause}`;
         const script = spawn(
           process.execPath,
           [
             '-e',
-            `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(
+            `const child = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(
               child
-            )}], { stdio: 'ignore' }).unref();
-           setInterval(() => require('fs').existsSync('${marker}') && process.exit(), 20)`
+            )}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+            child.once('message', pid => {
+              console.log(pid);
+              child.disconnect();
+              child.unref();
+            });`
           ],
           { detached: true }
         );
-        await new Promise(resolve => script.once('exit', resolve));
-        const pid = Number(fs.readFileSync(marker, 'utf8'));
+        let output = '';
+        script.stdout.on('data', data => (output += data));
+        await new Promise(resolve => script.once('close', resolve));
+        const pid = Number(output);
+        expect(pid).toBeGreaterThan(0);
+        expect(hasExited(pid)).toBe(false);
         const server = Object.create(JupyterServer.prototype);
         server._info = { engine: 'true', containerName: 'test-container' };
         server._nbServer = script;
         await server.stop();
         expect(server.stopped).toBe(true);
-        expect(() => process.kill(pid, 0)).toThrow();
-        fs.rmSync(directory, { recursive: true });
+        expect(hasExited(pid)).toBe(true);
       },
       15000
     );
@@ -241,13 +263,19 @@ describe('launch script when the image is not on the machine', () => {
 
   const calls = () => fs.readFileSync(callsFile, 'utf8');
 
-  const engineEnv = (mode: string) => ({
-    NODE_OPTIONS: `--require "${path
-      .join(directory, 'engine.js')
-      .replace(/\\/g, '/')}"`,
-    ENGINE_CALLS: callsFile,
-    ENGINE_MODE: mode
-  });
+  // Both the launch script and stop() must find the same stand-in via PATH.
+  function engineEnv(mode: string) {
+    const pathKey =
+      Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
+    return {
+      [pathKey]: directory + path.delimiter + process.env[pathKey],
+      NODE_OPTIONS: `--require "${path
+        .join(directory, 'engine.js')
+        .replace(/\\/g, '/')}"`,
+      ENGINE_CALLS: callsFile,
+      ENGINE_MODE: mode
+    };
+  }
 
   function run(
     mode: string,
@@ -269,23 +297,23 @@ describe('launch script when the image is not on the machine', () => {
       additionalDirectory,
       osVersion: '2404',
       tinyrangePath: '',
-      port: 18888,
-      token: 'test-token'
+      port: 18888
     });
     const file = isWin ? toBatchFile(launch) : { script: launch, env: {} };
     fs.writeFileSync(script, file.script, { mode: 0o755 });
-    const pathKey =
-      Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
-    const child = spawn(script, [], {
-      shell: isWin ? 'cmd.exe' : '/bin/bash',
-      detached: !isWin,
-      env: {
-        ...process.env,
-        [pathKey]: directory + path.delimiter + process.env[pathKey],
-        ...engineEnv(mode),
-        ...file.env
+    const child = spawn(
+      isWin ? 'cmd.exe' : '/bin/bash',
+      isWin ? ['/d', '/c', 'launch.bat'] : [script],
+      {
+        cwd: directory,
+        detached: !isWin,
+        env: {
+          ...process.env,
+          ...engineEnv(mode),
+          ...file.env
+        }
       }
-    });
+    );
     let output = '';
     child.stdout.on('data', data => (output += data));
     child.stderr.on('data', data => (output += data));
@@ -325,14 +353,14 @@ describe('launch script when the image is not on the machine', () => {
     'ends the download when the script is stopped',
     async () => {
       const { child, exited } = run('hang');
-      while (!calls().includes('pull started')) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
+      await waitUntil(
+        () => calls().includes('pull started'),
+        'the image pull to start'
+      );
       const pid = Number(/pull started (\d+)/.exec(calls())![1]);
       child.kill();
       await exited;
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      expect(() => process.kill(pid, 0)).toThrow();
+      await waitUntil(() => hasExited(pid), 'the image pull process to exit');
       expect(calls()).not.toContain('container started');
     },
     30000
@@ -345,12 +373,20 @@ describe('launch script when the image is not on the machine', () => {
         fs.symlinkSync(process.execPath, path.join(directory, 'podman'));
       }
       const name = `é ß 日本 %ü% a b'c$HOME & (1) %PATH% {port} $& !x! ^y${
-        isWin ? '' : '"\\`id`'
+        isWin ? '' : '"\\`id` $(touch made)'
       }`;
       const [storage, additional] = ['storage ', 'extra '].map(folder =>
         path.join(directory, folder + name)
       );
-      await run('slow', storage, additional, engine as EngineType).exited;
+      const { code } = await run(
+        'cached',
+        storage,
+        additional,
+        engine as EngineType
+      ).exited;
+      expect(code).toBe(0);
+      expect(fs.existsSync(path.join(directory, 'made'))).toBe(false);
+      expect(calls()).not.toContain('pull started');
       const args = JSON.parse(/^arguments (.*)$/m.exec(calls())![1]);
       expect(args).toContain(
         `${storage.replace(isWin ? /\\/g : /$^/, '//')}:/neurodesktop-storage`
@@ -367,20 +403,23 @@ describe('launch script when the image is not on the machine', () => {
       // The real one, as it can leave the process group of the script.
       fs.rmSync(path.join(directory, 'timeout'));
     }
-    const { child } = run('slow run');
-    while (!calls().includes('arguments')) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    const { child, exited } = run('slow run');
+    await waitUntil(
+      () => calls().includes('arguments'),
+      'the desktop launch to begin'
+    );
+    const pid = Number(/run started (\d+)/.exec(calls())![1]);
     const server = Object.create(JupyterServer.prototype);
     server._info = {
-      engine: path.join(directory, 'docker'),
+      engine: EngineType.Docker,
       containerName: 'test-container',
       serverEnvVars: engineEnv('slow run')
     };
     server._launch = { label: 'this-launch' };
     server._nbServer = child;
     await server.stop();
-    await new Promise(resolve => setTimeout(resolve, 2500));
+    await exited;
+    await waitUntil(() => hasExited(pid), 'the desktop launch process to exit');
     expect(calls()).toMatch(/container removed\s*$/);
     expect(calls()).not.toContain('container started');
   }, 30000);

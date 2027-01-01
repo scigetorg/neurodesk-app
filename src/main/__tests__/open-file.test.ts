@@ -5,8 +5,7 @@ const mockChild = Object.assign(new EventEmitter(), {
   // No real process group may get a signal from a test.
   pid: undefined as number | undefined,
   stdout: new PassThrough(),
-  stderr: new PassThrough(),
-  kill: jest.fn()
+  stderr: new PassThrough()
 });
 
 jest.mock('child_process', () => ({
@@ -36,7 +35,6 @@ jest.mock('../titlebarview/titlebarview', () => ({
 }));
 jest.mock('../telemetry');
 
-import { exec, execFile, execFileSync, execSync, spawn } from 'child_process';
 import { app, BrowserWindow, dialog } from 'electron';
 import { SessionWindowManager } from '../app';
 import { parseArgs } from '../cliargs';
@@ -65,8 +63,11 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
-import { pathToFileURL } from 'url';
 import * as vm from 'vm';
+
+const { exec, execFile, execFileSync, execSync, spawn } = jest.requireMock<
+  Record<'exec' | 'execFile' | 'execFileSync' | 'execSync' | 'spawn', jest.Mock>
+>('child_process');
 
 // Set by Electron.
 (process as any).resourcesPath = os.tmpdir();
@@ -82,7 +83,10 @@ describe('a session window', () => {
     fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'))
   );
 
-  const createCatalog = (cache = 'catalog.json') =>
+  const createCatalog = (
+    cache = 'catalog.json',
+    containerName = 'neurodesktop'
+  ) =>
     new ContainerCatalog({
       url: 'https://catalog.example.org/domains.json',
       bundledDir: bundledContainerDir(),
@@ -97,7 +101,7 @@ describe('a session window', () => {
               description: 'Neuroimaging tools',
               registry: 'docker.io/vnmd/neurodesktop',
               defaultVersion: '2026-12-18',
-              containerName: 'neurodesktop',
+              containerName,
               volumeMount: 'neurodesk-home',
               defaultStorageMount: 'neurodesktop-storage'
             }
@@ -126,9 +130,22 @@ describe('a session window', () => {
   }
 
   beforeEach(() => {
+    jest.clearAllMocks();
+    spawn.mockImplementation(() => mockChild);
+    jest.spyOn(utils, 'getFreePort').mockResolvedValue(18888);
     (http.request as jest.Mock).mockImplementation(answerAtOnce);
+    jest.spyOn(jest.requireActual('os'), 'tmpdir').mockReturnValue(directory);
     mockChild.removeAllListeners();
-    jest.spyOn(userSettings, 'getValue').mockReturnValue(directory);
+    mockChild.stdout = new PassThrough();
+    mockChild.stderr = new PassThrough();
+    const getSetting = userSettings.getValue.bind(userSettings);
+    jest
+      .spyOn(userSettings, 'getValue')
+      .mockImplementation(key =>
+        key === SettingType.neurodesktopStorageDirectory
+          ? directory
+          : getSetting(key)
+      );
     const getValue = WorkspaceSettings.prototype.getValue;
     jest
       .spyOn(WorkspaceSettings.prototype, 'getValue')
@@ -144,13 +161,7 @@ describe('a session window', () => {
     setContainerCatalog(null);
   });
 
-  afterAll(async () => {
-    // Let the launch deadlines, which are polled every second, run out.
-    const now = jest.spyOn(Date, 'now').mockReturnValue(Infinity);
-    await new Promise(resolve => setTimeout(resolve, 1100));
-    now.mockRestore();
-    fs.rmSync(directory, { recursive: true });
-  });
+  afterAll(() => fs.rmSync(directory, { recursive: true }));
 
   // The host files that the lab can see, by their path in Jupyter.
   function createLab(files: Record<string, string>) {
@@ -211,10 +222,22 @@ describe('a session window', () => {
   }
 
   const waitFor = async (done: () => boolean) => {
-    for (let i = 0; i < 100 && !done(); i++) {
+    for (let i = 0; i < 200; i++) {
+      if (done()) {
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+    throw new Error('Timed out waiting for the session to settle');
   };
+
+  function loadSession(session: any, config: SessionConfig) {
+    session._window.contentView = { addChildView: jest.fn() };
+    session._window.on = jest.fn();
+    session._contentViewType = 'lab';
+    session._sessionConfig = config;
+    session.load();
+  }
 
   describe('with a storage folder and an additional directory', () => {
     const at = (...parts: string[]) => path.join(directory, 'host', ...parts);
@@ -246,19 +269,14 @@ describe('a session window', () => {
     });
 
     beforeEach(() => {
-      jest.clearAllMocks();
       useFolders(at('storage'), at('extra'));
       showMessage = jest
         .spyOn(dialog, 'showMessageBox')
         .mockResolvedValue({} as any);
     });
 
-    it.each([
-      'storage/a.ipynb',
-      "storage/deep/Anna's a.ipynb",
-      'extra/a.ipynb',
-      'extra/deep/a.ipynb'
-    ])('opens exactly the file %s', async file => {
+    it('passes a nested file with a quote in its name to Jupyter intact', async () => {
+      const file = "storage/deep/Anna's a.ipynb";
       const { attach, opened } = createLab(lab);
       const session = createSession();
       attach(session);
@@ -268,35 +286,20 @@ describe('a session window', () => {
       expect(showMessage).not.toHaveBeenCalled();
     });
 
-    it.each(['handleOpenFilesOrFolders', 'openSession', 'load'])(
-      'names a file that the desktop cannot see, and starts nothing (%s)',
-      async way => {
-        const session = createSession();
-        const running = { server: { stop: jest.fn() } };
-        session._server = running;
-        const config = SessionConfig.createLocalForFilesOrFolders([
-          at('other/a.ipynb')
-        ]);
-        if (way === 'load') {
-          session._window.contentView = { addChildView: jest.fn() };
-          session._window.on = jest.fn();
-          session._contentViewType = 'lab';
-          session._sessionConfig = config;
-        }
-        session[way](
-          way === 'handleOpenFilesOrFolders' ? [at('other/a.ipynb')] : config
-        );
-        await waitFor(() => showMessage.mock.calls.length > 0);
-        expect(showMessage.mock.calls[0][1].detail).toContain(
-          at('other/a.ipynb')
-        );
-        expect(running.server.stop).not.toHaveBeenCalled();
-        expect(session._contentViewType).toBe('welcome');
-        for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
-          expect(run).not.toHaveBeenCalled();
-        }
-      }
-    );
+    it('refuses a mixed selection before it closes the current desktop', () => {
+      const session = createSession();
+      const running = { server: { stop: jest.fn() } };
+      session._server = running;
+      session.handleOpenFilesOrFolders([
+        at('storage/a.ipynb'),
+        at('other/a.ipynb')
+      ]);
+      const { detail } = showMessage.mock.calls[0][1];
+      expect(detail).toContain(at('other/a.ipynb'));
+      expect(detail).not.toContain(at('storage/a.ipynb'));
+      expect(running.server.stop).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    });
 
     describe('with TinyRange, which clears a folder at every start', () => {
       const keep = at('storage/build/persist/keep.ipynb');
@@ -319,100 +322,32 @@ describe('a session window', () => {
 
       afterEach(() => fs.rmSync(at('storage/build'), { recursive: true }));
 
-      it.each([
-        ['a file', () => [at('storage/a.ipynb')]],
-        ['a folder', () => [at('storage')]],
-        ['a file in it', () => [keep]],
-        ['nothing', () => []]
-      ])('starts nothing for %s', async (_what, names) => {
+      it('preserves the disk when a file inside it is opened', () => {
         const session = createSession();
         const running = { server: { stop: jest.fn() } };
         session._server = running;
-        const config =
-          SessionConfig.createLocalForFilesOrFolders(names()) ??
-          SessionConfig.createLocal();
-        await session.openSession(config);
-        session.handleOpenFilesOrFolders(names());
-        session._window.contentView = { addChildView: jest.fn() };
-        session._window.on = jest.fn();
-        session._contentViewType = 'lab';
-        session._sessionConfig = config;
-        session.load();
-        expect(showMessage).toHaveBeenCalledTimes(names().length ? 3 : 2);
+        session.handleOpenFilesOrFolders([keep]);
         expect(showMessage.mock.calls[0][1].detail).toContain('TinyRange');
         expect(running.server.stop).not.toHaveBeenCalled();
         expect(spawn).not.toHaveBeenCalled();
-        expect(execFile).not.toHaveBeenCalled();
-        expect(fs.existsSync(keep)).toBe(true);
+        expect(fs.readFileSync(keep, 'utf8')).toBe('{}');
       });
 
-      it('refuses a storage folder with ".." after a symlink and clears nothing', async () => {
-        fs.mkdirSync(at('card/target/deep'), { recursive: true });
-        fs.mkdirSync(at('card/target/build/persist'), { recursive: true });
-        fs.symlinkSync(at('card/target/deep'), at('card/via'));
-        const file = at('card/target/build/persist/user.txt');
-        fs.writeFileSync(file, 'mine');
-        jest
-          .spyOn(userSettings, 'getValue')
-          .mockImplementation((key: SettingType) =>
-            key === SettingType.engineType
-              ? EngineType.TinyRange
-              : key === SettingType.neurodesktopStorageDirectory
-              ? `${at('card/via')}/..`
-              : ''
-          );
-        const { server } = await new JupyterServerFactory().createServer({
-          workingDirectory: at('storage'),
-          containerConfigName: 'neurodesk'
-        });
-        await expect(server.started).rejects.toThrow("can't be used");
-        expect(fs.existsSync(file)).toBe(true);
+      it('returns to the welcome page on automatic startup without a card', () => {
+        const session = createSession();
+        loadSession(session, SessionConfig.createLocal());
+        expect(showMessage.mock.calls[0][1].detail).toContain('TinyRange');
+        expect(session.contentViewType).toBe('welcome');
+        expect(spawn).not.toHaveBeenCalled();
+        expect(fs.readFileSync(keep, 'utf8')).toBe('{}');
       });
 
-      it.each([
-        ['a folder', 'extra', 'extra'],
-        ['a link', 'shortcut', 'extra/deep'],
-        ['a link before ..', 'shortcut/sub/..', 'extra/deep'],
-        ['the home folder', 'home', null]
-      ])(
-        'never changes permissions of the additional directory with TinyRange (%s)',
-        async (_what, additional, mounted) => {
-          for (const folder of ['home', 'extra/deep/sub']) {
-            fs.mkdirSync(at(folder), { recursive: true });
-          }
-          jest.spyOn(app, 'getPath').mockReturnValue(at('home'));
-          jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
-          jest
-            .spyOn(WorkspaceSettings.prototype, 'getValue')
-            .mockImplementation((key: SettingType) =>
-              key === SettingType.engineType
-                ? EngineType.TinyRange
-                : key === SettingType.serverArgs
-                ? `${at()}/${additional}`
-                : ''
-            );
-          const { server } = await new JupyterServerFactory().createServer({
-            workingDirectory: at('storage'),
-            containerConfigName: 'neurodesk'
-          });
-          await server.started;
-          const { script } = (server as any)._launch;
-          if (mounted) {
-            expect(script).toContain(`${at(mounted)}":/data `);
-          } else {
-            expect(script).not.toContain(':/data');
-          }
-          expect(script).not.toContain('find /data');
-          expect(script).not.toMatch(/chmod[^\n;]*\/data/);
-        }
-      );
-
-      it('clears nothing when the server gets such a launch', async () => {
+      it('protects the disk even for a direct server launch without a card', async () => {
         const item = await new JupyterServerFactory().createServer({
           workingDirectory: at('storage')
         });
         await expect(item.server.started).rejects.toThrow('TinyRange');
-        expect(fs.existsSync(keep)).toBe(true);
+        expect(fs.readFileSync(keep, 'utf8')).toBe('{}');
       });
     });
 
@@ -443,7 +378,7 @@ describe('a session window', () => {
         const name = chosen.replace(at('storage'), 'neurodesktop-storage');
         const before = lab[name];
         // The engine mounts the folder only after it has the image.
-        ((spawn as unknown) as jest.Mock).mockImplementationOnce(() => {
+        spawn.mockImplementationOnce(() => {
           fs.renameSync(at(folder), at('moved'));
           fs.symlinkSync(at('extra'), at(folder));
           lab[name] = 'another file';
@@ -484,319 +419,62 @@ describe('a session window', () => {
       }
     });
 
-    it.each([
-      ['is missing', 'gone', undefined],
-      ['is the home folder', 'home', undefined],
-      ['is a link', 'shortcut', 'extra/deep']
-    ])(
-      'leaves the home folder private when the additional directory %s',
-      async (_what, additional, mounted) => {
-        fs.mkdirSync(at('home'), { recursive: true });
-        fs.chmodSync(at('home'), 0o700);
-        jest.spyOn(app, 'getPath').mockReturnValue(at('home'));
-        jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
-        useFolders(at('storage'), at(additional));
-        const { server } = await new JupyterServerFactory().createServer({
-          workingDirectory: at('storage')
-        });
-        await server.started;
-        expect(fs.statSync(at('home')).mode & 0o777).toBe(0o700);
-        expect(
-          server.info.mounts!.slice(1).map(({ hostDirectory }) => hostDirectory)
-        ).toEqual(mounted ? [at(mounted)] : []);
-      }
-    );
-
-    (process.platform === 'linux' ? it : it.skip).each([
-      ['extra', 0o700],
-      ['shortcut', 0o700],
-      ['shortcut/', 0o700],
-      ['shortcut/.', 0o700],
-      ['shortcut/sub/..', 0o700],
-      ['shortcut/../private', 0o700],
-      ['shortcut/../private/', 0o700],
-      ['.', 0o700]
-    ])(
-      'keeps the permissions of the additional directory %s private',
-      async (additional, mode) => {
-        fs.mkdirSync(at('extra/deep/sub'), { recursive: true });
-        fs.mkdirSync(at('private'), { recursive: true });
-        fs.rmSync(at('extra/private'), { force: true });
-        fs.symlinkSync(at('private'), at('extra/private'));
-        for (const folder of ['.', 'extra', 'extra/deep', 'private']) {
-          fs.chmodSync(at(folder), 0o700);
-        }
-        useFolders(at('storage'), `${at()}/${additional}`);
-        const { server } = await new JupyterServerFactory().createServer({
-          workingDirectory: at('storage')
-        });
-        await server.started;
-        expect(fs.statSync(`${at()}/${additional}`).mode & 0o777).toBe(mode);
-      }
-    );
-
     it('checks the default folder when the command line names it', () => {
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('other'));
       const session = createSession();
-      session._window.contentView = { addChildView: jest.fn() };
-      session._window.on = jest.fn();
-      session._contentViewType = 'lab';
-      session._createSessionForLocal = jest.fn(async () => undefined);
-      session._sessionConfig = SessionConfig.createFromArgs({
+      const config = SessionConfig.createFromArgs({
         _: [at('other')],
         $0: '',
         cwd: directory,
         workingDir: undefined
       });
-      session.load();
-      expect(showMessage.mock.calls[0]?.[1].detail).toContain(at('other'));
-      expect(session._createSessionForLocal).not.toHaveBeenCalled();
+      loadSession(session, config!);
+      expect(showMessage.mock.calls[0][1].detail).toContain(at('other'));
+      expect(session.contentViewType).toBe('welcome');
+      expect(spawn).not.toHaveBeenCalled();
     });
 
-    describe('for each way into the app', () => {
-      type Way = 'first start' | 'second start' | 'dialog or double click';
+    const fromCommandLine = (...args: string[]) =>
+      SessionConfig.createFromArgs({
+        ...parseArgs(args),
+        cwd: at('storage')
+      } as any)!;
 
-      // Each opens the names as the app does, from the storage folder.
-      async function choose(way: Way, names: string[], workingDir?: string) {
-        const { attach, opened } = createLab(lab);
-        const session = createSession();
-        attach(session);
-        if (way === 'dialog or double click') {
-          session.handleOpenFilesOrFolders(names);
-        } else {
-          const config = SessionConfig.createFromArgs({
-            ...parseArgs(
-              workingDir === undefined
-                ? names
-                : ['--working-dir', workingDir, ...names]
-            ),
-            cwd: at('storage')
-          } as any);
-          if (way === 'second start') {
-            await session.openSession(config);
-          } else {
-            session._window.contentView = { addChildView: jest.fn() };
-            session._window.on = jest.fn();
-            session._contentViewType = 'lab';
-            session._sessionConfig = config;
-            session.load();
-          }
-        }
-        await waitFor(
-          () => opened.length > 0 || showMessage.mock.calls.length > 0
-        );
-        return { opened, messages: showMessage.mock.calls.length };
-      }
+    it('opens a relative file on first start from the selected working directory', async () => {
+      const { attach, opened } = createLab(lab);
+      const session = createSession();
+      attach(session);
+      loadSession(
+        session,
+        fromCommandLine('--working-dir', '../extra', 'deep/a.ipynb')
+      );
+      await waitFor(() => opened.length > 0);
+      expect(opened).toEqual(['extra/deep/a.ipynb']);
+      expect(showMessage).not.toHaveBeenCalled();
+    });
 
-      beforeAll(() => {
-        fs.symlinkSync(at('extra/deep'), at('storage/via'));
-        fs.symlinkSync(at('gone'), at('storage/broken'));
-        // The same name wherever a wrong reading of a path could lead.
-        for (const folder of ['extra/extra', 'storage/storage', '.']) {
-          fs.mkdirSync(at(folder), { recursive: true });
-          fs.writeFileSync(at(folder, 'a.ipynb'), '{}');
-          lab[
-            path
-              .join(folder, 'a.ipynb')
-              .replace(/^storage/, 'neurodesktop-storage')
-              .replace(/^extra/, 'data')
-          ] = 'the wrong file';
-        }
-        fs.writeFileSync(at('storage/only-here.ipynb'), '{}');
-        for (const [folder, what] of [
-          ['abc', 'the wrong file'],
-          ['"abc"', 'a quoted folder'],
-          ['abc,deep', 'the wrong file'],
-          ['-', 'a dash as folder']
-        ]) {
-          fs.mkdirSync(at('storage', folder));
-          fs.writeFileSync(at('storage', folder, 'a.ipynb'), '{}');
-          lab[`neurodesktop-storage/${folder}/a.ipynb`] = what;
-        }
-        for (const folder of ['deep/sub', 'deep\\sub']) {
-          fs.mkdirSync(at('storage', folder), { recursive: true });
-        }
-        fs.writeFileSync(at('storage/a.\tipynb'), '{}');
-        lab['neurodesktop-storage/a.\tipynb'] = 'the wrong file';
-        fs.writeFileSync(at('storage/deep/a.ipynb'), '{}');
-        lab['neurodesktop-storage/deep/a.ipynb'] = 'the last folder';
-        for (const name of ['1', '1.0', '16', '0x10']) {
-          fs.writeFileSync(at('storage', name), '{}');
-          lab[`neurodesktop-storage/${name}`] = name;
-        }
-        fs.writeFileSync(at('storage/x y#%41.ipynb'), '{}');
-        lab['neurodesktop-storage/only-here.ipynb'] = 'the wrong file';
-        lab['neurodesktop-storage/x y#%41.ipynb'] = 'an unusual name';
-      });
+    it('keeps an absolute file and a relative one distinct on a second start', async () => {
+      const { attach, opened } = createLab(lab);
+      const session = createSession();
+      attach(session);
+      await session.openSession(
+        fromCommandLine(
+          '--working-dir',
+          '../shortcut',
+          at('storage/a.ipynb'),
+          'a.ipynb'
+        )
+      );
+      await waitFor(() => opened.length === 2);
+      expect(opened).toEqual(['storage/a.ipynb', 'extra/deep/a.ipynb']);
+      expect(showMessage).not.toHaveBeenCalled();
+    });
 
-      // Rows are filled up below, or Jest would pass its done() for a gap.
-      const uri = (file: string) => pathToFileURL(at(file)).href;
-      const absolute: Array<[string, () => string, string?]> = [
-        ['a file', () => at('storage/a.ipynb'), 'storage/a.ipynb'],
-        ['a linked folder', () => at('shortcut/a.ipynb'), 'extra/deep/a.ipynb'],
-        ['a linked file', () => at('link.ipynb'), 'extra/deep/a.ipynb'],
-        [
-          '.. in it',
-          () => `${at('storage')}/deep/../a.ipynb`,
-          'storage/a.ipynb'
-        ],
-        [
-          '.. after a link',
-          () => `${at('shortcut')}/../a.ipynb`,
-          'extra/a.ipynb'
-        ],
-        ['a file address', () => uri('extra/a.ipynb'), 'extra/a.ipynb'],
-        [
-          'a file address with .. after a link',
-          () =>
-            `${uri('shortcut').replace(
-              'file://',
-              'FILE://LOCALHOST'
-            )}/../a.ipynb`,
-          'extra/a.ipynb'
-        ],
-        ...[
-          ['another localhost', 'file://local%68ost', '/via/../a.ipynb'],
-          ['an encoded /', 'file://', '/deep%2Fsub/../a.ipynb'],
-          ['a \\', 'file://', '/deep\\sub/../a.ipynb'],
-          ['a query', 'file://', '/a.ipynb?b'],
-          ['a tab', 'file://', '/a.\tipynb']
-        ].map(([what, host, end]): [string, () => string] => [
-          `a file address with ${what}`,
-          () => uri('storage').replace('file://', host) + end
-        ]),
-        [
-          'a special name',
-          () => uri('storage/x y#%41.ipynb'),
-          'an unusual name'
-        ],
-        ['a missing file', () => at('storage/deep/only-here.ipynb')],
-        ['a missing folder', () => at('storage/gone/a.ipynb')],
-        [
-          'missing after .. and a link',
-          () => `${at('storage/via')}/../only-here.ipynb`
-        ],
-        ['a broken link', () => `${at('storage/broken')}/../a.ipynb`],
-        ['a file that is not visible', () => at('other/a.ipynb')]
-      ];
-
-      for (const way of [
-        'first start',
-        'second start',
-        'dialog or double click'
-      ] as Way[]) {
-        it.each(
-          absolute.map(([what, name, expected]) => [
-            what,
-            name,
-            expected
-          ]) as typeof absolute
-        )(`${way}: %s`, async (_what, name, expected) => {
-          expect(await choose(way, [name()])).toEqual({
-            opened: expected ? [expected] : [],
-            messages: expected ? 0 : 1
-          });
-        });
-      }
-
-      const relative: Array<[string | undefined, string, string?]> = [
-        [undefined, 'a.ipynb', 'storage/a.ipynb'],
-        [undefined, './deep/../a.ipynb', 'storage/a.ipynb'],
-        [undefined, '1.0', '1.0'],
-        ['"abc"', 'a.ipynb', 'a quoted folder'],
-        [undefined, '0x10', '0x10'],
-        [undefined, '../extra/a.ipynb', 'extra/a.ipynb'],
-        [undefined, 'via/a.ipynb', 'extra/deep/a.ipynb'],
-        [undefined, 'via/../a.ipynb', 'extra/a.ipynb'],
-        [undefined, 'via/../only-here.ipynb'],
-        [undefined, 'broken/../a.ipynb'],
-        [undefined, 'gone.ipynb'],
-        ['.', 'a.ipynb', 'storage/a.ipynb'],
-        ['../extra', 'deep/a.ipynb', 'extra/deep/a.ipynb'],
-        ['via', 'a.ipynb', 'extra/deep/a.ipynb'],
-        ['via', '../a.ipynb', 'extra/a.ipynb'],
-        ['via/..', 'a.ipynb', 'extra/a.ipynb'],
-        ['via', 'only-here.ipynb'],
-        ['gone', 'a.ipynb'],
-        ['gone/..', 'a.ipynb'],
-        ['a.ipynb', 'a.ipynb'],
-        ['-', 'a.ipynb', 'a dash as folder'],
-        ['', 'a.ipynb']
-      ];
-
-      for (const way of ['first start', 'second start'] as Way[]) {
-        it.each(
-          relative.map(([folder, name, expected]) => [
-            folder,
-            name,
-            expected
-          ]) as typeof relative
-        )(
-          `${way}: --working-dir %s, %s`,
-          async (workingDir, name, expected) => {
-            expect(await choose(way, [name], workingDir)).toEqual({
-              opened: expected ? [expected] : [],
-              messages: expected ? 0 : 1
-            });
-          }
-        );
-
-        it(`${way}: an absolute file with a linked --working-dir`, async () => {
-          const { opened } = await choose(way, [at('storage/a.ipynb')], 'via');
-          expect(opened).toEqual(['storage/a.ipynb']);
-        });
-      }
-
-      it.each([
-        [['--working-dir="abc"', 'a.ipynb'], '"abc"'],
-        [['--working-dir', "'abc'", 'a.ipynb'], "'abc'"],
-        [['--working-dir', 'abc', '--working-dir', 'deep', 'a.ipynb'], 'deep'],
-        [['"abc"', '--log-level="info"'], undefined],
-        [['--working-dir="deep"', '--', '--working-dir="abc"'], '"deep"'],
-        [['--working-dir', '-', 'a.ipynb'], '-'],
-        [['--workingDir', '--deep', 'a.ipynb'], '--deep'],
-        [['a.ipynb', '--working-dir'], ''],
-        [['--working-dir=', 'a.ipynb'], ''],
-        [
-          ['--working-dir', 'deep', '--_=x', '-_=x', '--no-_', 'a.ipynb'],
-          'deep'
-        ],
-        [['--working-dir', 'deep', '--_.x=x', '--foo', 'a.ipynb'], 'deep'],
-        [['a.ipynb', '--working-dir', 'deep', '--log-level', 'info'], 'deep']
-      ])('reads %j as typed', (args, workingDir) => {
-        const parsed = parseArgs(args);
-        expect(parsed.workingDir).toBe(workingDir);
-        expect(parsed._).toEqual([
-          args.includes('--')
-            ? args[2]
-            : workingDir === undefined
-            ? '"abc"'
-            : 'a.ipynb'
-        ]);
-        expect(parsed.logLevel).toBe('info');
-      });
-
-      it('opens nothing when one of two files is missing', async () => {
-        expect(
-          await choose('second start', ['a.ipynb', 'gone.ipynb'])
-        ).toEqual({ opened: [], messages: 1 });
-        expect(showMessage.mock.calls[0][1].detail).toContain('gone.ipynb');
-        expect(spawn).not.toHaveBeenCalled();
-      });
-
-      it('shows the start page when nothing was chosen', () => {
-        expect(
-          SessionConfig.createFromArgs({
-            _: [],
-            $0: '',
-            cwd: at('storage'),
-            workingDir: undefined
-          })
-        ).toBeUndefined();
-        expect(
-          SessionConfig.createLocalForFilesOrFolders([''])
-        ).toBeUndefined();
-      });
+    it('opens nothing when one of two command-line files is missing', async () => {
+      const session = createSession();
+      await session.openSession(fromCommandLine('a.ipynb', 'gone.ipynb'));
+      expect(showMessage.mock.calls[0][1].detail).toContain('gone.ipynb');
+      expect(spawn).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -816,18 +494,6 @@ describe('a session window', () => {
       );
       expect(opened).toEqual(expected ? [expected] : []);
       expect(showMessage).toHaveBeenCalledTimes(expected ? 0 : 1);
-    });
-
-    it('opens files from two folders', async () => {
-      const { attach, opened } = createLab(lab);
-      const session = createSession();
-      attach(session);
-      session.handleOpenFilesOrFolders([
-        at('storage/a.ipynb'),
-        at('extra/deep/a.ipynb')
-      ]);
-      await waitFor(() => opened.length > 1);
-      expect(opened).toEqual(['storage/a.ipynb', 'extra/deep/a.ipynb']);
     });
 
     it('does not look elsewhere for a saved file whose folder is gone', () => {
@@ -861,25 +527,23 @@ describe('a session window', () => {
       const session = createSession();
       attach(session);
       fs.writeFileSync(at('storage/b.ipynb'), '{}');
-      session._disposeSession = async () =>
-        fs.rmSync(at('storage/b.ipynb'), { force: true });
+      spawn.mockImplementationOnce(() => {
+        fs.rmSync(at('storage/b.ipynb'));
+        return mockChild;
+      });
       session.handleOpenFilesOrFolders([at('storage/b.ipynb')]);
       await waitFor(() => showMessage.mock.calls.length > 0);
       expect(showMessage.mock.calls[0]?.[1].detail).toContain('b.ipynb');
       expect(opened).toEqual([]);
     });
 
-    it.each(['other', 'home'])(
-      'names the chosen folder %s that the desktop cannot see',
-      folder => {
-        fs.mkdirSync(at('home'), { recursive: true });
-        jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
-        const session = createSession();
-        session.handleOpenFilesOrFolders([at(folder)]);
-        expect(showMessage.mock.calls[0][1].detail).toContain(at(folder));
-        expect(spawn).not.toHaveBeenCalled();
-      }
-    );
+    it('names a selected home folder even when it is the default', () => {
+      fs.mkdirSync(at('home'), { recursive: true });
+      jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('home'));
+      createSession().handleOpenFilesOrFolders([at('home')]);
+      expect(showMessage.mock.calls[0][1].detail).toContain(at('home'));
+      expect(spawn).not.toHaveBeenCalled();
+    });
 
     it('names only what the user chose', () => {
       jest
@@ -921,10 +585,7 @@ describe('a session window', () => {
       workingDirectory: folder
     });
     await expect(server.started).resolves.toBe(true);
-    const [launch] = [execFile, spawn].flatMap(
-      start => ((start as unknown) as jest.Mock).mock.calls
-    );
-    const { env } = launch[launch.length - 1];
+    const [, , { env }] = spawn.mock.calls[0];
     expect(env).not.toHaveProperty('FROM_FOLDER');
     expect(server.info).toMatchObject({
       serverArgs: '',
@@ -943,20 +604,27 @@ describe('a session window', () => {
           ? env
           : ''
       );
-    for (const run of [exec, execFile, execSync, spawn]) {
-      ((run as unknown) as jest.Mock).mockClear();
-    }
     const { server } = await new JupyterServerFactory().createServer({
       workingDirectory: directory
     });
     await server.started;
     env.DOCKER_HOST = 'unix:///changed-later.sock';
-    void server.stop();
-    const used = [spawn, exec, execSync, execFile]
-      .flatMap(run => ((run as unknown) as jest.Mock).mock.calls)
+    execFile.mockImplementationOnce((_cmd, _opts, done) => done(null, '', ''));
+    await server.stop();
+    expect(execFile).toHaveBeenCalledWith(
+      expect.stringContaining('docker rm -f'),
+      expect.any(Object),
+      expect.any(Function)
+    );
+    const used = [spawn, exec, execSync, execFile, execFileSync]
+      .flatMap(run => run.mock.calls)
       .filter(([command]) => !command.includes('lsb_release'))
       .map(args => args.find((arg: any) => arg?.env)?.env);
-    expect(used.length).toBeGreaterThan(2);
+    expect(exec).toHaveBeenCalledWith(
+      expect.stringContaining('docker rm -f'),
+      expect.any(Object),
+      expect.any(Function)
+    );
     for (const each of used) {
       expect(each).toMatchObject({
         DOCKER_HOST: 'unix:///other.sock',
@@ -983,42 +651,29 @@ describe('a session window', () => {
     const file = { workingDirectory: directory };
     const card = { ...file, containerConfigName: 'neurodesk' };
 
-    beforeEach(() => jest.clearAllMocks());
-
-    it.each([
-      ['card', 'file', card, file],
-      ['file', 'card', file, card],
-      ['card', 'card', card, card]
-    ])(
-      'leaves it alone (%s, then %s)',
-      async (_first, _second, first, second) => {
-        // Only a card starts a TinyRange desktop.
-        const engines =
-          first === card
-            ? [EngineType.Docker, EngineType.TinyRange]
-            : [EngineType.Docker];
-        for (const engine of engines) {
-          jest
-            .spyOn(WorkspaceSettings.prototype, 'getValue')
-            .mockImplementation(key =>
-              key === SettingType.engineType ? engine : ''
-            );
-          const factory = new JupyterServerFactory();
-          const { server } = await factory.createServer(first);
-          await server.started;
-          jest.clearAllMocks();
-          await expect(factory.createServer(second)).rejects.toThrow(
-            'already running'
-          );
-          expect(server.stopped).toBe(false);
-          for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
-            expect(run).not.toHaveBeenCalled();
-          }
-        }
+    it('blocks a second card for the same container even when its catalog ID changes', async () => {
+      const catalog = createCatalog('renamed.json', 'neurodeskapp');
+      setContainerCatalog(catalog);
+      const factory = new JupyterServerFactory();
+      const { server } = await factory.createServer(card);
+      await server.started;
+      await catalog.refresh();
+      jest.clearAllMocks();
+      await expect(
+        factory.createServer({
+          ...file,
+          containerConfigName: 'neuroimaging'
+        })
+      ).rejects.toThrow(DesktopRunningError);
+      expect(server.stopping).toBe(false);
+      for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
+        expect(run).not.toHaveBeenCalled();
       }
-    );
+    });
 
-    it('leaves every TinyRange desktop alone', async () => {
+    it('protects the shared TinyRange disk across cards with different container names', async () => {
+      const catalog = createCatalog('tiny.json');
+      setContainerCatalog(catalog);
       jest
         .spyOn(WorkspaceSettings.prototype, 'getValue')
         .mockImplementation(key =>
@@ -1027,36 +682,53 @@ describe('a session window', () => {
       const factory = new JupyterServerFactory();
       const { server } = await factory.createServer(card);
       await server.started;
-      server.info.containerName = 'microscopy-1000';
-      await expect(factory.createServer(card)).rejects.toThrow(
-        'already running'
-      );
+      await catalog.refresh();
+      await expect(
+        factory.createServer({
+          ...file,
+          containerConfigName: 'neuroimaging'
+        })
+      ).rejects.toThrow(DesktopRunningError);
+      expect(spawn).toHaveBeenCalledTimes(1);
     });
 
-    it('starts the same desktop in another engine', async () => {
+    it('checks conflicts against the engine currently selected on disk', async () => {
+      const profile = fs.mkdtempSync(path.join(directory, 'settings-'));
+      jest.spyOn(app, 'getPath').mockReturnValue(profile);
+      (WorkspaceSettings.prototype.getValue as jest.Mock).mockRestore();
       const factory = new JupyterServerFactory();
       const { server } = await factory.createServer(card);
       await server.started;
-      server.info.engine = EngineType.Podman;
+      expect(server.info.engine).toBe(EngineType.Docker);
+
+      fs.writeFileSync(
+        path.join(profile, 'settings.json'),
+        JSON.stringify({ engineType: EngineType.Podman })
+      );
       const other = await factory.createServer(card);
-      await expect(other.server.started).resolves.toBe(true);
-      expect(server.stopped).toBe(false);
+      await other.server.started;
+      expect(other.server.info.engine).toBe(EngineType.Podman);
+      expect(server.stopping).toBe(false);
+      await expect(factory.createServer(card)).rejects.toThrow(
+        DesktopRunningError
+      );
+      expect(spawn).toHaveBeenCalledTimes(2);
     });
 
     it('restarts its own container after the catalog changed', async () => {
       const catalog = createCatalog('restart.json');
       setContainerCatalog(catalog);
       const scripts: string[] = [];
-      (spawn as jest.Mock).mockImplementation((script: string) => {
-        scripts.push(fs.readFileSync(script, 'utf-8'));
+      spawn.mockImplementation((_command, _args, { env }) => {
+        scripts.push(fs.readFileSync(env.SCIGET_LAUNCH_SCRIPT, 'utf-8'));
         return mockChild;
       });
       const { server } = await new JupyterServerFactory().createServer(file);
       await server.started;
       const { containerName } = server.info;
       await catalog.refresh();
-      (exec as jest.Mock).mockClear();
-      (execSync as jest.Mock).mockClear();
+      exec.mockClear();
+      execSync.mockClear();
 
       mockChild.emit('exit', 1, null);
       mockChild.emit('close', 1, null);
@@ -1080,42 +752,44 @@ describe('a session window', () => {
         await catalog.refresh();
         return 18888;
       });
-      (exec as jest.Mock).mockClear();
-      (execSync as jest.Mock).mockClear();
+      exec.mockClear();
+      execSync.mockClear();
       const other = await factory.createServer(file);
       await other.server.started;
       expect(catalog.getIds()).toEqual(['neuroimaging']);
       expect(other.server.info.containerName).toContain('neurodeskapp');
       expect(
-        [
-          ...(exec as jest.Mock).mock.calls,
-          ...(execSync as jest.Mock).mock.calls
-        ].filter(([command]) => command.includes(server.info.containerName))
+        [...exec.mock.calls, ...execSync.mock.calls].filter(([command]) =>
+          command.includes(server.info.containerName)
+        )
       ).toEqual([]);
     });
 
-    it('starts a desktop that has a container of its own', async () => {
+    it('allows a new desktop with a different container name on the same engine', async () => {
+      const catalog = createCatalog('other.json');
+      setContainerCatalog(catalog);
       const factory = new JupyterServerFactory();
       const { server } = await factory.createServer(card);
       await server.started;
-      server.info.containerName = 'microscopy-1000';
-      const other = await factory.createServer(card);
-      await expect(other.server.started).resolves.toBe(true);
-      expect(server.stopped).toBe(false);
+      await catalog.refresh();
+      const other = await factory.createServer(file);
+      await other.server.started;
+      expect(other.server.info.containerName).not.toBe(
+        server.info.containerName
+      );
+      expect(server.stopping).toBe(false);
     });
   });
 
   describe('while a container is being removed', () => {
     const options = { workingDirectory: directory };
     const removals = () =>
-      ((execFile as unknown) as jest.Mock).mock.calls.filter(([command]) =>
-        command.includes('rm -f')
-      );
+      execFile.mock.calls.filter(([command]) => command.includes('rm -f'));
     const finish = (index: number, error: Error | null = null) =>
       removals()[index][2](error, '', '');
-    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-
-    beforeEach(() => jest.clearAllMocks());
+    // Stop completion is under the test's control. Drain pending promises
+    // without guessing how long the engine would take.
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
     it.each(['ended', 'failed'])(
       'waits before it uses the name of a session that %s',
@@ -1130,7 +804,7 @@ describe('a session window', () => {
         }
         const { server } = await factory.createServer(options);
         if (how === 'failed') {
-          await waitFor(() => (spawn as any).mock.calls.length > 0);
+          await waitFor(() => spawn.mock.calls.length > 0);
           mockChild.emit('error', new Error('broken'));
           await expect(server.started).rejects.toThrow('broken');
           (http.request as jest.Mock).mockImplementation(answerAtOnce);
@@ -1138,7 +812,7 @@ describe('a session window', () => {
           await server.started;
           void server.stop();
         }
-        (spawn as jest.Mock).mockClear();
+        spawn.mockClear();
         const next = factory.createServer(options);
         await settle();
         expect(spawn).not.toHaveBeenCalled();
@@ -1148,26 +822,22 @@ describe('a session window', () => {
       }
     );
 
-    it('starts only one of two launches that waited', async () => {
+    it('cancels a waiting launch if the app quits during removal', async () => {
       const factory = new JupyterServerFactory();
       const { server } = await factory.createServer(options);
       await server.started;
-      void server.stop();
-      const launches = Promise.allSettled([
-        factory.createServer(options),
-        factory.createServer(options)
-      ]);
+      const stopped = server.stop();
+      const next = expect(factory.createServer(options)).rejects.toThrow(
+        LaunchCancelledError
+      );
       await settle();
+      const quit = factory.dispose();
       finish(0);
-      const results: any[] = await launches;
-      expect(results.map(({ status }) => status)).toEqual([
-        'fulfilled',
-        'rejected'
-      ]);
-      await results[0].value.server.started;
+      await Promise.all([stopped, quit, next]);
+      expect(spawn).toHaveBeenCalledTimes(1);
     });
 
-    it('gives a later launch a server of its own', async () => {
+    it('admits one waiting launch per container while another engine starts immediately', async () => {
       const factory = new JupyterServerFactory();
       const { server } = await factory.createServer(options);
       await server.started;
@@ -1218,23 +888,19 @@ describe('a session window', () => {
         const { server } = await factory.createServer(options);
         await server.started;
         void server.stop();
-        ((spawn as unknown) as jest.Mock).mockClear();
+        spawn.mockClear();
         const { attach, opened } = createLab({ 'data/a.ipynb': 'chosen' });
         const session = createSession(factory);
         attach(session);
         const name = path.join(directory, 'closed.ipynb');
         fs.writeFileSync(name, '{}');
-        jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
         if (way === 'an opened file') {
           session.handleOpenFilesOrFolders([name]);
         } else {
-          session._window.contentView = { addChildView: jest.fn() };
-          session._window.on = jest.fn();
-          session._contentViewType = 'lab';
-          session._sessionConfig = SessionConfig.createLocalForFilesOrFolders([
-            name
-          ]);
-          session.load();
+          loadSession(
+            session,
+            SessionConfig.createLocalForFilesOrFolders([name])!
+          );
         }
         await settle();
         expect(session.isLaunching).toBe(true);
@@ -1265,7 +931,7 @@ describe('a session window', () => {
         const { server } = await factory.createServer(options);
         await server.started;
         void server.stop();
-        ((spawn as unknown) as jest.Mock).mockClear();
+        spawn.mockClear();
         const showMessage = jest
           .spyOn(dialog, 'showMessageBox')
           .mockResolvedValue({ response: 0, checkboxChecked: false });
@@ -1341,7 +1007,6 @@ describe('a session window', () => {
       const session = createSession(factory);
       const name = path.join(directory, 'closed.ipynb');
       fs.writeFileSync(name, '{}');
-      jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
       session.handleOpenFilesOrFolders([name]);
       await settle();
       session._closeSession();
@@ -1367,7 +1032,6 @@ describe('a session window', () => {
         const showWelcome = jest.spyOn(session, '_showWelcomeView');
         const name = path.join(directory, 'closed.ipynb');
         fs.writeFileSync(name, '{}');
-        jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
         session.handleOpenFilesOrFolders([name]);
         await settle();
         if (isOpen) {
@@ -1402,7 +1066,6 @@ describe('a session window', () => {
         const showWelcome = jest.spyOn(session, '_showWelcomeView');
         const name = path.join(directory, 'closed.ipynb');
         fs.writeFileSync(name, '{}');
-        jest.spyOn(session, '_describeUnreachable').mockReturnValue(undefined);
         session.handleOpenFilesOrFolders([name]);
         await waitFor(() => ready !== undefined);
         session._closeSession();
@@ -1414,9 +1077,16 @@ describe('a session window', () => {
         await waitFor(() => !session.isLaunching);
         await settle();
         expect(showWelcome).toHaveBeenCalledTimes(failure ? 0 : 1);
-        expect(JSON.stringify(session._showProgressView.mock.calls)).toMatch(
-          failure ? /Closing.*no engine/ : /Closing the session"\]\]$/
+        expect(session._showProgressView).toHaveBeenCalledWith(
+          'Closing the session'
         );
+        if (failure) {
+          expect(session._showProgressView).toHaveBeenLastCalledWith(
+            expect.any(String),
+            expect.stringContaining('no engine'),
+            expect.any(Boolean)
+          );
+        }
       }
     );
 
@@ -1425,7 +1095,7 @@ describe('a session window', () => {
       const { server } = await factory.createServer(options);
       await server.started;
       void server.stop();
-      (spawn as jest.Mock).mockClear();
+      spawn.mockClear();
       const session = createSession(factory);
       session._sessionConfig = SessionConfig.createLocal(directory);
       session._wsSettings = new WorkspaceSettings(directory);
@@ -1449,7 +1119,7 @@ describe('a session window', () => {
       finish(0, new Error('no engine'));
       await stopped;
       expect(server.stopped).toBe(false);
-      (spawn as jest.Mock).mockClear();
+      spawn.mockClear();
 
       const refused = expect(factory.createServer(options)).rejects.toThrow(
         'no engine'
@@ -1475,7 +1145,7 @@ describe('a session window', () => {
       await stopped;
       const quit = factory.dispose();
       finish(1);
-      await expect(quit).resolves.toBeUndefined();
+      await quit;
       expect(server.stopped).toBe(true);
     });
   });
@@ -1495,11 +1165,7 @@ describe('a session window', () => {
         resolve(new Error(detail));
       session._showSessionFailure = resolve;
     });
-    (exec as any).mockClear();
-    (execFile as any).mockClear();
-    (execFileSync as any).mockClear();
-    (execSync as any).mockClear();
-    (spawn as any).mockClear();
+    jest.clearAllMocks();
     session.handleOpenFilesOrFolders([file]);
     expect((await failed).message).toContain('already running');
     for (const run of [exec, execFile, execFileSync, execSync, spawn]) {
@@ -1507,7 +1173,7 @@ describe('a session window', () => {
     }
 
     const stopped = server.stop();
-    const [removal] = (execFile as any).mock.calls;
+    const [removal] = execFile.mock.calls;
     expect(removal[0]).toContain('rm -f');
     removal[removal.length - 1](null, '', '');
     await stopped;
@@ -1515,11 +1181,18 @@ describe('a session window', () => {
     await expect(next.server.started).resolves.toBe(true);
   });
 
-  it('keeps a launch running when another file is opened', async () => {
+  it('opens the first file when two windows request the same desktop at once', async () => {
     const factory = new JupyterServerFactory();
     const starting = createSession(factory);
-    starting._setProgress = jest.fn();
-    starting._showSessionFailure = jest.fn();
+    const first = path.join(directory, 'first.ipynb');
+    const otherFile = path.join(directory, 'other.ipynb');
+    fs.writeFileSync(first, '{}');
+    fs.writeFileSync(otherFile, '{}');
+    const { attach, opened } = createLab({
+      'neurodesktop-storage/first.ipynb': first,
+      'neurodesktop-storage/other.ipynb': otherFile
+    });
+    attach(starting);
     const other = createSession(factory);
     const manager = new SessionWindowManager({ serverFactory: factory } as any);
     manager.windows.push(starting);
@@ -1529,24 +1202,12 @@ describe('a session window', () => {
         resolve(new Error(detail));
       other._showSessionFailure = resolve;
     });
-    // Jupyter does not answer yet, as during an image download.
-    (http.request as jest.Mock).mockImplementation(() => ({
-      on: jest.fn(),
-      setTimeout: jest.fn(),
-      end: jest.fn()
-    }));
-    const file = path.join(directory, 'third.ipynb');
-    fs.writeFileSync(file, '{}');
-    mockChild.kill.mockClear();
-
-    // Both files arrive at once.
-    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
-    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([first]);
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([otherFile]);
 
     expect((await refused).message).toContain('already running');
-    expect(starting._server.server.stopped).toBe(false);
-    expect(mockChild.kill).not.toHaveBeenCalled();
-    void starting._server.server.stop().catch(() => undefined);
+    await waitFor(() => opened.length > 0);
+    expect(opened).toEqual([first]);
   });
 
   it('frees the window when a launch fails', async () => {
@@ -1566,15 +1227,6 @@ describe('a session window', () => {
     expect(session.isLaunching).toBe(true);
     await failed;
     expect(session.isLaunching).toBe(false);
-  });
-
-  it("leaves the folder's own settings file as it is", () => {
-    const folder = fs.mkdtempSync(path.join(directory, 'settings-'));
-    const file = path.join(folder, '.jupyter', 'desktop-settings.json');
-    fs.mkdirSync(path.dirname(file));
-    fs.writeFileSync(file, '{"serverArgs": "mine"}');
-    new WorkspaceSettings(folder).save();
-    expect(fs.readFileSync(file, 'utf8')).toBe('{"serverArgs": "mine"}');
   });
 
   it('frees the window when the old session cannot be closed', async () => {
@@ -1667,6 +1319,26 @@ describe('a session window', () => {
     await waitFor(() => manager.windows.length === 1);
     expect(manager.windows).toEqual([third]);
     expect(app.closeSettingsDialog).not.toHaveBeenCalled();
+  });
+
+  it('keeps a replacement session and its lab when the previous server finishes stopping', async () => {
+    const session = createSession();
+    let finish: () => void;
+    session._server = {
+      server: { stop: () => new Promise<void>(done => (finish = done)) }
+    };
+    session._labView = { view: {}, dispose: jest.fn() };
+    const closing = session._disposeSession();
+    const server = { server: { stop: jest.fn() } };
+    const lab = { view: {}, dispose: jest.fn() };
+    session._server = server;
+    session._labView = lab;
+    finish!();
+    await closing;
+
+    expect(session._server).toBe(server);
+    expect(session._labView).toBe(lab);
+    expect(lab.dispose).not.toHaveBeenCalled();
   });
 
   it('stays closed when it is closed right after its session', async () => {

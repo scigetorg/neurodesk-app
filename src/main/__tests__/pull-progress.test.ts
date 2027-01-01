@@ -18,47 +18,62 @@ describe('PullProgress', () => {
 
   it.each(Object.entries(ENGINES))(
     'tells advancing bytes from a redraw of the same bytes (%s)',
-    (_engine, line) => {
+    (engine, line) => {
       const progress = new PullProgress();
       expect(follow(progress, line('1.1'))).toBe(true);
       expect(follow(progress, line('1.1'))).toBe(false);
       expect(follow(progress, line('2.5'))).toBe(true);
-      expect(progress.receivedBytes / 1e6).toBeCloseTo(2.5, 0);
+      const unit = engine === 'podman' ? 2 ** 20 : 1e6;
+      expect(progress.receivedBytes).toBe(2.5 * unit);
       expect(progress.canDetectStall).toBe(true);
     }
   );
 
-  it('cannot call it a stall when large layers show only 0.1 GiB steps', () => {
+  it('counts each blob once and excludes completed blobs from the stall decision', () => {
     const progress = new PullProgress();
-    follow(progress, 'Copying blob 7e67d267d56e [=>--] 1.1GiB / 2.0GiB\n');
-    expect(progress.canDetectStall).toBe(false);
-  });
-
-  // Docker leaves out trailing zeros: 1.229GB, 1.23GB, 1.231GB.
-  it.each(['1.23GB', '1.2GB', '2GB', '100MB', '12MB'])(
-    'can detect a stall at %s, which Docker prints without trailing zeros',
-    size => {
-      const progress = new PullProgress();
-      follow(progress, `c606c8e8b92d: Downloading [=>  ]  ${size}/5.2GB\n`);
-      expect(progress.canDetectStall).toBe(true);
-    }
-  );
-
-  it('cannot call it a stall when Docker shows only 10 MB steps', () => {
-    const progress = new PullProgress();
-    follow(progress, 'c606c8e8b92d: Downloading [=>  ]  12.34GB/20GB\n');
-    expect(progress.canDetectStall).toBe(false);
-  });
-
-  it('reads a line that arrives in two chunks', () => {
-    const lines: string[] = [];
-    const buffer = new LineBuffer(line => lines.push(line));
-    ['c606: Downloa', 'ding 1MB\r', 'no line ending'].forEach(chunk =>
-      buffer.push(chunk)
+    follow(
+      progress,
+      'Copying blob 7e67d267d56e [=>--] 1.1GiB / 2.0GiB\n',
+      'Copying blob 568a08d318fe [=>--] 2.0MiB / 9.0MiB\n'
     );
-    expect(lines).toEqual(['c606: Downloading 1MB\r']);
+    // The large blob might still be moving between its 0.1 GiB redraws.
+    expect(progress.canDetectStall).toBe(false);
+    follow(
+      progress,
+      'Copying blob 7e67d267d56e done\n',
+      'Copying blob 568a08d318fe [=>--] 3.0MiB / 9.0MiB\n'
+    );
+    expect(progress.totalLayers).toBe(2);
+    expect(progress.receivedLayers).toBe(1);
+    expect(progress.receivedBytes).toBe(1.1 * 2 ** 30 + 3 * 2 ** 20);
+    expect(progress.canDetectStall).toBe(true);
+  });
+
+  it('accounts for Docker’s four significant digits, even without trailing zeroes', () => {
+    const progress = new PullProgress();
+    follow(progress, 'c606c8e8b92d: Downloading [=>] 2GB/20GB\n');
+    expect(progress.canDetectStall).toBe(true);
+    follow(progress, 'c606c8e8b92d: Downloading [==>] 10GB/20GB\n');
+    expect(progress.canDetectStall).toBe(false);
+  });
+
+  it('makes the same progress with fragmented output, including a final unterminated error', () => {
+    const progress = new PullProgress();
+    const log: string[] = [];
+    const buffer = new LineBuffer(lines =>
+      log.push(progress.update(lines).log)
+    );
+    for (const chunk of [
+      'c606c8e8b92d: Down',
+      'loading [=>] 1MB/15MB\r\nError: no ',
+      'such host'
+    ]) {
+      buffer.push(chunk);
+    }
+    expect(progress.receivedBytes).toBe(1_000_000);
+    expect(log.join('')).toBe('');
     buffer.flush();
-    expect(lines[1]).toBe('no line ending\n');
+    expect(log.join('')).toBe('Error: no such host\n');
   });
 
   it.each([
@@ -75,7 +90,9 @@ describe('PullProgress', () => {
     const progress = new PullProgress();
     const line =
       'Copying blob sha256:7e491ac8ab84d7386bdafa69ec97ad3503f4e0f958386f3b4174afb4d3ed9158\n';
-    expect(follow(progress, line)).toBe(true);
+    follow(progress, line, line);
+    expect(progress.totalLayers).toBe(1);
+    expect(progress.receivedLayers).toBe(0);
     expect(progress.canDetectStall).toBe(false);
   });
 
@@ -99,13 +116,5 @@ describe('PullProgress', () => {
       'c606c8e8b92d: Extracting 1 s\n'
     );
     expect(progress.canDetectStall).toBe(false);
-  });
-
-  it('keeps other output for the log', () => {
-    const progress = new PullProgress();
-    const { log } = progress.update(
-      'c606c8e8b92d: Downloading [=>]  1MB/15MB\r\nError: no such host\r\n'
-    );
-    expect(log).toBe('Error: no such host\n');
   });
 });

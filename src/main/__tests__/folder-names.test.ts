@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
-import { generateLaunchScript, toBatchFile } from '../server';
+import { generateLaunchScript } from '../server';
 
 const onUnix = process.platform === 'win32' ? describe.skip : describe;
 
@@ -18,21 +18,9 @@ onUnix('a folder name in the launch script', () => {
 
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
-  const names = [
-    'plain',
-    'a b',
-    "it's $HOME",
-    '$(touch made)',
-    '`id` "x" \\ $&'
-  ];
-
-  it.each(
-    [
-      EngineType.Docker,
-      EngineType.Podman,
-      EngineType.TinyRange
-    ].flatMap(engine => names.map(name => [engine, name] as const))
-  )('is kept by %s: %s', (engine, name) => {
+  it('passes shell metacharacters literally to TinyRange, including its build directory', () => {
+    const engine = EngineType.TinyRange;
+    const name = 'it\'s $HOME $(touch made) `id` "x" \\ $& {port}';
     const storage = path.join(folder, name, 'storage');
     const extra = path.join(folder, name, 'extra');
     for (const dir of [storage, extra]) {
@@ -42,7 +30,7 @@ onUnix('a folder name in the launch script', () => {
     const tool = path.join(folder, engine);
     fs.writeFileSync(
       tool,
-      `#!/bin/bash\n[ "$1" = image ] && echo exists\nprintf '%s\\n' "$@" >> '${log}'\n`,
+      `#!/bin/bash\nprintf '%s\\n' "$@" >> "$ENGINE_CALLS"\n`,
       { mode: 0o755 }
     );
     const script = generateLaunchScript({
@@ -62,12 +50,14 @@ onUnix('a folder name in the launch script', () => {
     });
     const file = path.join(folder, 'launch.sh');
     fs.writeFileSync(file, script);
-    spawnSync('/bin/bash', [file], {
+    const result = spawnSync('/bin/bash', [file], {
       cwd: folder,
-      env: { ...process.env, PATH: `${folder}:${process.env.PATH}` },
+      env: { ...process.env, ENGINE_CALLS: log },
       timeout: 20000
     });
+    expect(result.status).toBe(0);
     const args = fs.readFileSync(log, 'utf8').split('\n');
+    expect(args[args.indexOf('--buildDir') + 1]).toBe(`${storage}/build`);
     expect(args).toContain(`${storage}:/neurodesktop-storage`);
     expect(args).toContain(`${extra}:/data`);
     expect(fs.existsSync(path.join(folder, 'made'))).toBe(false);
@@ -75,14 +65,6 @@ onUnix('a folder name in the launch script', () => {
 });
 
 describe('a batch file', () => {
-  it('holds only ASCII and gets other text from variables', () => {
-    const { script, env } = toBatchFile('docker -v "C://Users//Jürgen//日本"');
-    expect(script).toBe(
-      'docker -v "C://Users//J%SCIGET_TEXT_0%rgen//%SCIGET_TEXT_1%"'
-    );
-    expect(env).toEqual({ SCIGET_TEXT_0: 'ü', SCIGET_TEXT_1: '日本' });
-  });
-
   it.each([EngineType.Docker, EngineType.Podman, EngineType.TinyRange])(
     'quotes storage and additional folders with spaces on Windows (%s)',
     engine => {

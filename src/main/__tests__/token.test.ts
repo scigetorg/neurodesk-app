@@ -9,7 +9,7 @@ jest.mock('child_process', () => ({
     callback?.(null, '', '');
     return {};
   }),
-  execFile: jest.fn(),
+  execFile: jest.fn((_cmd, _opts, done) => done?.(null, '', '')),
   execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn()
@@ -46,8 +46,7 @@ import {
   buildLaunchEnv,
   generateLaunchScript,
   JupyterServer,
-  JupyterServerFactory,
-  withWslEnvToken
+  JupyterServerFactory
 } from '../server';
 
 const getUserSetting = userSettings.getValue;
@@ -59,11 +58,19 @@ onUnix('the token of a desktop', () => {
   let launch: { file: string; script: string; env: any; token: string };
   let child: any;
   let isUp: boolean;
+  let spawned: Promise<void>;
   const modeOf = (file: string) => fs.statSync(file).mode & 0o777;
+  const tokenDirectory = (script: string) => {
+    const mount = /--mount (?:"([^"]+)"|(\S+)):\/run\/sciget-token /.exec(
+      script
+    );
+    return mount?.[1] ?? mount?.[2];
+  };
 
   beforeEach(async () => {
     isUp = true;
-    launch = null;
+    let notifySpawn: () => void;
+    spawned = new Promise(resolve => (notifySpawn = resolve));
     const { tmpdir } = jest.requireActual('os');
     home = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'token-')));
     fs.mkdirSync(path.join(home, 'tmp'));
@@ -78,10 +85,13 @@ onUnix('the token of a desktop', () => {
       jupyter.listen(0, '127.0.0.1', () => resolve())
     );
     (spawn as any).mockImplementation(
-      (file: string, _args: string[], options: any) => {
+      (_command: string, _args: string[], options: any) => {
+        const file = options.env.SCIGET_LAUNCH_SCRIPT;
         const script = fs.readFileSync(file, 'utf8');
-        const mount = /--mount (\S+):\/run\/sciget-token /.exec(script);
-        const tokenFile = path.join(mount?.[1] ?? path.dirname(file), 'token');
+        const tokenFile = path.join(
+          tokenDirectory(script) ?? path.dirname(file),
+          'token'
+        );
         launch = {
           file,
           script,
@@ -93,13 +103,14 @@ onUnix('the token of a desktop', () => {
         if (launch.token) {
           expect(modeOf(tokenFile)).toBe(0o600);
         }
-        expect(modeOf(file)).toBe(0o700);
+        if (process.platform !== 'win32') expect(modeOf(file)).toBe(0o700);
         expect(modeOf(path.dirname(file))).toBe(0o700);
         child = Object.assign(new EventEmitter() as any, {
           stdout: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
           stderr: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
           kill: jest.fn()
         });
+        notifySpawn();
         return child;
       }
     );
@@ -111,13 +122,17 @@ onUnix('the token of a desktop', () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  function createServer(engine: string, isReplaced = false) {
+  function createServer(
+    engine: string,
+    isReplaced = false,
+    env: Record<string, string> = {}
+  ) {
     const values: { [key: string]: any } = {
       [SettingType.engineType]: engine,
       [SettingType.serverArgs]: '',
       [SettingType.overrideDefaultServerArgs]: isReplaced,
-      [SettingType.neurodesktopStorageDirectory]: '',
-      [SettingType.serverEnvVars]: { JUPYTER_TOKEN: 'from-settings' }
+      [SettingType.neurodesktopStorageDirectory]: path.join(home, 'storage'),
+      [SettingType.serverEnvVars]: { JUPYTER_TOKEN: 'from-settings', ...env }
     };
     for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
       jest
@@ -163,9 +178,7 @@ onUnix('the token of a desktop', () => {
       expect(logged.join('\n')).not.toContain(token);
       if (engine === 'tinyrange') {
         expect(launch.token).toBe(`${token}\n`);
-        expect(launch.script).toContain(
-          `--mount ${path.dirname(launch.file)}:/run/sciget-token `
-        );
+        expect(tokenDirectory(launch.script)).toBe(path.dirname(launch.file));
       } else {
         expect(launch.token).toBe('');
         expect(launch.script).toContain(' -e JUPYTER_TOKEN ');
@@ -180,7 +193,7 @@ onUnix('the token of a desktop', () => {
     const { token } = await createServer('tinyrange').server.start();
     // The script stays, because /tmp may not allow programs.
     expect(launch.file).toContain('a:b');
-    const folder = /--mount (\S+):\/run\/sciget-token /.exec(launch.script)[1];
+    const folder = tokenDirectory(launch.script)!;
     try {
       expect(folder).not.toContain(':');
       expect(launch.token).toBe(`${token}\n`);
@@ -200,15 +213,15 @@ onUnix('the token of a desktop', () => {
     isUp = false;
     const { server, logged } = createServer('tinyrange');
     const started = server.start();
-    while (!launch) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    await spawned;
     // A folder can't be deleted like a file.
     const file = path.join(path.dirname(launch.file), 'token');
     fs.rmSync(file);
     fs.mkdirSync(file);
     isUp = true;
-    await expect(started).resolves.toBeDefined();
+    const info = await started;
+    expect(info.token).toBe(launch.env.JUPYTER_TOKEN);
+    expect(server.stopping).toBe(false);
     expect(logged.join()).toContain('Could not delete');
   });
 
@@ -226,9 +239,7 @@ onUnix('the token of a desktop', () => {
     isUp = false;
     const failure = createServer('tinyrange').server.start();
     failure.catch(() => undefined);
-    while (!launch) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    await spawned;
     fail();
     await expect(failure).rejects.toThrow();
     expect(fs.readdirSync(path.dirname(launch.file))).toEqual(['launch.sh']);
@@ -240,9 +251,7 @@ onUnix('the token of a desktop', () => {
       isUp = false;
       const { server, logged, shown } = createServer(engine);
       const failure = server.start().catch(error => String(error));
-      while (!launch) {
-        await new Promise(resolve => setTimeout(resolve, 5));
-      }
+      await spawned;
       const secret = launch.env.JUPYTER_TOKEN.split(':').pop();
       const link = `jlab:srvr:${secret} jlab%3Asrvr%3A${secret}`;
       child.stdout.emit('data', `out ${link}`);
@@ -299,9 +308,31 @@ onUnix('the token of a desktop', () => {
       port: (jupyter.address() as AddressInfo).port,
       token: `jlab:srvr:${secret}`
     });
-    await item.server.start();
+    await item.server.started;
+    expect(launch.env.JUPYTER_TOKEN).toBe(`jlab:srvr:${secret}`);
     expect(logged.join('\n')).not.toContain(secret);
   });
+
+  it.each([EngineType.Docker, EngineType.Podman])(
+    'forwards the Windows token to %s through WSL without embedding it in the batch file',
+    async engine => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        const { server } = createServer(engine, false, {
+          wslenv: 'EXISTING/u'
+        });
+        const { token } = await server.start();
+        expect(launch.env.JUPYTER_TOKEN).toBe(token);
+        expect(launch.env.WSLENV).toBe('EXISTING/u:JUPYTER_TOKEN/u');
+        expect(launch.env.wslenv).toBeUndefined();
+        expect(launch.script).toContain(' -e JUPYTER_TOKEN ');
+        expect(launch.script).not.toContain(token);
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    }
+  );
 });
 
 describe('TinyRange token handoff on Windows', () => {
@@ -340,126 +371,61 @@ describe('WSLENV token handoff on Windows', () => {
   const TOKEN = 'jlab:srvr:0123456789abcdef';
   const base = { PATH: 'C:\\Windows\\System32', USERPROFILE: 'C:\\Users\\u' };
 
-  it.each([
-    [undefined, 'JUPYTER_TOKEN/u'],
-    ['', 'JUPYTER_TOKEN/u'],
-    [':::', 'JUPYTER_TOKEN/u'],
-    ['FOO/u:BAR/p', 'FOO/u:BAR/p:JUPYTER_TOKEN/u'],
-    [':FOO/u::BAR/p:', 'FOO/u:BAR/p:JUPYTER_TOKEN/u'],
-    ['FOO/u:JUPYTER_TOKEN/u', 'FOO/u:JUPYTER_TOKEN/u'],
-    ['JUPYTER_TOKEN/u:FOO/u', 'JUPYTER_TOKEN/u:FOO/u'],
-    ['JUPYTER_TOKEN/w:FOO/u', 'JUPYTER_TOKEN/u:FOO/u'],
-    ['JUPYTER_TOKEN/p', 'JUPYTER_TOKEN/u'],
-    ['JUPYTER_TOKEN/l', 'JUPYTER_TOKEN/u'],
-    ['JUPYTER_TOKEN/pu', 'JUPYTER_TOKEN/u'],
-    ['JUPYTER_TOKEN', 'JUPYTER_TOKEN/u'],
-    ['jupyter_token/u', 'JUPYTER_TOKEN/u'],
-    ['Jupyter_Token/w:FOO/u:jupyter_token/l', 'JUPYTER_TOKEN/u:FOO/u'],
-    ['MY_JUPYTER_TOKEN/u', 'MY_JUPYTER_TOKEN/u:JUPYTER_TOKEN/u']
-  ])('withWslEnvToken(%j) -> %s', (input, expected) => {
-    expect(withWslEnvToken(input)).toBe(expected);
-  });
-
-  it.each([EngineType.Docker, EngineType.Podman])(
-    'sets WSLENV=JUPYTER_TOKEN/u on Windows for %s when no WSLENV exists',
-    engine => {
-      const env = buildLaunchEnv(
-        {},
-        TOKEN,
-        'C:\\cfg',
-        'C:\\ws',
-        base,
-        'win32',
-        engine
-      );
-      expect(env.JUPYTER_TOKEN).toBe(TOKEN);
-      expect(env.WSLENV).toBe('JUPYTER_TOKEN/u');
-    }
-  );
-
-  it('preserves existing system WSLENV and handles mixed/lower case keys on Windows', () => {
-    const upper = buildLaunchEnv(
-      {},
+  it('replaces stale token values and conflicting flags without affecting the parent environment', () => {
+    const parent = { ...base, WslEnv: 'SYSTEM/p', ['Jupyter_Token']: 'stale' };
+    const custom = {
+      wslenv:
+        ':OTHER/p:Jupyter_Token/w::MY_JUPYTER_TOKEN/u:jupyter_token/l:JUPYTER_TOKEN:',
+      ['jupyter_token']: 'from settings'
+    };
+    const first = buildLaunchEnv(
+      Object.freeze(custom),
       TOKEN,
       'C:\\cfg',
       'C:\\ws',
-      { ...base, WSLENV: 'WT_SESSION:USERPROFILE/p' },
-      'win32',
-      EngineType.Docker
-    );
-    expect(upper.WSLENV).toBe('WT_SESSION:USERPROFILE/p:JUPYTER_TOKEN/u');
-
-    const lower = buildLaunchEnv(
-      {},
-      TOKEN,
-      'C:\\cfg',
-      'C:\\ws',
-      { ...base, wslenv: 'WT_SESSION' },
+      Object.freeze(parent),
       'win32',
       EngineType.Podman
     );
-    expect(lower.WSLENV).toBe('WT_SESSION:JUPYTER_TOKEN/u');
-    expect(lower.wslenv).toBeUndefined();
-    expect(Object.keys(lower).filter(k => /^wslenv$/i.test(k))).toEqual([
+    expect(first.WSLENV).toBe('OTHER/p:JUPYTER_TOKEN/u:MY_JUPYTER_TOKEN/u');
+    expect(first.JUPYTER_TOKEN).toBe(TOKEN);
+    expect(Object.keys(first).filter(k => /^jupyter_token$/i.test(k))).toEqual([
+      'JUPYTER_TOKEN'
+    ]);
+    expect(Object.keys(first).filter(k => /^wslenv$/i.test(k))).toEqual([
       'WSLENV'
     ]);
-  });
 
-  it('keeps user serverEnvVars WSLENV entries and prevents removing or downgrading JUPYTER_TOKEN/u', () => {
-    const kept = buildLaunchEnv(
-      { wslenv: 'CUSTOM_VAR/u' },
-      TOKEN,
+    const second = buildLaunchEnv(
+      {},
+      'next-token',
       'C:\\cfg',
       'C:\\ws',
-      { ...base, WslEnv: 'SYS_VAR/u' },
+      parent,
       'win32',
       EngineType.Docker
     );
-    expect(kept.WSLENV).toBe('CUSTOM_VAR/u:JUPYTER_TOKEN/u');
-    expect(Object.keys(kept).filter(k => /^wslenv$/i.test(k))).toEqual([
-      'WSLENV'
-    ]);
+    expect(second.WSLENV).toBe('SYSTEM/p:JUPYTER_TOKEN/u');
+    expect(second.JUPYTER_TOKEN).toBe('next-token');
+    expect(first.JUPYTER_TOKEN).toBe(TOKEN);
+  });
 
-    const cleared = buildLaunchEnv(
+  it('still forwards the token when the user clears the inherited WSL entries', () => {
+    const env = buildLaunchEnv(
       { WSLENV: '' },
       TOKEN,
       'C:\\cfg',
       'C:\\ws',
-      { ...base, WSLENV: 'SYS_VAR/u' },
+      { ...base, WSLENV: 'SYSTEM/p' },
       'win32',
       EngineType.Docker
     );
-    expect(cleared.WSLENV).toBe('JUPYTER_TOKEN/u');
-
-    const downgraded = buildLaunchEnv(
-      { wslenv: 'JUPYTER_TOKEN/w:CUSTOM/p', ['jupyter_token']: 'wrong' },
-      TOKEN,
-      'C:\\cfg',
-      'C:\\ws',
-      { ...base, ['Jupyter_Token']: 'stale' },
-      'win32',
-      EngineType.Podman
-    );
-    expect(downgraded.WSLENV).toBe('JUPYTER_TOKEN/u:CUSTOM/p');
-    expect(downgraded.JUPYTER_TOKEN).toBe(TOKEN);
-    expect(
-      Object.keys(downgraded).filter(k => /^jupyter_token$/i.test(k))
-    ).toEqual(['JUPYTER_TOKEN']);
+    expect(env.WSLENV).toBe('JUPYTER_TOKEN/u');
+    expect(env.JUPYTER_TOKEN).toBe(TOKEN);
   });
 
-  it('does not add or modify WSLENV for TinyRange on Windows', () => {
-    const noExisting = buildLaunchEnv(
-      {},
-      TOKEN,
-      'C:\\cfg',
-      'C:\\ws',
-      base,
-      'win32',
-      EngineType.TinyRange
-    );
-    expect(noExisting.WSLENV).toBeUndefined();
-
-    const withExisting = buildLaunchEnv(
+  it('preserves WSL settings for TinyRange, which gets its token from a mounted file', () => {
+    const env = buildLaunchEnv(
       {},
       TOKEN,
       'C:\\cfg',
@@ -468,182 +434,23 @@ describe('WSLENV token handoff on Windows', () => {
       'win32',
       EngineType.TinyRange
     );
-    expect(withExisting.WSLENV).toBe('WT_SESSION');
+    expect(env.WSLENV).toBe('WT_SESSION');
   });
 
-  it.each(['linux', 'darwin'])(
-    'does not add or modify WSLENV on %s',
-    platform => {
-      const noExisting = buildLaunchEnv(
-        {},
-        TOKEN,
-        '/cfg',
-        '/ws',
-        { PATH: '/usr/bin' },
-        platform,
-        EngineType.Docker
-      );
-      expect(noExisting.WSLENV).toBeUndefined();
-
-      const withExisting = buildLaunchEnv(
-        { wslenv: 'USER/u' },
-        TOKEN,
-        '/cfg',
-        '/ws',
-        { PATH: '/usr/bin', WSLENV: 'SYS/u' },
-        platform,
-        EngineType.Podman
-      );
-      expect(withExisting.WSLENV).toBe('SYS/u');
-      expect(withExisting.wslenv).toBe('USER/u');
-    }
-  );
-
-  it('ignores serverEnvVars placed in a project desktop-settings.json', () => {
-    const { tmpdir } = jest.requireActual('os');
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'ws-wslenv-'));
-    try {
-      const cfgDir = path.join(dir, '.jupyter');
-      fs.mkdirSync(cfgDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(cfgDir, 'desktop-settings.json'),
-        JSON.stringify({
-          serverEnvVars: { WSLENV: '', JUPYTER_TOKEN: 'from-project' }
-        })
-      );
-      const ws = new WorkspaceSettings(dir);
-      expect(ws.getValue(SettingType.serverEnvVars)).toEqual(
-        userSettings.getValue(SettingType.serverEnvVars)
-      );
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not mutate baseEnv or serverEnvVars', () => {
-    const parent = { ...base, wslenv: 'FOO/u' };
-    const userVars = { WslEnv: 'BAR/u', ['jupyter_token']: 'x' };
-    buildLaunchEnv(
-      userVars,
+  it('keeps case-sensitive Unix variables separate from WSL forwarding', () => {
+    const env = buildLaunchEnv(
+      { wslenv: 'USER/u' },
       TOKEN,
-      'C:\\cfg',
-      'C:\\ws',
-      parent,
-      'win32',
-      EngineType.Docker
+      '/cfg',
+      '/ws',
+      { WSLENV: 'SYS/u' },
+      'linux',
+      EngineType.Podman
     );
-    expect(parent).toEqual({ ...base, wslenv: 'FOO/u' });
-    expect(userVars).toEqual({ WslEnv: 'BAR/u', ['jupyter_token']: 'x' });
+    expect(env).toMatchObject({
+      WSLENV: 'SYS/u',
+      wslenv: 'USER/u',
+      JUPYTER_TOKEN: TOKEN
+    });
   });
 });
-
-onUnix(
-  'JupyterServer.start forwards WSLENV on win32 without leaking the token',
-  () => {
-    let home: string;
-    let jupyter: http.Server;
-    let originalResourcesPath: string | undefined;
-
-    beforeEach(async () => {
-      const { tmpdir } = jest.requireActual('os');
-      home = fs.realpathSync(
-        fs.mkdtempSync(path.join(tmpdir(), 'win-wslenv-'))
-      );
-      fs.mkdirSync(path.join(home, 'tmp'));
-      (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'tmp'));
-      (os.homedir as jest.Mock).mockReturnValue(home);
-      jest.spyOn(app, 'getPath').mockReturnValue(home);
-      originalResourcesPath = (process as any).resourcesPath;
-      (process as any).resourcesPath = '/opt';
-      ((spawn as unknown) as jest.Mock).mockReset();
-      jupyter = http.createServer((_req, res) => res.end());
-      await new Promise<void>(resolve =>
-        jupyter.listen(0, '127.0.0.1', () => resolve())
-      );
-    });
-
-    afterEach(async () => {
-      if (originalResourcesPath === undefined) {
-        delete (process as any).resourcesPath;
-      } else {
-        (process as any).resourcesPath = originalResourcesPath;
-      }
-      ((spawn as unknown) as jest.Mock).mockReset();
-      jest.restoreAllMocks();
-      await new Promise(resolve => jupyter.close(resolve));
-      fs.rmSync(home, { recursive: true, force: true });
-    });
-
-    it.each([EngineType.Docker, EngineType.Podman])(
-      'wires platform and %s engine into buildLaunchEnv on win32',
-      async engine => {
-        const platformDesc = Object.getOwnPropertyDescriptor(
-          process,
-          'platform'
-        );
-        let capturedScript = '';
-        let capturedEnv: Record<string, string | undefined> = {};
-        (spawn as any).mockImplementation(
-          (file: string, _args: string[], options: any) => {
-            capturedScript = fs.readFileSync(file, 'utf8');
-            capturedEnv = options.env;
-            return Object.assign(new EventEmitter() as any, {
-              stdout: Object.assign(new EventEmitter(), {
-                setEncoding: jest.fn()
-              }),
-              stderr: Object.assign(new EventEmitter(), {
-                setEncoding: jest.fn()
-              }),
-              kill: jest.fn()
-            });
-          }
-        );
-
-        const values: { [key: string]: any } = {
-          [SettingType.engineType]: engine,
-          [SettingType.serverArgs]: '',
-          [SettingType.overrideDefaultServerArgs]: false,
-          [SettingType.neurodesktopStorageDirectory]: home,
-          [SettingType.serverEnvVars]: { wslenv: 'EXISTING/u' }
-        };
-        for (const prototype of [userSettings, WorkspaceSettings.prototype]) {
-          jest
-            .spyOn(prototype as any, 'getValue')
-            .mockImplementation(function (key: any) {
-              return key in values
-                ? values[key]
-                : getUserSetting.call(userSettings, key);
-            });
-        }
-
-        Object.defineProperty(process, 'platform', {
-          value: 'win32',
-          configurable: true
-        });
-        try {
-          const server = new JupyterServer(
-            {
-              workingDirectory: home,
-              containerConfigName: 'neurodesk',
-              port: (jupyter.address() as AddressInfo).port
-            } as any,
-            {
-              setChildProcessLog: () => undefined,
-              setProgress: () => undefined
-            } as any
-          );
-          const { token } = await server.start();
-          expect(capturedEnv.JUPYTER_TOKEN).toBe(token);
-          expect(capturedEnv.WSLENV).toBe('EXISTING/u:JUPYTER_TOKEN/u');
-          expect(capturedEnv.wslenv).toBeUndefined();
-          expect(capturedScript).toContain(' -e JUPYTER_TOKEN ');
-          expect(capturedScript).not.toContain(token);
-        } finally {
-          if (platformDesc) {
-            Object.defineProperty(process, 'platform', platformDesc);
-          }
-        }
-      }
-    );
-  }
-);

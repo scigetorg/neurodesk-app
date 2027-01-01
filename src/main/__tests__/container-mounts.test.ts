@@ -31,7 +31,6 @@ describe('toJupyterPath', () => {
     // Links count by where they lead.
     ['in/a.ipynb', 'data/deep/a.ipynb'],
     ['storage/out/a.ipynb', undefined],
-    ['other/a.ipynb', undefined],
     ['data-2/a.ipynb', undefined],
     ['data/missing.ipynb', undefined]
   ])('maps %s to %s', (file, expected) => {

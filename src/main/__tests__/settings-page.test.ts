@@ -1,42 +1,112 @@
-import { readFileSync } from 'fs';
-import * as path from 'path';
 import * as vm from 'vm';
+import { createRenderer } from '../../__mocks__/renderer';
+import { SettingsDialog } from '../settingsdialog/settingsdialog';
+import {
+  CtrlWBehavior,
+  CvmfsMode,
+  EngineType,
+  LogLevel,
+  StartupMode,
+  TelemetryConsent,
+  ThemeType
+} from '../config/settings';
+import { EventTypeMain, EventTypeRenderer } from '../eventtypes';
 
-// The page's own script, as there is no page in a unit test.
-function apply(folder: string) {
-  const source = readFileSync(
-    path.join(__dirname, '../settingsdialog/settingsdialog.ts'),
-    'utf8'
-  );
-  const start = source.indexOf('function handleApply()');
-  const end = source.indexOf('        }\n', start) + 10;
-  const sent: Record<string, unknown[]> = {};
-  const control = { value: '', checked: false };
-  vm.runInNewContext(`${source.slice(start, end)}; handleApply();`, {
-    document: { querySelector: () => control, getElementById: () => control },
-    autoUpdateCheckCheckbox: control,
-    autoInstallCheckbox: control,
-    storageDirectoryInput: control,
-    workingDirectoryInput: { value: folder },
-    window: {
-      electronAPI: new Proxy(
-        {},
-        {
-          get: (_target, name: string) => (...args: unknown[]) =>
-            (sent[name] = args)
-        }
-      )
+const { render, deliver, ipc } = createRenderer(() =>
+  require('../settingsdialog/preload')
+);
+
+function openSettings() {
+  const { document, context } = render(
+    () =>
+      new SettingsDialog({
+        isDarkTheme: false,
+        engineType: EngineType.Podman,
+        startupMode: StartupMode.WelcomePage,
+        cvmfsMode: CvmfsMode.Stream,
+        theme: ThemeType.System,
+        checkForUpdatesAutomatically: true,
+        installUpdatesAutomatically: true,
+        installUpdatesAutomaticallyEnabled: true,
+        defaultWorkingDirectory: '/old-default',
+        neurodesktopStorageDirectory: '/old-storage',
+        logLevel: LogLevel.Info,
+        serverArgs: '/old-additional',
+        serverEnvVars: {},
+        ctrlWBehavior: CtrlWBehavior.Warn,
+        telemetryConsent: TelemetryConsent.On
+      }),
+    page => {
+      // Mirror the values and checked class normally supplied by the UI toolkit.
+      page
+        .querySelectorAll<HTMLInputElement>(
+          'jp-radio, jp-checkbox, jp-text-field'
+        )
+        .forEach(el => {
+          el.value = el.getAttribute('value') ?? '';
+          el.checked = el.hasAttribute('checked');
+          el.classList.toggle('checked', el.checked);
+        });
     }
-  });
-  return sent;
+  );
+  const control = (id: string) =>
+    document.getElementById(id) as HTMLInputElement;
+  const click = (id: string) =>
+    vm.runInContext(
+      `(function () { ${control(id).getAttribute(
+        'onclick'
+      )} }).call(document.getElementById('${id}'))`,
+      context
+    );
+  return { control, click };
 }
 
-it.each(['/data/project', ''])(
-  'saves the additional directory "%s" for the next desktop',
-  folder => {
-    const sent = apply(folder);
-    expect(sent.setServerLaunchArgs).toEqual([folder]);
-    expect(sent.setDefaultWorkingDirectory).toEqual([folder]);
-    expect(sent).toHaveProperty('restartApp');
-  }
-);
+it('applies the selected folders and privacy choice before asking the app to restart', () => {
+  const { control, click } = openSettings();
+  expect(control('working-directory').value).toBe('/old-additional');
+  expect(control('storage-directory').value).toBe('/old-storage');
+  click('select-working-directory');
+  expect(ipc.send).toHaveBeenCalledWith(EventTypeMain.SelectWorkingDirectory);
+  deliver(EventTypeRenderer.WorkingDirectorySelected, '/research/subject 1');
+  deliver(EventTypeRenderer.StorageDirectorySelected, '/data/results');
+  control('checkbox-telemetry').checked = false;
+  click('apply');
+
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetDefaultWorkingDirectory,
+    '/research/subject 1'
+  );
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetServerLaunchArgs,
+    '/research/subject 1',
+    undefined
+  );
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetStorageDirectory,
+    '/data/results'
+  );
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetTelemetryConsent,
+    'off'
+  );
+  expect(ipc.send).toHaveBeenLastCalledWith(EventTypeMain.RestartApp);
+});
+
+it('clears both uses of the additional folder without resetting storage', () => {
+  const { control, click } = openSettings();
+  control('working-directory').value = '';
+  click('apply');
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetDefaultWorkingDirectory,
+    ''
+  );
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetServerLaunchArgs,
+    '',
+    undefined
+  );
+  expect(ipc.send).toHaveBeenCalledWith(
+    EventTypeMain.SetStorageDirectory,
+    '/old-storage'
+  );
+});

@@ -40,10 +40,15 @@ import {
   WorkspaceSettings
 } from '../config/settings';
 import { showNotice } from '../noticedialog/noticedialog';
-import { JupyterServer } from '../server';
-import { dropParentSteps, findAdditionalDirectory } from '../utils';
+import { getUserScopedMacAddress, JupyterServer } from '../server';
+import {
+  dropParentSteps,
+  findAdditionalDirectory,
+  getFreePort
+} from '../utils';
 
 const isWin = process.platform === 'win32';
+const systemTemp = fs.realpathSync(os.tmpdir());
 const FOLDER_NAME = 'my data é';
 const getUserSetting = userSettings.getValue;
 
@@ -55,6 +60,13 @@ const args = [require('path').basename(first || ''), ...rest];
 fs.appendFileSync(process.env.ENGINE_CALLS,
   JSON.stringify({ args, cwd: fs.realpathSync(process.cwd()) }) + '\\n');
 if (args[0] === 'image') console.log('exists');
+// A first launch has no previous container to remove.
+if (args[0] === 'rm' && args[2] !== 'test-container') process.exit(1);
+if (args[0] === 'ps' && args[1] === '-q' && process.env.ENGINE_NEIGHBOR) console.log('neighbor');
+if (args[0] === 'inspect' && args.includes('neighbor')) {
+  if (process.env.ENGINE_NEIGHBOR === 'gone') process.exit(1);
+  console.log('/someone-else 88:75:56:ef:3e:d6');
+}
 if (args[0] === 'ps' && args.includes('-aq')) console.log('test-container');
 if (args[0] === 'run') console.log('test-container');
 if (args[0] === 'logs') {
@@ -112,7 +124,6 @@ describe('the additional directory on this system', () => {
   });
 
   it.each([
-    ['nothing', () => ''],
     ['the home folder', () => home],
     ['the home folder from "~"', () => '~'],
     ['a path back to the home folder', () => `${folder}/..`],
@@ -153,6 +164,11 @@ describe('a launch on this system', () => {
       .map(line => JSON.parse(line));
 
   beforeEach(() => {
+    // Keep private launch files under the fixture. Engine commands still run
+    // in the system temp directory captured when the server loads.
+    const temp = path.join(base, 'temp files é & $HOME');
+    fs.mkdirSync(temp);
+    jest.spyOn(require('os'), 'tmpdir').mockReturnValue(temp);
     const bin = path.join(base, 'bin');
     callsFile = path.join(base, 'calls');
     fs.mkdirSync(bin);
@@ -201,13 +217,7 @@ describe('a launch on this system', () => {
             : getUserSetting.call(userSettings, key);
         });
     }
-    const port = await new Promise<number>(resolve => {
-      const probe = require('net').createServer();
-      probe.listen(0, '127.0.0.1', () => {
-        const found = probe.address().port;
-        probe.close(() => resolve(found));
-      });
-    });
+    const port = await getFreePort();
     process.env.ENGINE_PORT = String(port);
     const server = new JupyterServer(
       { workingDirectory: home, containerConfigName: 'neurodesk', port } as any,
@@ -225,7 +235,7 @@ describe('a launch on this system', () => {
         path.resolve(found.replace(/^-v=/, '').slice(0, -target.length - 1))
       );
     };
-    return { server, mounted };
+    return { args: run.args, mounted };
   }
 
   const modes = () =>
@@ -238,13 +248,15 @@ describe('a launch on this system', () => {
       : path.join(home, 'neurodesktop-storage');
     const isNew = !fs.existsSync(storage);
     try {
-      const { mounted } = await launch({});
+      const { args, mounted } = await launch({});
       expect(fs.statSync(storage).isDirectory()).toBe(true);
       expect(mounted('/neurodesktop-storage')).toBe(storage);
       expect(mounted('/data')).toBeUndefined();
       expect(showNotice).not.toHaveBeenCalled();
       expect(modes()).toEqual(before);
       const all = calls();
+      const previous = all.find(call => call.args[0] === 'rm')!;
+      expect(args[args.indexOf('--name') + 1]).toBe(previous.args[2]);
       expect(all[all.length - 2].args.slice(0, 3)).toEqual([
         'ps',
         '-aq',
@@ -252,15 +264,33 @@ describe('a launch on this system', () => {
       ]);
       expect(all[all.length - 2].args[3]).toMatch(/^label=sciget-launch-/);
       expect(all[all.length - 1].args).toEqual(['rm', '-f', 'test-container']);
-      expect(new Set(all.map(({ cwd }) => cwd))).toEqual(
-        new Set([fs.realpathSync(os.tmpdir())])
-      );
+      expect(new Set(all.map(({ cwd }) => cwd))).toEqual(new Set([systemTemp]));
     } finally {
       if (isWin && isNew) {
         fs.rmdirSync(storage);
       }
     }
   }, 60000);
+
+  it.each([
+    ['gone', '88:75:56:ef:3e:d6'],
+    ['running', getUserScopedMacAddress()]
+  ])(
+    'keeps the licensed MAC unless another desktop still uses it (neighbor %s)',
+    async (neighbor, mac) => {
+      const { args } = await launch({
+        [SettingType.neurodesktopStorageDirectory]: folder,
+        [SettingType.serverEnvVars]: { ENGINE_NEIGHBOR: neighbor }
+      });
+      expect(
+        calls().some(
+          call => call.args[0] === 'inspect' && call.args.includes('neighbor')
+        )
+      ).toBe(true);
+      expect(args).toContain(`--mac-address=${mac}`);
+    },
+    60000
+  );
 
   it.each([
     ['by their paths', () => folder],

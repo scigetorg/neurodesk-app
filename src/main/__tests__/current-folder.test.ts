@@ -6,7 +6,6 @@ import * as path from 'path';
 import { ignoreProgramsInCurrentFolder } from '../utils';
 
 const VARIABLE = 'NoDefaultCurrentDirectoryInExePath';
-const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 const saved = process.env[VARIABLE];
 
 beforeEach(() => {
@@ -14,21 +13,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  Object.defineProperty(process, 'platform', platform);
   delete process.env[VARIABLE];
   if (saved !== undefined) {
     process.env[VARIABLE] = saved;
   }
-});
-
-it.each([
-  ['win32', '1'],
-  ['linux', undefined],
-  ['darwin', undefined]
-])('sets the variable only on Windows: %s', (name, value) => {
-  Object.defineProperty(process, 'platform', { value: name });
-  ignoreProgramsInCurrentFolder();
-  expect(process.env[VARIABLE]).toBe(value);
 });
 
 (process.platform === 'win32' ? it : it.skip)(

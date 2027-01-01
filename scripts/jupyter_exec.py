@@ -8,7 +8,7 @@ no `exec` mechanism is available, but the Jupyter HTTP port is forwarded.
 The script:
   1. Creates a python3 kernel via POST /api/kernels.
   2. Opens the kernel WebSocket at /api/kernels/<id>/channels.
-  3. Waits for execution_state == "idle" via WebSocket iopub (not REST polling).
+  3. Requests kernel information and waits for an idle status on IOPub.
   4. Sends a single execute_request, streams iopub stdout/stderr to the host.
   5. Captures the SystemExit code (from pytest.main's return value) and returns it.
   6. Best-effort DELETE of the kernel on exit.
@@ -152,14 +152,25 @@ def run(url, token, code, timeout=3600, quiet_on_success=False):
                 time.sleep(5)
 
         try:
-            # Wait for kernel to reach idle state via WebSocket iopub
+            # Startup can finish before the WebSocket is connected. Ask for
+            # kernel info so even an already-idle kernel emits a fresh status.
+            session = uuid.uuid4().hex
+            wire_protocol = ws.getsubprotocol() or 'legacy'
+
+            def send(message):
+                if wire_protocol == V1_PROTOCOL:
+                    ws.send_binary(_encode_v1_msg(message))
+                else:
+                    ws.send(json.dumps(message))
+
             deadline = time.time() + 120
-            wire_protocol = 'legacy'
             ws.settimeout(5)
+            send(_make_msg('kernel_info_request', {}, session))
             while time.time() < deadline:
                 try:
                     raw = ws.recv()
                 except websocket.WebSocketTimeoutException:
+                    send(_make_msg('kernel_info_request', {}, session))
                     continue
                 if not raw:
                     continue
@@ -185,7 +196,6 @@ def run(url, token, code, timeout=3600, quiet_on_success=False):
                 )
                 return 1
 
-            session = uuid.uuid4().hex
             msg = _make_msg(
                 'execute_request',
                 {
@@ -199,10 +209,7 @@ def run(url, token, code, timeout=3600, quiet_on_success=False):
                 session
             )
             my_msg_id = msg['header']['msg_id']
-            if wire_protocol == V1_PROTOCOL:
-                ws.send_binary(_encode_v1_msg(msg))
-            else:
-                ws.send(json.dumps(msg))
+            send(msg)
 
             exit_code = None
             finished = False
@@ -351,7 +358,9 @@ def main():
             'except ImportError:\n'
             '    pass\n'
             'import pytest\n'
-            f'sys.exit(pytest.main({pytest_args!r}))\n'
+            # Jupyter serializes SystemExit as text. Older Python versions
+            # stringify the enum as "ExitCode.OK", which loses its number.
+            f'sys.exit(int(pytest.main({pytest_args!r})))\n'
         )
     else:
         code = args.code

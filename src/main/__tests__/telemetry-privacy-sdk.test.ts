@@ -176,7 +176,7 @@ describe('Real posthog-node SDK privacy & lifecycle contract', () => {
     expect(electronFetch).not.toHaveBeenCalled();
   });
 
-  it('handles non-Error throws, cyclic objects, hostile getters, and dedup/rate limits safely', async () => {
+  it('delivers distinct failures once and caps repeated reports per fingerprint', async () => {
     const electronFetch = require('electron').net.fetch as jest.Mock;
 
     await jest.isolateModulesAsync(async () => {
@@ -193,18 +193,33 @@ describe('Real posthog-node SDK privacy & lifecycle contract', () => {
       };
 
       const repeated = new Error('same object');
-      expect(() => telemetry.captureException(repeated)).not.toThrow();
-      expect(() => telemetry.captureException(repeated)).not.toThrow();
-      expect(() => telemetry.captureException('plain string')).not.toThrow();
-      expect(() => telemetry.captureException(undefined)).not.toThrow();
-      expect(() => telemetry.captureException(cyclic)).not.toThrow();
-      expect(() => telemetry.captureException(hostile)).not.toThrow();
-
-      // Calling closeTelemetry twice must be idempotent and never reject
-      await expect(telemetry.closeTelemetry(1000)).resolves.toBeUndefined();
-      await expect(telemetry.closeTelemetry(1000)).resolves.toBeUndefined();
+      for (const error of [repeated, repeated, 'second', 'third', 'fourth']) {
+        telemetry.captureException(error, { fingerprint: 'startup' });
+      }
+      telemetry.captureException(cyclic, { fingerprint: 'cyclic' });
+      telemetry.captureException(hostile, { fingerprint: 'getter' });
+      await telemetry.closeTelemetry(2000);
     });
 
-    expect(electronFetch).toHaveBeenCalled();
+    const batches = await Promise.all(
+      electronFetch.mock.calls.map(
+        async ([, options]) => JSON.parse(await decodeBody(options)).batch
+      )
+    );
+    const errors = batches.flat().filter(event => event.event === '$exception');
+    const messages = (fingerprint: string) =>
+      errors
+        .filter(
+          event => event.properties.$exception_fingerprint === fingerprint
+        )
+        .map(event => event.properties.$exception_list[0].value);
+    expect(messages('startup').sort()).toEqual([
+      'same object',
+      'second',
+      'third'
+    ]);
+    expect(messages('cyclic')).toHaveLength(1);
+    expect(messages('getter')).toHaveLength(1);
+    expect(JSON.stringify(errors)).not.toContain('boom getter');
   });
 });

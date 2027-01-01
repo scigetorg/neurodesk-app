@@ -1,4 +1,5 @@
 import { request as httpsRequest } from 'https';
+import { StringDecoder } from 'string_decoder';
 
 export interface IFetchTextOptions {
   /** Abort the request after this many milliseconds. */
@@ -44,7 +45,13 @@ export function fetchText(
           reject(new Error(`Too many redirects fetching ${url}`));
           return;
         }
-        const next = new URL(res.headers.location, url).toString();
+        let next: string;
+        try {
+          next = new URL(res.headers.location, url).toString();
+        } catch {
+          reject(new Error(`Invalid redirect fetching ${url}`));
+          return;
+        }
         fetchText(next, {
           timeoutMs,
           maxBytes,
@@ -58,6 +65,7 @@ export function fetchText(
         return;
       }
 
+      const decoder = new StringDecoder('utf8');
       let body = '';
       let bytes = 0;
       let aborted = false;
@@ -72,11 +80,11 @@ export function fetchText(
           reject(new Error(`Response from ${url} exceeds ${maxBytes} bytes`));
           return;
         }
-        body += chunk;
+        body += decoder.write(chunk);
       });
       res.on('end', () => {
         if (!aborted) {
-          resolve(body);
+          resolve(body + decoder.end());
         }
       });
       res.on('error', reject);

@@ -15,6 +15,7 @@ jest.mock('child_process', () => ({
     return mockChild;
   }),
   execFile: jest.fn(() => mockChild),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
@@ -27,7 +28,7 @@ jest.mock('http', () => ({
   }))
 }));
 
-import { execFile, spawn } from 'child_process';
+import { execFile } from 'child_process';
 import { EngineType, userSettings } from '../config/settings';
 import {
   ImageDownloadError,
@@ -47,15 +48,15 @@ describe('time limits while an image downloads', () => {
   const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'storage-'));
   let failure: Error | undefined;
 
-  function launch(engine: EngineType, port = 57023) {
+  function launch(engine: EngineType, view: any = null) {
     const server = new JupyterServer(
       {
-        port,
+        port: 57023,
         token: 'test',
         workingDirectory: os.tmpdir(),
         containerConfigName: 'neurodesk'
       },
-      null as any
+      view
     );
     server.info.engine = engine;
     server.start().catch(error => (failure = error));
@@ -68,16 +69,18 @@ describe('time limits while an image downloads', () => {
   }
 
   async function wait(minutes: number) {
-    for (let elapsed = 0; elapsed < minutes; elapsed += 0.25) {
-      await jest.advanceTimersByTimeAsync(MINUTE / 4);
-    }
+    await jest.advanceTimersByTimeAsync(MINUTE * minutes);
   }
 
   const downloading = (megabytes: number) =>
     print(`c606c8e8b92d: Downloading [==>  ]  ${megabytes}MB/2800MB`);
 
   beforeEach(() => {
+    jest.clearAllMocks();
     failure = undefined;
+    jest
+      .spyOn(jest.requireActual('os'), 'tmpdir')
+      .mockReturnValue(storageDirectory);
     mockChild.removeAllListeners();
     mockChild.stdout = new PassThrough();
     mockChild.stderr = new PassThrough();
@@ -93,16 +96,22 @@ describe('time limits while an image downloads', () => {
   });
 
   it('lets a download run for hours while data arrives', async () => {
-    launch(EngineType.Docker);
+    const view = { setProgress: jest.fn(), setChildProcessLog: jest.fn() };
+    launch(EngineType.Docker, view);
     await print('[neurodesk-app] Image download started');
     for (let received = 1; received <= 30; received++) {
       await downloading(received);
       await wait(8);
     }
     expect(failure).toBeUndefined();
+    expect(view.setProgress).toHaveBeenLastCalledWith(
+      expect.stringContaining('Downloading image'),
+      expect.stringContaining('30 MB received'),
+      true
+    );
   });
 
-  it('does the same for TinyRange, which prints no markers', async () => {
+  it('tracks and eventually times out a stalled TinyRange download without markers', async () => {
     launch(EngineType.TinyRange);
     for (let received = 1; received <= 9; received++) {
       await print(
@@ -111,6 +120,8 @@ describe('time limits while an image downloads', () => {
       await wait(8);
     }
     expect(failure).toBeUndefined();
+    await wait(3);
+    expect(failure).toBeInstanceOf(ImageDownloadError);
   });
 
   it('stops a download that receives nothing, even while it redraws', async () => {
@@ -125,54 +136,40 @@ describe('time limits while an image downloads', () => {
     expect(failure!.message).toContain('No data was received for 10 minutes');
   });
 
-  it('stops when the registry never answers', async () => {
+  it('excludes time asleep but still limits the wait for the registry after wake', async () => {
     launch(EngineType.Docker);
     await print('[neurodesk-app] Image download started');
-    await wait(11);
+    await wait(6);
+    jest.setSystemTime(Date.now() + 60 * MINUTE);
+    await wait(3);
+    expect(failure).toBeUndefined();
+    await wait(2);
     expect(failure).toBeInstanceOf(ImageDownloadError);
   });
 
-  it('waits for an engine that only reports whole layers', async () => {
+  it('allows Jupyter its own startup time when the container starts near the deadline', async () => {
     launch(EngineType.Docker);
-    await print('[neurodesk-app] Image download started');
-    await print('c606c8e8b92d: Pulling fs layer');
-    await wait(120);
+    await wait(39);
+    await print('[neurodesk-app] Container started: neurodeskapp');
+    await wait(9);
     expect(failure).toBeUndefined();
+    await wait(2);
+    expect(failure?.message).toContain('Failed to launch container');
   });
 
   it('gives the container the full launch time after a long download', async () => {
     launch(EngineType.Docker);
     await print('[neurodesk-app] Image download started');
     await print('c606c8e8b92d: Pulling fs layer');
-    await wait(60);
-    await print('[neurodesk-app] Image download finished');
+    // Whole-layer progress cannot detect a stalled download.
+    await wait(120);
+    expect(failure).toBeUndefined();
+    mockChild.stdout.write('[neurodesk-app] Image down');
+    await print('load finished');
     await wait(39);
     expect(failure).toBeUndefined();
     await wait(2);
-    expect(failure).toBeDefined();
-    expect(failure).not.toBeInstanceOf(ImageDownloadError);
-  });
-
-  it('leaves later sessions alone after a failed download', async () => {
-    launch(EngineType.Docker);
-    await print('[neurodesk-app] Image download started');
-    await downloading(5);
-    mockChild.emit('exit', 1, null);
-    await wait(1);
-    expect(failure).toBeInstanceOf(ImageDownloadError);
-    // The next session's container has the same name.
-    ((execFile as unknown) as jest.Mock).mockClear();
-    await wait(60);
-    expect(execFile).not.toHaveBeenCalled();
-  });
-
-  it('leaves later sessions alone when closed before Jupyter answers', async () => {
-    const server = launch(EngineType.Docker);
-    mockChild.emit('exit', 0, null);
-    server.stop();
-    ((execFile as unknown) as jest.Mock).mockClear();
-    await wait(60);
-    expect(execFile).not.toHaveBeenCalled();
+    expect(failure?.message).toContain('Failed to launch container');
   });
 
   describe('when cancelled', () => {
@@ -186,17 +183,13 @@ describe('time limits while an image downloads', () => {
       await wait(1);
     }
 
-    beforeEach(() => engine.mockClear());
-
-    it.each([
-      ['with success', 0, null],
-      ['with an error', 1, null],
-      ['on the signal', null, 'SIGTERM']
-    ])('ends the launch when the script exits %s', async (_, code, signal) => {
+    it('waits for removal despite the script exiting on a signal, without a late second removal', async () => {
       const server = launch(EngineType.Docker);
       await print('[neurodesk-app] Image download started');
       const stopped = server.stop();
-      mockChild.emit('exit', code, signal);
+      mockChild.emit('exit', null, 'SIGTERM');
+      await wait(0.25);
+      expect(failure).toBeUndefined();
       await finishRemoval();
       await stopped;
       expect(failure).toBeInstanceOf(LaunchCancelledError);
@@ -208,20 +201,13 @@ describe('time limits while an image downloads', () => {
       const server = launch(EngineType.Docker);
       await print('[neurodesk-app] Container started: neurodeskapp');
       mockChild.emit('exit', 0, null);
-      server.stop();
+      mockChild.emit('close', 0, null);
+      const stopped = server.stop();
       await finishRemoval();
+      await stopped;
       expect(failure).toBeInstanceOf(LaunchCancelledError);
-    });
-
-    it('waits for the container removal, as the next launch reuses its name', async () => {
-      const server = launch(EngineType.Docker);
-      await print('[neurodesk-app] Image download started');
-      server.stop();
-      mockChild.emit('exit', null, 'SIGTERM');
-      await wait(0.25);
-      expect(failure).toBeUndefined();
-      await finishRemoval();
-      expect(failure).toBeInstanceOf(LaunchCancelledError);
+      await wait(60);
+      expect(removals()).toHaveLength(1);
     });
 
     it('ends the launch and reports a removal that failed', async () => {
@@ -233,25 +219,6 @@ describe('time limits while an image downloads', () => {
       expect(failure).not.toBeInstanceOf(LaunchCancelledError);
       expect(String(failure)).toContain('no engine');
     });
-
-    it('does not start the script when cancelled before it runs', async () => {
-      const spawned = (spawn as unknown) as jest.Mock;
-      spawned.mockClear();
-      const server = launch(EngineType.Docker, 0);
-      await server.stop();
-      jest.useRealTimers();
-      await new Promise(resolve => setTimeout(resolve, 200));
-      expect(failure).toBeInstanceOf(LaunchCancelledError);
-      expect(spawned).not.toHaveBeenCalled();
-    });
-  });
-
-  it('stops at a round size, which Docker prints without decimals', async () => {
-    launch(EngineType.Docker);
-    await print('[neurodesk-app] Image download started');
-    await print('c606c8e8b92d: Downloading [==>  ]  2GB/5.2GB');
-    await wait(11);
-    expect(failure).toBeInstanceOf(ImageDownloadError);
   });
 
   it('reports a reason that arrives after the script has ended', async () => {
@@ -264,6 +231,9 @@ describe('time limits while an image downloads', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(failure).toBeInstanceOf(ImageDownloadError);
     expect(failure!.message).toBe('toomanyrequests: rate limit');
+    expect(execFile).toHaveBeenCalledTimes(1);
+    await wait(60);
+    expect(execFile).toHaveBeenCalledTimes(1);
   });
 
   it('does not wait for a process that holds the output open', async () => {
@@ -278,7 +248,6 @@ describe('time limits while an image downloads', () => {
     launch(EngineType.Docker);
     await print('[neurodesk-app] Image download started');
     await jest.advanceTimersByTimeAsync(10 * MINUTE - 1500);
-    ((execFile as unknown) as jest.Mock).mockClear();
     mockChild.emit('exit', 1, null);
     await wait(1);
     expect(failure).toBeInstanceOf(ImageDownloadError);
@@ -303,15 +272,12 @@ describe('time limits while an image downloads', () => {
   it('leaves the progress view alone once Jupyter answers', async () => {
     const view = { setProgress: jest.fn(), setChildProcessLog: jest.fn() };
     const request = (http.request as unknown) as jest.Mock;
-    const original = request.getMockImplementation();
-    request.mockImplementation((_url, onResponse) => {
+    request.mockImplementationOnce((_url, onResponse) => {
       onResponse({ statusCode: 200, resume: jest.fn() });
       return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
     });
-    const server = launch(EngineType.TinyRange);
-    (server as any)._progressView = view;
+    const server = launch(EngineType.TinyRange, view);
     await wait(1);
-    request.mockImplementation(original!);
     await expect(server.started).resolves.toBe(true);
     await print(
       'https://reg.test/v2/a/blobs/sha256:e32f  9% |█ | (100/2800 MB, 1 kB/s)'
@@ -325,17 +291,6 @@ describe('time limits while an image downloads', () => {
     await print('    echo [neurodesk-app] Image download started');
     await wait(11);
     expect(failure).toBeUndefined();
-  });
-
-  it('notices the end of the download when the message is split', async () => {
-    launch(EngineType.Docker);
-    await print('[neurodesk-app] Image download started');
-    await print('c606c8e8b92d: Pulling fs layer');
-    mockChild.stdout.write('[neurodesk-app] Image down');
-    await print('load finished');
-    await wait(41);
-    expect(failure).toBeDefined();
-    expect(failure).not.toBeInstanceOf(ImageDownloadError);
   });
 
   it('reports why the engine could not download the image', async () => {

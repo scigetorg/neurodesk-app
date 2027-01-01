@@ -888,11 +888,7 @@ export class WelcomeView {
           // Function to render all apps (updated to handle filtering)
           function renderApps(filteredApps = miniApps) {
               const appsGrid = document.getElementById('appsGrid');
-              const searchTerm = document.getElementById('searchInput').value.trim().toLowerCase();
-              const announcementText = 'coming next sciget next version neurodesk app scientific work';
-              const showAnnouncement = !searchTerm || announcementText.includes(searchTerm);
-
-              if (filteredApps.length === 0 && !showAnnouncement) {
+              if (filteredApps.length === 0) {
                   appsGrid.innerHTML = \`
                       <div style="grid-column: 1 / -1; text-align: center; padding: 40px;">
                           <h3 style="margin-bottom: 8px;">No apps found</h3>
@@ -902,15 +898,12 @@ export class WelcomeView {
                   return;
               }
 
-
               const sorted = [...filteredApps].sort((a, b) => {
                 const aFav = favoriteIds.has(a.id) ? 0 : 1;
                 const bFav = favoriteIds.has(b.id) ? 0 : 1;
                 return aFav - bFav;
               });
               appsGrid.replaceChildren(...sorted.map(createAppCard));
-              // Static markup from the bundled page, not catalog data.
-              appsGrid.insertAdjacentHTML('beforeend', announcementHTML);
           }
 
           // Add search functionality

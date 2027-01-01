@@ -48,8 +48,8 @@ describe('rewrite-update-manifest', () => {
         { url: 'ScigetApp-x64.zip', sha512: 'x64-sha', size: 222 },
         { url: 'ScigetApp-arm64.dmg', sha512: 'dmg-sha', size: 333 }
       ],
-      path: 'ScigetApp-arm64.zip',
-      sha512: 'arm-sha'
+      path: 'ScigetApp-arm64.dmg',
+      sha512: 'dmg-sha'
     });
 
     const output = rewriteManifestContent(
@@ -62,7 +62,9 @@ describe('rewrite-update-manifest', () => {
     );
     const parsed = yaml.load(output) as any;
 
+    // Older clients use the top-level pair even when the DMG is discarded.
     expect(parsed.path).toBe('ScigetApp-macOS-arm64.zip');
+    expect(parsed.sha512).toBe('arm-sha');
     expect(parsed.files).toEqual([
       { url: 'ScigetApp-macOS-arm64.zip', sha512: 'arm-sha', size: 111 },
       { url: 'ScigetApp-macOS-x64.zip', sha512: 'x64-sha', size: 222 }

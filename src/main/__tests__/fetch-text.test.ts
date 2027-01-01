@@ -1,86 +1,65 @@
+import { reply, request } from '../../__mocks__/https';
 import { fetchText } from '../net/fetchText';
 
-jest.mock('https', () => ({ request: jest.fn() }));
-const { request: mockRequest } = require('https');
+jest.mock('https', () => require('../../__mocks__/https'));
 
-type Reply = { status: number; body?: string | string[]; location?: string };
-
-// Answer each request with the next reply in order. Like the real module,
-// the response callback runs after request() returns.
-function serve(...replies: Reply[]) {
-  const req = {
-    on: jest.fn().mockReturnThis(),
-    end: jest.fn(),
-    destroy: jest.fn()
-  };
-  mockRequest.mockImplementation(
-    (_url: string, _opts: unknown, cb: (res: unknown) => void) => {
-      const reply = replies.shift();
-      const chunks = Array.isArray(reply.body)
-        ? reply.body
-        : [reply.body ?? ''];
-      const res = {
-        statusCode: reply.status,
-        headers: reply.location ? { location: reply.location } : {},
-        on: jest.fn((event: string, handler: (chunk?: string) => void) => {
-          if (event === 'data') chunks.forEach(c => handler(c));
-          if (event === 'end') handler();
-          return res;
-        })
-      };
-      setImmediate(() => cb(res));
-      return req;
-    }
-  );
-  return req;
-}
-
-beforeEach(() => mockRequest.mockReset());
+beforeEach(() => request.mockReset());
 
 describe('fetchText', () => {
-  it('returns the body of a 200 response', async () => {
-    serve({ status: 200, body: ['a', 'b'] });
-    await expect(fetchText('https://x.test/a')).resolves.toBe('ab');
+  const url = 'https://catalog.test/list/latest';
+
+  it('follows a relative redirect and decodes UTF-8 split between network chunks at the byte limit', async () => {
+    const text = 'München';
+    const bytes = Buffer.from(text);
+    reply({ status: 302, location: '../releases' });
+    reply({ body: [bytes.subarray(0, 2), bytes.subarray(2)] });
+    await expect(
+      fetchText(url, { maxBytes: bytes.length, maxRedirects: 1 })
+    ).resolves.toBe(text);
+    expect(request.mock.calls.map(([address]) => address)).toEqual([
+      url,
+      'https://catalog.test/releases'
+    ]);
   });
 
-  it('refuses a non-https URL without making a request', async () => {
-    await expect(fetchText('http://x.test/a')).rejects.toThrow('non-https');
-    expect(mockRequest).not.toHaveBeenCalled();
+  it('refuses a redirect to plain HTTP before contacting the new host', async () => {
+    reply({ status: 301, location: 'http://other.test/a' });
+    await expect(fetchText(url)).rejects.toThrow('non-https');
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it('follows an https redirect, including a relative one', async () => {
-    serve({ status: 302, location: '/moved' }, { status: 200, body: 'ok' });
-    await expect(fetchText('https://x.test/a')).resolves.toBe('ok');
-    expect(mockRequest.mock.calls[1][0]).toBe('https://x.test/moved');
-  });
-
-  it('refuses a redirect to plain http', async () => {
-    serve({ status: 301, location: 'http://evil.test/a' });
-    await expect(fetchText('https://x.test/a')).rejects.toThrow('non-https');
-    expect(mockRequest).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops after maxRedirects', async () => {
-    serve(
-      { status: 302, location: 'https://x.test/1' },
-      { status: 302, location: 'https://x.test/2' },
-      { status: 302, location: 'https://x.test/3' }
+  it('stops a redirect loop at the configured limit', async () => {
+    reply({ status: 302, location: '/again' });
+    reply({ status: 302, location: url });
+    await expect(fetchText(url, { maxRedirects: 1 })).rejects.toThrow(
+      'Too many redirects'
     );
-    await expect(
-      fetchText('https://x.test/a', { maxRedirects: 2 })
-    ).rejects.toThrow('Too many redirects');
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects a non-200 status', async () => {
-    serve({ status: 404 });
-    await expect(fetchText('https://x.test/a')).rejects.toThrow('HTTP 404');
+  it('rejects an error response even when it contains a plausible body', async () => {
+    reply({ status: 404, body: '### 2026-11-30' });
+    await expect(fetchText(url)).rejects.toThrow('HTTP 404');
   });
 
-  it('rejects and aborts a body over maxBytes', async () => {
-    const req = serve({ status: 200, body: ['12345', '67890'] });
-    await expect(
-      fetchText('https://x.test/a', { maxBytes: 8 })
-    ).rejects.toThrow('exceeds 8 bytes');
-    expect(req.destroy).toHaveBeenCalled();
+  it('aborts the redirected response when the cumulative byte count exceeds the limit', async () => {
+    reply({ status: 307, location: '/large' });
+    const req = reply({
+      body: [Buffer.from('1234'), Buffer.from('é'), Buffer.from('ignored')]
+    });
+    await expect(fetchText(url, { maxBytes: 5 })).rejects.toThrow(
+      'exceeds 5 bytes'
+    );
+    expect(req.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the timeout to the redirected request and closes its socket', async () => {
+    reply({ status: 302, location: '/slow' });
+    const slow = reply({ timeout: true });
+    await expect(fetchText(url, { timeoutMs: 250 })).rejects.toThrow(
+      'Timeout fetching https://catalog.test/slow'
+    );
+    expect(request.mock.calls[1][1].timeout).toBe(250);
+    expect(slow.destroy).toHaveBeenCalledTimes(1);
   });
 });
