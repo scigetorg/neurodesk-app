@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { WebContentsView } from '../../__mocks__/electron';
 import {
   classifyLaunchFailure,
   DesktopRunningError,
@@ -129,7 +130,7 @@ describe('classifyLaunchFailure', () => {
       true
     ]
   ])(
-    'classifies %p into %s (captureException=%s)',
+    'classifies %p with %j as %s (captureException=%s)',
     (error, diagnostics, expectedReason, expectedCapture) => {
       const result = classifyLaunchFailure(error, diagnostics);
       expect(result.failureReason).toBe(expectedReason);
@@ -157,8 +158,7 @@ describe('LabView load failure telemetry', () => {
         flushStorageData: jest.fn(() => Promise.resolve())
       }
     });
-    const { WebContentsView } = require('electron');
-    (WebContentsView as jest.Mock).mockImplementationOnce(() => ({
+    WebContentsView.mockImplementationOnce(() => ({
       setBackgroundColor: jest.fn(),
       setBounds: jest.fn(),
       webContents: wc
