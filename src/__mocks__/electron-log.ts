@@ -1,4 +1,4 @@
-const log = {
+const log: any = {
   info: jest.fn(),
   warn: jest.fn(),
   error: jest.fn(),
@@ -10,5 +10,6 @@ const log = {
     console: { level: 'info' }
   }
 };
+log.scope = jest.fn(() => log);
 
 export default log;

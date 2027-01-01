@@ -27,12 +27,20 @@ const LATEST_YML_URL =
 
 export type InstallStage = 'idle' | 'tearing-down' | 'ready-to-install';
 
+export type UpdateFailureStage = 'check' | 'download' | 'install' | 'teardown';
+export type UpdateFailureTrigger = 'background' | 'interactive' | 'automatic';
+
 export interface IAppUpdaterOptions {
   shouldCheckAutomatically: () => boolean;
   shouldAutoDownload: () => boolean;
   beforeInstall: () => Promise<void>;
   onStateChange?: (state: IUpdateState) => void;
   onUpdatePrompt?: (state: IUpdateState) => void;
+  onFailure?: (
+    stage: UpdateFailureStage,
+    trigger: UpdateFailureTrigger,
+    error: unknown
+  ) => void;
   onInstallError?: (message: string) => void;
 }
 
@@ -220,6 +228,7 @@ export class AppUpdater {
             ? error.message
             : String(error || 'Unknown error');
         log.error('Failed to check for updates:', error);
+        this._options.onFailure?.('check', mode, error);
         this._setState(
           reduceOnError(this._state, message, new Date().toISOString())
         );
@@ -234,7 +243,9 @@ export class AppUpdater {
     return this._state;
   }
 
-  async downloadUpdate(): Promise<IUpdateState> {
+  async downloadUpdate(
+    trigger: UpdateFailureTrigger = 'interactive'
+  ): Promise<IUpdateState> {
     if (
       this._disposed ||
       this.isInstallingUpdate ||
@@ -262,6 +273,7 @@ export class AppUpdater {
           ? error.message
           : String(error || 'Unknown error');
       log.error('Failed to download update:', error);
+      this._options.onFailure?.('download', trigger, error);
       this._setState(
         reduceOnError(this._state, message, new Date().toISOString())
       );
@@ -330,6 +342,11 @@ export class AppUpdater {
             log.warn(
               `Update teardown timed out after ${INSTALL_TEARDOWN_TIMEOUT_MS}ms; continuing with install`
             );
+            this._options.onFailure?.(
+              'teardown',
+              'interactive',
+              new Error('Update teardown timed out')
+            );
             resolve();
           }, INSTALL_TEARDOWN_TIMEOUT_MS);
           timeoutHandle.unref();
@@ -348,6 +365,11 @@ export class AppUpdater {
     }
     this._installFailedHandled = true;
     log.error('Failed to install update:', error || message);
+    this._options.onFailure?.(
+      'install',
+      'interactive',
+      error || new Error(message)
+    );
     this._installStage = 'idle';
     this._setState(
       reduceOnError(this._state, message, new Date().toISOString())
@@ -395,7 +417,7 @@ export class AppUpdater {
         )
       );
       if (this._options.shouldAutoDownload()) {
-        void this.downloadUpdate();
+        void this.downloadUpdate('automatic');
       } else if (!this._interactiveCheck) {
         this._promptOnce('available', version);
       }
@@ -438,6 +460,11 @@ export class AppUpdater {
       }
       // Avoid double-handling when checkForUpdates/downloadUpdate catch already runs.
       if (!this._checking && !this._downloading) {
+        this._options.onFailure?.(
+          'check',
+          this._interactiveCheck ? 'interactive' : 'background',
+          error
+        );
         this._setState(
           reduceOnError(this._state, message, new Date().toISOString())
         );

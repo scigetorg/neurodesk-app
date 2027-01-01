@@ -3,6 +3,8 @@ export const app = {
   getName: () => 'ScigetApp',
   getVersion: () => '0.0.0-test',
   isPackaged: false,
+  isReady: jest.fn(() => true),
+  whenReady: jest.fn(() => Promise.resolve()),
   requestSingleInstanceLock: jest.fn(() => true),
   setAboutPanelOptions: jest.fn(),
   setName: jest.fn(),
@@ -79,6 +81,21 @@ export const net = {
   fetch: jest.fn()
 };
 
+export const Menu = {
+  buildFromTemplate: jest.fn(() => ({ popup: jest.fn() })),
+  getApplicationMenu: jest.fn(() => null),
+  setApplicationMenu: jest.fn()
+};
+
+export const clipboard = {
+  writeText: jest.fn()
+};
+
+export const shell = {
+  openExternal: jest.fn(),
+  openPath: jest.fn()
+};
+
 export default {
   app,
   dialog,
@@ -89,5 +106,8 @@ export default {
   protocol,
   session,
   powerMonitor,
-  net
+  net,
+  Menu,
+  clipboard,
+  shell
 };

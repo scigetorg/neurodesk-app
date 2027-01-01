@@ -1,3 +1,5 @@
+export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
+
 /**
  * Dictionary that contains all requirement names mapped to version number strings
  */

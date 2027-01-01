@@ -34,7 +34,7 @@ jest.mock('../titlebarview/titlebarview', () => ({
     }
   }
 }));
-jest.mock('../telemetry', () => ({ captureLocalSessionStartup: jest.fn() }));
+jest.mock('../telemetry');
 
 import { exec, execFile, execFileSync, execSync, spawn } from 'child_process';
 import { app, BrowserWindow, dialog } from 'electron';

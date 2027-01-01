@@ -213,4 +213,58 @@ describe('AppUpdater lifecycle', () => {
       updater.dispose();
     });
   });
+
+  it('reports check, download, teardown timeout, and install failures via onFailure without double-reporting', async () => {
+    await withPlatform('darwin', async () => {
+      const onFailure = jest.fn();
+      const onInstallError = jest.fn();
+      const updater = new AppUpdater({
+        shouldCheckAutomatically: () => false,
+        shouldAutoDownload: () => false,
+        beforeInstall: async () => undefined,
+        onFailure,
+        onInstallError
+      });
+      updater.start();
+
+      mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+        const err = new Error('HTTP 503 checking feed');
+        mockAutoUpdater.emit('error', err);
+        throw err;
+      });
+      await updater.checkForUpdates('interactive');
+      expect(onFailure).toHaveBeenCalledTimes(1);
+      expect(onFailure).toHaveBeenCalledWith(
+        'check',
+        'interactive',
+        expect.any(Error)
+      );
+
+      mockAutoUpdater.emit('update-available', { version: '2.4.0' });
+      mockAutoUpdater.downloadUpdate.mockImplementationOnce(async () => {
+        const err = new Error('ECONNRESET during download');
+        mockAutoUpdater.emit('error', err);
+        throw err;
+      });
+      await updater.downloadUpdate('interactive');
+      expect(onFailure).toHaveBeenCalledTimes(2);
+      expect(onFailure).toHaveBeenLastCalledWith(
+        'download',
+        'interactive',
+        expect.any(Error)
+      );
+
+      mockAutoUpdater.emit('update-downloaded', { version: '2.4.0' });
+      await updater.installUpdate();
+      mockAutoUpdater.emit('error', new Error('Squirrel failed'));
+      expect(onFailure).toHaveBeenCalledTimes(3);
+      expect(onFailure).toHaveBeenLastCalledWith(
+        'install',
+        'interactive',
+        expect.any(Error)
+      );
+      expect(onInstallError).toHaveBeenCalledTimes(1);
+      updater.dispose();
+    });
+  });
 });

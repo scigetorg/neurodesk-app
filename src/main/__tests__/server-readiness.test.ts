@@ -24,10 +24,7 @@ jest.mock('child_process', () => ({
   spawn: jest.fn(() => mockChild)
 }));
 jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
-jest.mock('../telemetry', () => ({
-  captureLocalSessionStartup: jest.fn(),
-  captureMiniAppSelection: jest.fn()
-}));
+jest.mock('../telemetry');
 
 import { execFile, spawn } from 'child_process';
 import { EngineType, userSettings } from '../config/settings';

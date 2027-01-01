@@ -1,8 +1,13 @@
-import { app, Menu, MenuItem } from 'electron';
+import { app, dialog, Menu, MenuItem } from 'electron';
 import log, { LevelOption } from 'electron-log';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getAppDir, ignoreProgramsInCurrentFolder, isDevMode } from './utils';
+import {
+  getAppDir,
+  getLogFilePath,
+  ignoreProgramsInCurrentFolder,
+  isDevMode
+} from './utils';
 import { JupyterApplication } from './app';
 import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
@@ -10,6 +15,15 @@ import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
 import { startShellEnvDiscovery } from './shellEnv';
 import { registerUiProtocol, registerUiSchemePrivileges } from './protocol';
+import {
+  captureAppStarted,
+  captureAppStartupFailed,
+  captureProcessGone,
+  closeTelemetry,
+  getWebContentsViewType,
+  initTelemetry,
+  installProcessExceptionHandlers
+} from './telemetry';
 
 ignoreProgramsInCurrentFolder();
 
@@ -184,6 +198,44 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock({
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  let isQuitting = false;
+  app.on('before-quit', () => {
+    isQuitting = true;
+  });
+
+  installProcessExceptionHandlers();
+  initTelemetry();
+
+  app.on('render-process-gone', (_event, webContents, details) => {
+    if (isQuitting || details.reason === 'clean-exit') {
+      return;
+    }
+    log.error(
+      `Renderer process gone: reason=${details.reason} exitCode=${details.exitCode}`
+    );
+    captureProcessGone({
+      processType: 'renderer',
+      viewType: getWebContentsViewType(webContents),
+      reason: details.reason,
+      exitCode: details.exitCode
+    });
+  });
+
+  app.on('child-process-gone', (_event, details) => {
+    if (isQuitting || details.reason === 'clean-exit') {
+      return;
+    }
+    log.error(
+      `Child process gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`
+    );
+    captureProcessGone({
+      processType: details.type || 'unknown',
+      viewType: 'other',
+      reason: details.reason,
+      exitCode: details.exitCode
+    });
+  });
+
   // Probe login-shell PATH asynchronously so macOS/Linux startup never blocks
   // on slow shell profiles (conda/nvm/oh-my-zsh).
   void startShellEnvDiscovery();
@@ -222,6 +274,7 @@ if (!gotSingleInstanceLock) {
    */
   app.on('ready', () => {
     try {
+      captureAppStarted();
       registerUiProtocol();
       setApplicationMenu();
       void setupJLabCommand();
@@ -234,7 +287,18 @@ if (!gotSingleInstanceLock) {
       }
     } catch (e) {
       log.error(e);
-      app.quit();
+      captureAppStartupFailed('app_ready', e);
+      try {
+        dialog.showErrorBox(
+          'Sciget App failed to start',
+          `An unexpected error prevented Sciget App from starting. See logs at:\n${getLogFilePath()}`
+        );
+      } catch {
+        // Ignore dialog failures during fatal startup exit.
+      }
+      void closeTelemetry(2000).finally(() => {
+        app.quit();
+      });
     }
   });
 }

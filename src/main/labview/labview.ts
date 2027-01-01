@@ -31,6 +31,15 @@ import { SessionConfig } from '../config/sessionconfig';
 import { IContainerMount, toJupyterPath } from '../config/containerMounts';
 import { EventManager } from '../eventmanager';
 import { EventTypeMain } from '../eventtypes';
+import {
+  captureSessionViewFailed,
+  captureSessionViewLoaded,
+  captureTeardownFailed,
+  registerWebContentsViewType
+} from '../telemetry';
+
+const LAB_UI_READY_TIMEOUT_MS = 3 * 60 * 1000;
+const ERR_ABORTED = -3;
 
 export type ILoadErrorCallback = (
   errorCode: number,
@@ -65,6 +74,7 @@ export class LabView implements IDisposable {
         partition
       }
     });
+    registerWebContentsViewType(this._view.webContents, 'lab');
 
     this._view.setBackgroundColor(
       options.isDarkTheme ? DarkThemeBGColor : LightThemeBGColor
@@ -81,6 +91,7 @@ export class LabView implements IDisposable {
         }
 
         this._labUIReady = true;
+        this._clearUiReadyTimeout();
       });
     }
 
@@ -134,25 +145,115 @@ export class LabView implements IDisposable {
 
   load(errorCallback?: ILoadErrorCallback) {
     const sessionConfig = this._sessionConfig;
+    const sessionType: 'local' | 'remote' = sessionConfig.isRemote
+      ? 'remote'
+      : 'local';
+    const loadStartedAt = Date.now();
+    let loadErrorReported = false;
+    let loadSucceededReported = false;
 
-    this._view.webContents.once(
+    const reportLoadFailure = (errorCode: number, errorDescription: string) => {
+      if (this._isDisposed || errorCode === ERR_ABORTED) {
+        return;
+      }
+      if (!loadErrorReported) {
+        loadErrorReported = true;
+        this._clearUiReadyTimeout();
+        captureSessionViewFailed({
+          sessionType,
+          kind: 'load',
+          errorCode,
+          errorName:
+            typeof errorDescription === 'string' &&
+            /^[A-Z0-9_:-]{1,64}$/.test(errorDescription)
+              ? errorDescription
+              : undefined
+        });
+      }
+      if (errorCallback) {
+        errorCallback(errorCode, errorDescription);
+      } else {
+        console.warn('Failed to load labview', errorDescription);
+      }
+    };
+
+    this._view.webContents.on(
       'did-fail-load',
       (
-        event: Electron.Event,
+        _event: Electron.Event,
         errorCode: number,
         errorDescription: string,
-        validatedURL: string,
+        _validatedURL: string,
         isMainFrame: boolean
       ) => {
-        if (isMainFrame && errorCallback) {
-          errorCallback(errorCode, errorDescription);
-        } else {
-          console.warn('Failed to load labview', errorDescription);
+        if (!isMainFrame) {
+          return;
         }
+        reportLoadFailure(errorCode, errorDescription);
       }
     );
 
-    this._view.webContents.loadURL(sessionConfig.url.href);
+    this._view.webContents.on(
+      'did-navigate',
+      (_event: Electron.Event, _url: string, httpResponseCode: number) => {
+        if (
+          this._isDisposed ||
+          loadErrorReported ||
+          typeof httpResponseCode !== 'number' ||
+          httpResponseCode < 400
+        ) {
+          return;
+        }
+        loadErrorReported = true;
+        this._clearUiReadyTimeout();
+        captureSessionViewFailed({
+          sessionType,
+          kind: 'http',
+          httpStatus: httpResponseCode
+        });
+      }
+    );
+
+    this._view.webContents.on('did-finish-load', () => {
+      if (this._isDisposed || loadErrorReported || loadSucceededReported) {
+        return;
+      }
+      loadSucceededReported = true;
+      captureSessionViewLoaded(
+        sessionType,
+        Math.max(0, Date.now() - loadStartedAt)
+      );
+    });
+
+    if (!sessionConfig.isRemote) {
+      this._clearUiReadyTimeout();
+      this._uiReadyTimer = setTimeout(() => {
+        if (!this._isDisposed && !this._labUIReady && !loadErrorReported) {
+          captureSessionViewFailed({
+            sessionType: 'local',
+            kind: 'ui_ready_timeout'
+          });
+        }
+      }, LAB_UI_READY_TIMEOUT_MS);
+      if (typeof this._uiReadyTimer.unref === 'function') {
+        this._uiReadyTimer.unref();
+      }
+    }
+
+    Promise.resolve(
+      this._view.webContents.loadURL(sessionConfig.url.href)
+    ).catch((err: any) => {
+      const code = typeof err?.errno === 'number' ? err.errno : -2;
+      const desc = typeof err?.code === 'string' ? err.code : 'ERR_FAILED';
+      reportLoadFailure(code, desc);
+    });
+  }
+
+  private _clearUiReadyTimeout(): void {
+    if (this._uiReadyTimer) {
+      clearTimeout(this._uiReadyTimer);
+      this._uiReadyTimer = null;
+    }
   }
 
   get jlabBaseUrl(): string {
@@ -255,22 +356,28 @@ export class LabView implements IDisposable {
 
   async dispose(): Promise<void> {
     this._isDisposed = true;
+    this._clearUiReadyTimeout();
     this._evm.dispose();
 
-    // if local or remote with no data persistence, clear session data
-    if (
-      this._sessionConfig.isRemote &&
-      !this._sessionConfig.persistSessionData &&
-      !this._parent.window.isDestroyed()
-    ) {
-      await clearSession(this._view.webContents.session);
-    }
-
-    // A WebContentsView's webContents is not destroyed on detach or window
-    // close (electron/electron#42884); close it so the dropped view frees
-    // its renderer.
-    if (!this._view.webContents.isDestroyed()) {
-      this._view.webContents.close();
+    try {
+      // if local or remote with no data persistence, clear session data
+      if (
+        this._sessionConfig.isRemote &&
+        !this._sessionConfig.persistSessionData &&
+        !this._parent.window.isDestroyed()
+      ) {
+        await clearSession(this._view.webContents.session);
+      }
+    } catch (error) {
+      log.error('Failed to clear remote session storage:', error);
+      captureTeardownFailed('session', error);
+    } finally {
+      // A WebContentsView's webContents is not destroyed on detach or window
+      // close (electron/electron#42884); close it so the dropped view frees
+      // its renderer.
+      if (!this._view.webContents.isDestroyed()) {
+        this._view.webContents.close();
+      }
     }
   }
 
@@ -323,21 +430,25 @@ export class LabView implements IDisposable {
   }
 
   private _registerBrowserEventHandlers() {
+    const labLog =
+      typeof (log as any).scope === 'function'
+        ? (log as any).scope('lab')
+        : log;
     this._view.webContents.on(
       'console-message',
       (event: Electron.Event, level: number, message: string) => {
         switch (level) {
           case 0:
-            log.verbose(message);
+            labLog.verbose(message);
             break;
           case 1:
-            log.info(message);
+            labLog.info(message);
             break;
           case 2:
-            log.warn(message);
+            labLog.warn(message);
             break;
           case 3:
-            log.error(message);
+            labLog.error(message);
             break;
         }
       }
@@ -474,6 +585,7 @@ export class LabView implements IDisposable {
   private _wsSettings: WorkspaceSettings;
   private _labUIReady = false;
   private _isDisposed = false;
+  private _uiReadyTimer: NodeJS.Timeout | null = null;
   private _evm = new EventManager();
 }
 

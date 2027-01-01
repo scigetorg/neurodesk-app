@@ -295,13 +295,13 @@ export class SettingsDialog {
             <jp-tab-panel id="tab-panel-privacy">
               <div class="setting-section">
                 <div class="row" style="line-height: 30px;">
-                  <label>Crash and mini app reporting</label>
+                  <label>Crash and diagnostic reporting</label>
                 </div>
                 <div class="row">
-                  <jp-checkbox id='checkbox-telemetry' type='checkbox' <%= telemetryConsent === 'on' ? 'checked' : '' %>>Send crash reports and mini app selections to help improve Sciget</jp-checkbox>
+                  <jp-checkbox id='checkbox-telemetry' type='checkbox' <%= telemetryConsent === 'on' ? 'checked' : '' %>>Send crash reports and usage diagnostics to help improve Sciget</jp-checkbox>
                 </div>
                 <div class="row" style="opacity: 0.7; font-size: 12px; margin-top: 4px;">
-                  <label>Includes error details, OS info, app logs, and the mini app and local or remote launch choice. Does not include a URL or image tag in app selection events.</label>
+                  <label>Includes a pseudonymous device ID, OS and app versions, engine/CVMFS settings, selected mini apps, session/update failure categories, and sanitized stack traces. Excludes files, raw logs, personal paths, server URLs, tokens, and environment values.</label>
                 </div>
               </div>
 
