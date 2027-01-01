@@ -261,6 +261,14 @@
   },
   "dependencies": {},
   "resolutions": {
-    "linkedom/htmlparser2": "^12.0.0"
+    "**/@electron/universal/minimatch": "^11.0.8",
+    "**/@jest/reporters/glob": "^15.0.14",
+    "**/app-builder-lib/minimatch": "^11.0.8",
+    "**/app-builder-lib/semver": "^7.8.6",
+    "**/electron-updater/semver": "^7.8.6",
+    "**/jest-config/glob": "^15.0.14",
+    "**/jest-runtime/glob": "^15.0.14",
+    "linkedom/htmlparser2": "^12.0.0",
+    "tar": "^8.2.1"
   }
 }
