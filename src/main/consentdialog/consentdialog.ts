@@ -9,8 +9,8 @@ export class ConsentDialog {
     this._window = new ThemedWindow({
       isDarkTheme: options.isDarkTheme,
       title: 'Help Improve Sciget',
-      width: 500,
-      height: 340,
+      width: 520,
+      height: 410,
       resizable: false,
       preload: getPreloadPath('consentdialog')
     });
@@ -70,20 +70,18 @@ export class ConsentDialog {
           <div class="consent-title">Help improve Sciget App</div>
         </div>
         <div class="consent-body">
-          <p>Would you like to send crash reports and anonymous session usage information? This helps us fix bugs and understand which apps are used.</p>
+          <p>Would you like to send optional crash reports and usage diagnostics to PostHog? Reports use a pseudonymous device ID and are not linked to your name or account.</p>
           <p><strong>What we collect:</strong></p>
           <ul>
-            <li>Error details and stack traces</li>
-            <li>OS, platform, and app version</li>
-            <li>Container engine type (Docker/Podman/TinyRange)</li>
-            <li>Last 50 lines of the app log</li>
-            <li>Selected mini app and local or remote session launches</li>
+            <li>Categorized errors, sanitized stack traces, and recent diagnostic steps</li>
+            <li>OS, architecture, platform, and app version</li>
+            <li>Container engine type (Docker/Podman/TinyRange) and CernVM-FS mode</li>
+            <li>Selected mini app and whether sessions, views, or updates succeed or fail</li>
           </ul>
-          <p><strong>What we never collect:</strong></p>
+          <p><strong>What we exclude:</strong></p>
           <ul>
-            <li>Your files, notebooks, or research data</li>
-            <li>Passwords, tokens, or API keys</li>
-            <li>Personal paths or directory names</li>
+            <li>Your files, notebooks, research data, and raw application logs</li>
+            <li>Personal file/folder paths, server URLs, passwords, tokens, and env values (scrubbed before sending)</li>
           </ul>
         </div>
         <div class="consent-note">

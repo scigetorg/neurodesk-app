@@ -17,7 +17,20 @@ import { getBaseContainerConfigPath, getTinyrangeBinaryPath } from './appPaths';
 import { EventTypeMain } from './eventtypes';
 import { showNotice } from './noticedialog/noticedialog';
 import { ensureShellEnvReady } from './shellEnv';
-import { IDisposable } from './tokens';
+import { IDisposable, SERVER_TOKEN_PREFIX } from './tokens';
+import {
+  DesktopRunningError,
+  ILaunchDiagnostics,
+  ImageDownloadError,
+  LaunchCancelledError,
+  ServerAuthError,
+  TINYRANGE_NEEDS_CARD
+} from './launchErrors';
+import {
+  captureLocalLauncherExited,
+  captureLocalServerRestarted,
+  captureTeardownFailed
+} from './telemetry';
 import {
   createDirectory,
   describeRefusedDirectory,
@@ -35,7 +48,15 @@ import {
   quoteForShell
 } from './utils';
 
-export const SERVER_TOKEN_PREFIX = 'jlab:srvr:';
+export {
+  DesktopRunningError,
+  ILaunchDiagnostics,
+  ImageDownloadError,
+  LaunchCancelledError,
+  SERVER_TOKEN_PREFIX,
+  ServerAuthError,
+  TINYRANGE_NEEDS_CARD
+};
 import {
   EngineType,
   KeyValueMap,
@@ -79,27 +100,6 @@ const PULL_FINISHED_MARKER = '[neurodesk-app] Image download finished';
  * the PATH of the user would else lead to another engine.
  */
 const ENGINE_DIR = os.tmpdir();
-
-/** The image could not be downloaded, so no container was started. */
-export class ImageDownloadError extends Error {}
-
-/** A desktop runs, or may still run, so that it cannot be started again. */
-export class DesktopRunningError extends Error {}
-
-/**
- * A TinyRange launch clears a folder in the storage folder. Only a launch that
- * names its desktop may do that, so files and folders do not start one.
- */
-export const TINYRANGE_NEEDS_CARD =
-  'With TinyRange, a desktop starts only from its card on the welcome page. ' +
-  'Start it there, then open your file in the desktop. ' +
-  'Or choose another container engine in the settings.';
-
-/** The user cancelled the launch. */
-export class LaunchCancelledError extends Error {}
-
-/** The local server rejected the access token and redirected to a login page. */
-export class ServerAuthError extends Error {}
 
 const SERVER_AUTH_REJECTED =
   'The desktop started, but it did not accept the app sign-in token and asked to log in instead. ' +
@@ -1570,6 +1570,10 @@ export class JupyterServer {
     return this._info;
   }
 
+  get launchDiagnostics(): ILaunchDiagnostics {
+    return { ...this._launchDiagnostics };
+  }
+
   /**
    * What this server launches. It stays the same when the catalog changes, as
    * the check for a conflict and the launch must mean the same container.
@@ -1598,7 +1602,15 @@ export class JupyterServer {
       return this._startServer;
     }
     this._launching = true;
+    this._launchDiagnostics = {
+      stage: 'prepare',
+      timedOut: false,
+      imagePulled: false,
+      engineMissing: false,
+      launcherExitedEarly: false
+    };
     let started = false;
+    let startedAt = 0;
     // The desktop prints its link with the token. The prefix is no secret, and
     // a link can have it in another form ("jlab%3Asrvr%3A").
     const hideToken = (text: string) => {
@@ -1727,6 +1739,10 @@ export class JupyterServer {
 
         // Not execFile: it kills the script once its output exceeds a limit,
         // which a long download with live progress would reach.
+        this._launchDiagnostics.stage =
+          this._info.engine === EngineType.TinyRange
+            ? 'container_start'
+            : 'engine_check';
         try {
           this._nbServer = spawn(launchScriptPath, [], execOptions);
         } catch (error) {
@@ -1767,12 +1783,14 @@ export class JupyterServer {
             }
             if (up) {
               started = true;
+              startedAt = Date.now();
               deadline.ended = true;
               removeLaunchFile(launchScriptPath);
               removeLaunchFile(this._tokenPath);
               log.debug('delete launchScriptPath', launchScriptPath);
               resolve(this._info);
             } else {
+              this._launchDiagnostics.timedOut = true;
               log.error("Server didn't start in time");
               if (this._isPulling) {
                 fail(
@@ -1815,6 +1833,26 @@ export class JupyterServer {
           if (this._progressView) {
             this._progressView.setChildProcessLog(data);
           }
+          // Derive launch stage from output the script already emits.
+          for (const rawLine of data.split(/[\r\n]+/)) {
+            const trimmed = rawLine.trim();
+            if (
+              trimmed === `"${this._info.engine} command not found"` ||
+              trimmed === `${this._info.engine} command not found`
+            ) {
+              this._launchDiagnostics.engineMissing = true;
+            } else if (
+              trimmed === '"Image exists. Starting container..."' ||
+              trimmed === 'Image exists. Starting container...'
+            ) {
+              this._launchDiagnostics.stage = 'container_start';
+            } else if (
+              trimmed.startsWith('[neurodesk-app] Container started:') ||
+              /^[0-9a-f]{64}$/.test(trimmed)
+            ) {
+              this._launchDiagnostics.stage = 'jupyter_startup';
+            }
+          }
           // When container starts, extend deadline for Jupyter startup
           if (data.includes('[neurodesk-app] Container started:')) {
             const newDeadline = Date.now() + JUPYTER_STARTUP_TIMEOUT;
@@ -1843,6 +1881,9 @@ export class JupyterServer {
             log.error('The input device is not a TTY.');
             // Handle the error appropriately here
           } else if (!data.includes('ERROR failed to dial vm port')) {
+            if (data.includes('run exited with code')) {
+              this._launchDiagnostics.stage = 'container_start';
+            }
             log.warn(`stderr: ${data}`);
             if (!started) {
               stderrChunks = stderrChunks.concat(data);
@@ -1898,6 +1939,15 @@ export class JupyterServer {
           log.info(
             'child process exited with ' + `code ${code} and signal ${signal}`
           );
+          if (!started) {
+            if (typeof code === 'number') {
+              this._launchDiagnostics.exitCode = code;
+            }
+            if (signal) {
+              this._launchDiagnostics.signal = signal;
+            }
+            this._launchDiagnostics.launcherExitedEarly = true;
+          }
           if (_code !== 0 && !started) {
             log.error(
               `Server process failed (code=${code}, signal=${signal}). ` +
@@ -1924,16 +1974,51 @@ export class JupyterServer {
               */
             this._cleanupListeners();
 
-            if (
+            const willRestart =
               !this._stopping &&
               this._restartCount < SERVER_RESTART_LIMIT &&
-              this._info.engine !== EngineType.TinyRange
-            ) {
-              this._startServer = null;
-              this.start(this._info.port, this._info.token).catch(err => {
-                log.error('Server restart failed:', err);
+              this._info.engine !== EngineType.TinyRange;
+
+            if (started && !this._stopping) {
+              captureLocalLauncherExited({
+                engineType: this._info.engine,
+                cvmfsMode: this._info.cvmfsMode,
+                exitCode: code,
+                signal,
+                uptimeMs:
+                  startedAt > 0 ? Math.max(0, Date.now() - startedAt) : 0,
+                restartCount: this._restartCount,
+                willRestart
               });
+            }
+
+            if (willRestart) {
+              this._startServer = null;
               this._restartCount++;
+              const restartAttempt = this._restartCount;
+              const restartStartedAt = Date.now();
+              this.start(this._info.port, this._info.token).then(
+                () => {
+                  captureLocalServerRestarted({
+                    engineType: this._info.engine,
+                    cvmfsMode: this._info.cvmfsMode,
+                    restartCount: restartAttempt,
+                    success: true,
+                    durationMs: Date.now() - restartStartedAt
+                  });
+                },
+                err => {
+                  log.error('Server restart failed:', err);
+                  captureLocalServerRestarted({
+                    engineType: this._info.engine,
+                    cvmfsMode: this._info.cvmfsMode,
+                    restartCount: restartAttempt,
+                    success: false,
+                    durationMs: Date.now() - restartStartedAt,
+                    error: err
+                  });
+                }
+              );
             }
           } else {
             const output = [...stdoutChunks, ...stderrChunks].join('');
@@ -2000,6 +2085,7 @@ export class JupyterServer {
       this._deadline.ended = true;
     }
 
+    const stopStartedAt = Date.now();
     this._stopServer = this._endServer();
     this._stopServer.then(
       () => {
@@ -2009,6 +2095,7 @@ export class JupyterServer {
         );
       },
       error => {
+        captureTeardownFailed('server', error, Date.now() - stopStartedAt);
         this._stopServer = null;
         this._cancelStart?.(error);
       }
@@ -2232,6 +2319,13 @@ export class JupyterServer {
   private _deadline?: ILaunchDeadline;
   private _cancelStart?: (reason: Error) => void;
   private _launching = false;
+  private _launchDiagnostics: ILaunchDiagnostics = {
+    stage: 'prepare',
+    timedOut: false,
+    imagePulled: false,
+    engineMissing: false,
+    launcherExitedEarly: false
+  };
 
   /**
    * Show the image download, and let it run for as long as data arrives.
@@ -2247,6 +2341,8 @@ export class JupyterServer {
     const lines = data.split(/[\r\n]+/).map(line => line.trim());
     if (lines.includes(PULL_STARTED_MARKER)) {
       this._isPulling = true;
+      this._launchDiagnostics.stage = 'image_download';
+      this._launchDiagnostics.imagePulled = true;
       deadline.value = Date.now() + PULL_STALL_TIMEOUT;
       this._showDownload('Downloading image', 'Contacting the image registry');
     }
@@ -2260,6 +2356,8 @@ export class JupyterServer {
       // TinyRange downloads and boots in one command, without markers.
       if (isTinyRange) {
         this._isPulling = this._pullProgress.canDetectStall;
+        this._launchDiagnostics.stage = 'image_download';
+        this._launchDiagnostics.imagePulled = true;
       }
       deadline.value = this._pullProgress.canDetectStall
         ? Date.now() + PULL_STALL_TIMEOUT
@@ -2271,6 +2369,7 @@ export class JupyterServer {
 
     if (lines.includes(PULL_FINISHED_MARKER)) {
       this._isPulling = false;
+      this._launchDiagnostics.stage = 'container_start';
       deadline.value = Date.now() + SERVER_LAUNCH_TIMEOUT;
       this._progressView?.setProgress(
         'Starting container',

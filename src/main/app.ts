@@ -8,7 +8,6 @@ import {
   clearSession,
   customRelaunch,
   dropParentSteps,
-  expandHome,
   findDirectory,
   findShellSign,
   hasOtherHome,
@@ -45,12 +44,18 @@ import { closeNotices } from './noticedialog/noticedialog';
 import { AboutDialog } from './aboutdialog/aboutdialog';
 import { AuthDialog } from './authdialog/authdialog';
 import { ConsentDialog } from './consentdialog/consentdialog';
-import { closeTelemetry, initTelemetry } from './telemetry';
-import { getDefaultStorageDirectory } from './config/storageMount';
 import {
-  defaultStorageMount,
-  getContainerCatalog
-} from './config/catalogInstance';
+  applyTelemetryConsent,
+  captureShutdownTimeout,
+  captureTeardownFailed,
+  captureUpdateFailed,
+  closeTelemetry,
+  flushTelemetry
+} from './telemetry';
+import { getNeurodesktopStoragePath } from './config/storagePath';
+import { getContainerCatalog } from './config/catalogInstance';
+
+export { getNeurodesktopStoragePath };
 
 export interface IApplication {
   createNewEmptySession(): void;
@@ -189,6 +194,7 @@ export class SessionWindowManager implements IDisposable {
           await window.dispose();
         } catch (error) {
           log.error('Failed to dispose session window:', error);
+          captureTeardownFailed('window', error);
         } finally {
           // Another window may have left the list in the meantime.
           this._windows = this._windows.filter(other => other !== window);
@@ -233,6 +239,7 @@ export class SessionWindowManager implements IDisposable {
           'There was a problem shutting down the application',
           error
         );
+        captureTeardownFailed('application', error);
       });
   }
 
@@ -245,20 +252,6 @@ namespace SessionWindowManager {
     app: JupyterApplication;
     serverFactory: IServerFactory;
   }
-}
-
-export function getNeurodesktopStoragePath(): string {
-  const custom = userSettings.getValue(
-    SettingType.neurodesktopStorageDirectory
-  );
-  if (custom) {
-    return expandHome(custom);
-  }
-  return getDefaultStorageDirectory(
-    process.platform,
-    defaultStorageMount(),
-    app.getPath('home')
-  );
 }
 
 function createNeurodesktopStorage() {
@@ -336,13 +329,22 @@ export class JupyterApplication implements IApplication, IDisposable {
         appData.save();
         userSettings.save();
         await this.dispose();
-        await closeTelemetry();
+        await flushTelemetry();
       },
       onStateChange: state => {
         this._updateDialog?.updateState(state);
       },
       onUpdatePrompt: state => {
         this._showUpdateDialog(state);
+      },
+      onFailure: (stage, trigger, error) => {
+        captureUpdateFailed({
+          stage,
+          trigger,
+          canAutoUpdate: this._updater.canAutoUpdate,
+          error,
+          failureReason: stage === 'teardown' ? 'teardown_timeout' : undefined
+        });
       },
       onInstallError: message => {
         // Sessions and windows were already disposed prior to quitAndInstall;
@@ -351,15 +353,16 @@ export class JupyterApplication implements IApplication, IDisposable {
           'Update Failed',
           `Sciget App could not install the update (${message}). The app will restart.`
         );
-        app.relaunch();
-        app.exit(1);
+        void closeTelemetry(1500).finally(() => {
+          app.relaunch();
+          app.exit(1);
+        });
       }
     });
     this._updater.start();
 
     this._isDarkTheme = isDarkTheme(userSettings.getValue(SettingType.theme));
 
-    initTelemetry();
     this._showConsentDialogIfNeeded();
 
     this.startup();
@@ -390,7 +393,15 @@ export class JupyterApplication implements IApplication, IDisposable {
     console.log('startupMode', startupMode);
     // if launching from CLI, parse settings
     const sessionConfig = SessionConfig.createFromArgs(this._cliArgs);
-    console.log('sessionConfig', sessionConfig);
+    console.log(
+      'sessionConfig',
+      sessionConfig
+        ? {
+            isRemote: sessionConfig.isRemote,
+            hasFilesToOpen: sessionConfig.filesToOpen.length > 0
+          }
+        : null
+    );
     if (sessionConfig) {
       this._sessionWindowManager.createNewLabWindow(sessionConfig);
       return;
@@ -898,11 +909,15 @@ export class JupyterApplication implements IApplication, IDisposable {
     this._evm.registerEventHandler(
       EventTypeMain.SetTelemetryConsent,
       (_event, consent: TelemetryConsent) => {
+        if (
+          consent !== TelemetryConsent.On &&
+          consent !== TelemetryConsent.Off
+        ) {
+          return;
+        }
         userSettings.setValue(SettingType.telemetryConsent, consent);
         userSettings.save();
-        if (consent === TelemetryConsent.On) {
-          initTelemetry();
-        }
+        applyTelemetryConsent();
       }
     );
 
@@ -1012,16 +1027,17 @@ export class JupyterApplication implements IApplication, IDisposable {
 
     // Show consent dialog after a short delay to let the main window load
     setTimeout(() => {
+      const latestConsent = userSettings.getValue(
+        SettingType.telemetryConsent
+      ) as TelemetryConsent;
+      if (latestConsent !== TelemetryConsent.Unset) {
+        return;
+      }
+
       const dialog = new ConsentDialog({
         isDarkTheme: this._isDarkTheme,
         onResult: () => {
-          // Re-init telemetry if user accepted
-          const newConsent = userSettings.getValue(
-            SettingType.telemetryConsent
-          ) as TelemetryConsent;
-          if (newConsent === TelemetryConsent.On) {
-            initTelemetry();
-          }
+          applyTelemetryConsent();
         }
       });
 
@@ -1046,7 +1062,10 @@ export class JupyterApplication implements IApplication, IDisposable {
   private _quit(): void {
     const forceExit = setTimeout(() => {
       log.warn('Shutdown timed out after 15s, forcing exit');
-      process.exit(1);
+      captureShutdownTimeout();
+      void closeTelemetry(1500).finally(() => {
+        process.exit(1);
+      });
     }, 15000);
     forceExit.unref();
 

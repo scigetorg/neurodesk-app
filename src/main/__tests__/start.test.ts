@@ -10,6 +10,7 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'start-'));
 const mockApp = JupyterApplication as jest.Mock;
 const events: Record<string, (...args: any[]) => void> = {};
 
+jest.mock('../telemetry');
 jest.mock('../shellEnv', () => ({
   startShellEnvDiscovery: jest.fn(() => Promise.resolve()),
   ensureShellEnvReady: jest.fn(() => Promise.resolve())

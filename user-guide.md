@@ -76,3 +76,11 @@ rm -rf ~/neurodesktop-storage/build
 ## Windows
 
 Delete the `C:\neurodesktop-storage\build` directory.
+
+# Telemetry and Privacy
+
+Sciget does not send telemetry by default. If you opt in during first launch (or in **Settings → Privacy**), the app sends pseudonymous usage and failure diagnostics to PostHog:
+
+- **Shared metadata:** pseudonymous hashed device ID (not linked to your name or account), app/Electron version, OS/architecture, container engine, and CernVM-FS mode.
+- **Usage & failure events:** application starts (`app_started`), mini app selections (`mini_app_selected`), local/remote session starts and categorized failure stages/reasons (`local_session_started`, `local_session_cancelled`, `local_session_blocked`, `local_launcher_exited`, `local_server_restarted`, `remote_session_started`), JupyterLab view loads/failures (`session_view_loaded`, `session_view_failed`), renderer/child process crashes (`app_process_gone`), updater failures (`app_update_failed`), teardown/shutdown failures (`session_teardown_failed`, `app_shutdown_timeout`), and unexpected exceptions (`$exception`).
+- **Privacy protections:** files, notebooks, raw application logs, personal paths, server URLs, tokens, and environment variable values are excluded or scrubbed before transmission, GeoIP lookup is disabled, and turning telemetry off immediately stops any queued events from being sent.

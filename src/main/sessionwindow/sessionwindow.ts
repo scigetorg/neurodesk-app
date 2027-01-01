@@ -57,9 +57,14 @@ import { ISignal, Signal } from '@lumino/signaling';
 import { EventTypeMain } from '../eventtypes';
 import { EventManager } from '../eventmanager';
 import {
+  captureLocalSessionBlocked,
+  captureLocalSessionCancelled,
   captureLocalSessionStartup,
   captureMiniAppSelection,
-  captureRemoteSessionStarted
+  captureRemoteSessionStarted,
+  captureSessionViewFailed,
+  captureTeardownFailed,
+  registerWebContentsViewType
 } from '../telemetry';
 
 export enum ContentViewType {
@@ -155,18 +160,22 @@ export class SessionWindow implements IDisposable {
     }
     const problem = choice && this._describeUnreachable(choice);
     if (problem) {
-      this._showUnreachable(problem);
-      throw new LaunchCancelledError(problem);
+      this._showUnreachable(problem.detail, problem.reason);
+      throw new LaunchCancelledError(problem.detail);
     }
   }
 
   private async _createServerForSession(
     progressView?: ProgressView,
-    choice?: SessionConfig
+    choice?: SessionConfig,
+    miniAppId?: string
   ) {
     const engineType = this._wsSettings
       .getValue(SettingType.engineType)
       .toString();
+    const cvmfsMode = String(
+      this._wsSettings.getValue(SettingType.cvmfsMode) ?? 'unknown'
+    );
     const serverOptions: JupyterServer.IOptions = {
       workingDirectory: this._sessionConfig.resolvedWorkingDirectory,
       containerConfigName: this._sessionConfig.containerConfigName,
@@ -175,6 +184,7 @@ export class SessionWindow implements IDisposable {
 
     console.debug('serverOptions ', serverOptions);
 
+    const startedAt = Date.now();
     let server: JupyterServerFactory.IFactoryItem | undefined;
     try {
       server = await this.serverFactory.createServer(
@@ -188,21 +198,47 @@ export class SessionWindow implements IDisposable {
       this._sessionConfig.token = serverInfo.token;
       this._sessionConfig.url = serverInfo.url;
     } catch (error) {
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const diagnostics = server?.server?.launchDiagnostics;
       if (!server && this._launchUnwanted) {
         // Nothing started, so the reason no longer matters.
+        captureLocalSessionCancelled(
+          diagnostics?.stage || 'prepare',
+          durationMs,
+          Boolean(diagnostics?.launcherExitedEarly),
+          engineType
+        );
         throw new LaunchCancelledError('The session was closed');
       }
       // The factory finishes the removal, so there is no session to close here.
       if (server && this._server === server) {
         this._server = null;
       }
-      if (!(error instanceof LaunchCancelledError)) {
-        captureLocalSessionStartup(engineType, true);
+      if (error instanceof LaunchCancelledError) {
+        captureLocalSessionCancelled(
+          diagnostics?.stage || 'prepare',
+          durationMs,
+          Boolean(diagnostics?.launcherExitedEarly),
+          engineType
+        );
+      } else {
+        captureLocalSessionStartup(engineType, true, {
+          miniAppId,
+          cvmfsMode,
+          durationMs,
+          diagnostics,
+          error
+        });
       }
       throw error;
     }
 
-    captureLocalSessionStartup(engineType, false);
+    captureLocalSessionStartup(engineType, false, {
+      miniAppId,
+      cvmfsMode,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      diagnostics: server?.server?.launchDiagnostics
+    });
   }
 
   load() {
@@ -236,7 +272,7 @@ export class SessionWindow implements IDisposable {
         const problem = this._describeUnreachable(this._sessionConfig);
         if (problem) {
           this._showWelcomeView();
-          this._showUnreachable(problem);
+          this._showUnreachable(problem.detail, problem.reason);
         } else {
           // Local Lab session - start it
           this._beginLaunch();
@@ -275,7 +311,12 @@ export class SessionWindow implements IDisposable {
 
     if (this._sessionConfig?.isRemote) {
       if (!this._sessionConfig.persistSessionData) {
-        return clearSession(this._labView.view.webContents.session);
+        return clearSession(this._labView.view.webContents.session).catch(
+          error => {
+            captureTeardownFailed('session', error);
+            throw error;
+          }
+        );
       }
     } else {
       const stopped = this._server;
@@ -333,6 +374,7 @@ export class SessionWindow implements IDisposable {
       isDarkTheme: this._isDarkTheme,
       supportBannerDismissed: appData.supportBannerDismissed
     });
+    registerWebContentsViewType(welcomeView.view.webContents, 'welcome');
     this._window.contentView.addChildView(welcomeView.view);
     welcomeView.view.setBounds({
       x: 0,
@@ -598,7 +640,11 @@ export class SessionWindow implements IDisposable {
             this._wsSettings = new WorkspaceSettings(
               this._sessionConfig.workingDirectory
             );
-            await this._createServerForSession(this._progressView);
+            await this._createServerForSession(
+              this._progressView,
+              undefined,
+              miniAppId
+            );
           } finally {
             this._isLaunching = false;
           }
@@ -986,11 +1032,21 @@ export class SessionWindow implements IDisposable {
   }
 
   /** Say why the default desktop cannot open the chosen files or folder. */
-  private _describeUnreachable(config: SessionConfig): string | undefined {
+  private _describeUnreachable(
+    config: SessionConfig
+  ):
+    | {
+        reason: 'tinyrange_needs_card' | 'path_missing' | 'path_not_mounted';
+        detail: string;
+      }
+    | undefined {
     if (
       userSettings.getValue(SettingType.engineType) === EngineType.TinyRange
     ) {
-      return TINYRANGE_NEEDS_CARD;
+      return {
+        reason: 'tinyrange_needs_card',
+        detail: TINYRANGE_NEEDS_CARD
+      };
     }
     let missing = config.missing;
     if (config.isChosen && missing.length === 0) {
@@ -1002,10 +1058,12 @@ export class SessionWindow implements IDisposable {
       }
     }
     if (missing.length > 0) {
-      return (
-        `${missing.join('\n')}\n\n` +
-        'This does not exist, or the app cannot read it.'
-      );
+      return {
+        reason: 'path_missing',
+        detail:
+          `${missing.join('\n')}\n\n` +
+          'This does not exist, or the app cannot read it.'
+      };
     }
     const defaultFolder = userSettings.resolvedWorkingDirectory;
     const folder = config.workingDirectory || defaultFolder;
@@ -1029,14 +1087,22 @@ export class SessionWindow implements IDisposable {
       return undefined;
     }
     const folders = mounts.map(({ hostDirectory }) => hostDirectory);
-    return (
-      `${unreachable.join('\n')}\n\n` +
-      `The desktop only sees these folders:\n${folders.join('\n')}\n\n` +
-      'Move or copy it there, or choose its folder as the "Additional working directory" in the settings. Then open it again.'
-    );
+    return {
+      reason: 'path_not_mounted',
+      detail:
+        `${unreachable.join('\n')}\n\n` +
+        `The desktop only sees these folders:\n${folders.join('\n')}\n\n` +
+        'Move or copy it there, or choose its folder as the "Additional working directory" in the settings. Then open it again.'
+    };
   }
 
-  private _showUnreachable(detail: string) {
+  private _showUnreachable(
+    detail: string,
+    reason?: 'tinyrange_needs_card' | 'path_missing' | 'path_not_mounted'
+  ) {
+    if (reason) {
+      captureLocalSessionBlocked(reason);
+    }
     void dialog.showMessageBox(this._window, {
       type: 'error',
       message: 'The desktop cannot open this',
@@ -1047,7 +1113,7 @@ export class SessionWindow implements IDisposable {
   async openSession(sessionConfig: SessionConfig) {
     const problem = this._describeUnreachable(sessionConfig);
     if (problem) {
-      this._showUnreachable(problem);
+      this._showUnreachable(problem.detail, problem.reason);
       return;
     }
 
@@ -1089,7 +1155,7 @@ export class SessionWindow implements IDisposable {
     if (sessionConfig) {
       const problem = this._describeUnreachable(sessionConfig);
       if (problem) {
-        this._showUnreachable(problem);
+        this._showUnreachable(problem.detail, problem.reason);
         return;
       }
 
@@ -1200,6 +1266,10 @@ export class SessionWindow implements IDisposable {
       this._sessionConfigChanged.emit();
       captureRemoteSessionStarted(persistSessionData);
     } catch (error) {
+      captureSessionViewFailed({
+        sessionType: 'remote',
+        kind: 'invalid_url'
+      });
       this._setProgress(
         'Connection Error',
         `<div class="message-row">${escapeXML(error.message)}</div>

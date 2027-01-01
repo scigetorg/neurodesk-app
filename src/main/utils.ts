@@ -443,11 +443,15 @@ export function clearSession(session: Electron.Session): Promise<void> {
         session.clearAuthCache(),
         session.clearStorageData(),
         session.flushStorageData()
-      ]).then(() => {
-        resolve();
-      });
+      ])
+        .then(() => {
+          resolve();
+        })
+        .catch(error => {
+          reject(error);
+        });
     } catch (error) {
-      reject();
+      reject(error);
     }
   });
 }

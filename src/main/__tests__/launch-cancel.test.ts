@@ -30,10 +30,7 @@ jest.mock('http', () => ({
   }))
 }));
 jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
-jest.mock('../telemetry', () => ({
-  captureLocalSessionStartup: jest.fn(),
-  captureMiniAppSelection: jest.fn()
-}));
+jest.mock('../telemetry');
 
 jest.mock('../welcomeview/welcomeview', () => ({
   WelcomeView: class {

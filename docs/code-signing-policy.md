@@ -26,4 +26,4 @@ All maintainers with Reviewer or Approver roles are required to use multi-factor
 ## License and Privacy
 
 - `scigetorg/neurodesk-app` is open-source software released under the BSD-3-Clause license ([LICENSE](../LICENSE)) with no proprietary or closed-source components.
-- The application does not collect telemetry by default. Optional, anonymized crash and usage diagnostics are transmitted only if the user explicitly opts in via the in-app Telemetry Consent dialog and can be disabled at any time in Settings.
+- The application does not collect telemetry by default. Optional, pseudonymous crash and usage diagnostics are transmitted only if the user explicitly opts in via the in-app Telemetry Consent dialog and can be disabled at any time in Settings.

@@ -8,25 +8,97 @@ import {
   dropParentSteps,
   findAdditionalDirectory,
   findDirectory,
-  getLogFilePath,
   getUserHomeDir,
   writtenForms
 } from './utils';
-import { SettingType, TelemetryConsent, userSettings } from './config/settings';
-import { getNeurodesktopStoragePath } from './app';
-import { SERVER_TOKEN_PREFIX } from './server';
+import {
+  EngineType,
+  SettingType,
+  TelemetryConsent,
+  userSettings
+} from './config/settings';
+import { getNeurodesktopStoragePath } from './config/storagePath';
+import {
+  classifyLaunchFailure,
+  ILaunchDiagnostics,
+  LaunchFailureReason,
+  LaunchStage,
+  safeErrorType
+} from './launchErrors';
+import {
+  ITelemetryBreadcrumb,
+  ITelemetrySharedContext,
+  TELEMETRY_SCHEMA_VERSION,
+  validateEventProperties
+} from './telemetryEvents';
+import {
+  IScrubOptions,
+  safeHostname,
+  safeOsRelease,
+  safeUsername,
+  sanitizeProperties as sanitizePropertiesPure,
+  scrubExceptionList,
+  scrubString,
+  toSafeError
+} from './telemetryScrub';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { PostHog } = require('posthog-node');
+export { scrubString };
 
 export interface ICrashReport {
-  [key: string]: string | undefined;
+  [key: string]: any;
 }
 
-const LOG_TAIL_LINES = 50;
+export interface ILocalSessionStartupDetails {
+  miniAppId?: string;
+  cvmfsMode?: string;
+  durationMs?: number;
+  diagnostics?: Partial<ILaunchDiagnostics>;
+  error?: unknown;
+}
+
+export interface ICaptureExceptionOptions {
+  sourceEvent?: string;
+  stage?: string;
+  failureReason?: string;
+  origin?: string;
+  miniAppId?: string;
+  engineType?: string;
+  cvmfsMode?: string;
+  handled?: boolean;
+  level?: 'fatal' | 'error' | 'warning' | 'info';
+  fingerprint?: string;
+}
+
+const MAX_BREADCRUMBS = 20;
+const MAX_EXCEPTIONS_PER_RUN = 30;
+const MAX_EXCEPTIONS_PER_FINGERPRINT = 3;
+const MAX_EVENTS_PER_NAME = 200;
+
+const APP_RUN_ID =
+  typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : crypto.randomBytes(16).toString('hex');
+const PROCESS_STARTED_AT = Date.now();
 
 let posthogClient: any = null;
 let distinctId = '';
+let clientGeneration = 0;
+let appStartedEmitted = false;
+let processHandlersInstalled = false;
+let inTelemetryCall = false;
+
+let totalExceptionsSent = 0;
+const exceptionCountsByFingerprint = new Map<string, number>();
+const eventCountsByName = new Map<string, number>();
+const capturedErrors = new WeakSet<object>();
+const breadcrumbs: ITelemetryBreadcrumb[] = [];
+const webContentsViewTypes = new WeakMap<
+  object,
+  'lab' | 'welcome' | 'dialog' | 'other'
+>();
+
+let cachedScrubKey = '';
+let cachedScrubList: string[] = [];
 
 function getPostHogConfig(): {
   apiKey: string;
@@ -85,7 +157,7 @@ function getRequestEndpoint(url: string): string {
   }
 }
 
-function getNetworkErrorCode(error: unknown): string | undefined {
+export function getNetworkErrorCode(error: unknown): string | undefined {
   let current = error;
   for (let depth = 0; depth < 3; depth++) {
     if (!current || typeof current !== 'object') {
@@ -115,55 +187,358 @@ function getNetworkErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-async function loggedPostHogFetch(
-  url: string,
-  options: Parameters<typeof fetch>[1]
-): Promise<Response> {
-  const request = {
-    hostOrigin: getHostOrigin(url),
-    endpoint: getRequestEndpoint(url),
-    compressed: new Headers(options?.headers).get('Content-Encoding') === 'gzip'
-  };
-  const startedAt = Date.now();
-  log.info('Telemetry request started', request);
+function isConsentGranted(): boolean {
   try {
-    const response = await net.fetch(url, options);
-    log.info('Telemetry request completed', {
-      ...request,
-      status: response.status,
-      durationMs: Date.now() - startedAt
-    });
-    return response;
-  } catch (error) {
-    log.warn('Telemetry request failed', {
-      ...request,
-      name: error instanceof Error ? error.name : 'UnknownError',
-      code: getNetworkErrorCode(error),
-      durationMs: Date.now() - startedAt
-    });
-    throw error;
+    return (
+      userSettings.getValue(SettingType.telemetryConsent) ===
+      TelemetryConsent.On
+    );
+  } catch {
+    return false;
   }
 }
 
+function createPostHogFetch(generation: number) {
+  return async function loggedPostHogFetch(
+    url: string,
+    options: Parameters<typeof fetch>[1]
+  ): Promise<Response> {
+    // Enforce consent at the transport boundary so queued events are never
+    // transmitted after opt-out.
+    if (!isConsentGranted() || generation !== clientGeneration) {
+      return ({
+        status: 204,
+        ok: true,
+        text: async () => '',
+        json: async () => ({})
+      } as unknown) as Response;
+    }
+
+    if (typeof app.isReady === 'function' && !app.isReady()) {
+      if (typeof app.whenReady === 'function') {
+        await app.whenReady();
+      }
+      if (!isConsentGranted() || generation !== clientGeneration) {
+        return ({
+          status: 204,
+          ok: true,
+          text: async () => '',
+          json: async () => ({})
+        } as unknown) as Response;
+      }
+    }
+
+    const request = {
+      hostOrigin: getHostOrigin(url),
+      endpoint: getRequestEndpoint(url),
+      compressed:
+        new Headers(options?.headers).get('Content-Encoding') === 'gzip'
+    };
+    const startedAt = Date.now();
+    log.info('Telemetry request started', request);
+    try {
+      const response = await net.fetch(url, options);
+      log.info('Telemetry request completed', {
+        ...request,
+        status: response.status,
+        durationMs: Date.now() - startedAt
+      });
+      return response;
+    } catch (error) {
+      log.warn('Telemetry request failed', {
+        ...request,
+        name: error instanceof Error ? error.name : 'UnknownError',
+        code: getNetworkErrorCode(error),
+        durationMs: Date.now() - startedAt
+      });
+      throw error;
+    }
+  };
+}
+
 /**
- * Generate an anonymous machine ID (hash of hostname + OS, no PII).
+ * Generate a pseudonymous machine ID (hash of hostname + OS + arch).
  */
 function generateDistinctId(): string {
   const raw = `${os.hostname()}-${os.platform()}-${os.arch()}`;
   return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
 }
 
+function getConfiguredEnvValues(): string[] {
+  try {
+    const vars = userSettings.getValue(SettingType.serverEnvVars);
+    if (vars && typeof vars === 'object') {
+      return Object.values(vars).filter(
+        (v): v is string => typeof v === 'string' && v.length >= 4
+      );
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function getCachedScrubList(): string[] {
+  try {
+    const homeDir = getUserHomeDir() || '';
+    const storageSetting = String(
+      userSettings.getValue(SettingType.neurodesktopStorageDirectory) || ''
+    );
+    const workingDir = String(
+      userSettings.getValue(SettingType.defaultWorkingDirectory) || ''
+    );
+    const serverArgs = String(
+      userSettings.getValue(SettingType.serverArgs) || ''
+    );
+    const key = `${homeDir}|${storageSetting}|${workingDir}|${serverArgs}`;
+    if (key === cachedScrubKey && cachedScrubList.length > 0) {
+      return cachedScrubList;
+    }
+    cachedScrubList = buildScrubList();
+    cachedScrubKey = key;
+    return cachedScrubList;
+  } catch {
+    return [];
+  }
+}
+
+function getScrubOptions(): IScrubOptions {
+  return {
+    sensitiveStrings: getCachedScrubList(),
+    envValues: getConfiguredEnvValues(),
+    platform: process.platform,
+    username: safeUsername(),
+    hostname: safeHostname()
+  };
+}
+
+/**
+ * Collect shared context attached to every telemetry event and exception.
+ */
+export function collectSharedContext(overrides?: {
+  engineType?: string;
+  cvmfsMode?: string;
+}): ITelemetrySharedContext {
+  let engineType = overrides?.engineType;
+  let cvmfsMode = overrides?.cvmfsMode;
+  if (!engineType) {
+    try {
+      engineType = String(
+        userSettings.getValue(SettingType.engineType) || 'unknown'
+      );
+    } catch {
+      engineType = 'unknown';
+    }
+  }
+  if (!cvmfsMode) {
+    try {
+      cvmfsMode = String(
+        userSettings.getValue(SettingType.cvmfsMode) ?? 'unknown'
+      );
+    } catch {
+      cvmfsMode = 'unknown';
+    }
+  }
+
+  let appVersion = 'unknown';
+  try {
+    appVersion = app.getVersion() || 'unknown';
+  } catch {
+    appVersion = 'unknown';
+  }
+
+  const platform =
+    process.platform === 'win32' ||
+    process.platform === 'darwin' ||
+    process.platform === 'linux'
+      ? process.platform
+      : 'other';
+
+  const arch =
+    process.arch === 'x64' ||
+    process.arch === 'arm64' ||
+    process.arch === 'ia32'
+      ? process.arch
+      : 'other';
+
+  return {
+    telemetrySchemaVersion: TELEMETRY_SCHEMA_VERSION,
+    appVersion,
+    electronVersion: process.versions.electron || 'unknown',
+    platform,
+    operatingSystem: platform,
+    arch,
+    osRelease: safeOsRelease(),
+    engineType,
+    cvmfsMode,
+    isPackaged: Boolean(app.isPackaged),
+    appRunId: APP_RUN_ID
+  };
+}
+
+/**
+ * Single fail-closed privacy & schema gate applied to every outgoing event.
+ * Exported for testing.
+ */
+export function beforeSendTelemetryEvent(event: any): any | null {
+  try {
+    if (
+      !event ||
+      typeof event !== 'object' ||
+      typeof event.event !== 'string'
+    ) {
+      return null;
+    }
+    if (!isConsentGranted()) {
+      return null;
+    }
+
+    const rawProps =
+      event.properties && typeof event.properties === 'object'
+        ? (event.properties as Record<string, any>)
+        : {};
+
+    const cleanProps = validateEventProperties(event.event, rawProps);
+    if (!cleanProps) {
+      return null;
+    }
+
+    if (event.event === '$exception') {
+      const scrubOpts = getScrubOptions();
+      const forceUnhandled = rawProps._telemetryHandled === false;
+      const scrubbedList = scrubExceptionList(
+        rawProps['$exception_list'],
+        scrubOpts.sensitiveStrings || [],
+        scrubOpts,
+        forceUnhandled
+      );
+      if (scrubbedList.length === 0) {
+        return null;
+      }
+      cleanProps['$exception_list'] = scrubbedList;
+    }
+
+    return {
+      ...event,
+      distinctId: event.distinctId || distinctId,
+      properties: cleanProps
+    };
+  } catch {
+    // Fail closed if scrubbing or validation ever throws.
+    return null;
+  }
+}
+
+export function recordBreadcrumb(
+  stage: string,
+  outcome: 'ok' | 'failed' | 'cancelled' | 'info',
+  reason?: string
+): void {
+  if (!isConsentGranted()) {
+    return;
+  }
+  try {
+    const entry: ITelemetryBreadcrumb = {
+      stage,
+      outcome,
+      elapsedMs: Math.max(0, Date.now() - PROCESS_STARTED_AT)
+    };
+    if (reason) {
+      entry.reason = reason;
+    }
+    breadcrumbs.push(entry);
+    if (breadcrumbs.length > MAX_BREADCRUMBS) {
+      breadcrumbs.splice(0, breadcrumbs.length - MAX_BREADCRUMBS);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getBreadcrumbs(): ITelemetryBreadcrumb[] {
+  return breadcrumbs.slice();
+}
+
+export function registerWebContentsViewType(
+  webContents: object | undefined | null,
+  viewType: 'lab' | 'welcome' | 'dialog' | 'other'
+): void {
+  if (webContents && typeof webContents === 'object') {
+    webContentsViewTypes.set(webContents, viewType);
+  }
+}
+
+export function getWebContentsViewType(
+  webContents: object | undefined | null
+): 'lab' | 'welcome' | 'dialog' | 'other' {
+  if (webContents && typeof webContents === 'object') {
+    return webContentsViewTypes.get(webContents) || 'other';
+  }
+  return 'other';
+}
+
+function isPostHogError(reason: unknown): boolean {
+  if (!reason || typeof reason !== 'object') {
+    return false;
+  }
+  const name = (reason as { name?: unknown }).name;
+  return typeof name === 'string' && name.startsWith('PostHog');
+}
+
+/**
+ * Install process-level exception monitors once per process.
+ * Uses `uncaughtExceptionMonitor` so Electron's built-in uncaught-exception
+ * dialog and exit behavior are completely unchanged.
+ */
+export function installProcessExceptionHandlers(): void {
+  if (processHandlersInstalled) {
+    return;
+  }
+  processHandlersInstalled = true;
+
+  process.on(
+    'uncaughtExceptionMonitor',
+    (error: Error, origin: NodeJS.UncaughtExceptionOrigin) => {
+      try {
+        captureException(error, {
+          sourceEvent: 'uncaught_exception',
+          stage: 'main_process',
+          origin: origin || 'uncaughtException',
+          handled: false,
+          level: 'fatal'
+        });
+        void flushTelemetry(1500);
+      } catch {
+        // Never throw from uncaughtExceptionMonitor.
+      }
+    }
+  );
+
+  process.on('unhandledRejection', (reason: unknown) => {
+    try {
+      if (isPostHogError(reason)) {
+        return;
+      }
+      log.error('Unhandled promise rejection:', reason);
+      captureException(reason, {
+        sourceEvent: 'unhandled_rejection',
+        stage: 'main_process',
+        origin: 'unhandledRejection',
+        handled: false,
+        level: 'error'
+      });
+    } catch {
+      // Never throw from unhandledRejection handler.
+    }
+  });
+}
+
 /**
  * Initialize PostHog telemetry if the user has opted in.
- * Must be called early in app startup (before other imports that
- * might throw).
+ * Must be called early in app startup.
  */
 export function initTelemetry(): void {
-  const consent = userSettings.getValue(
-    SettingType.telemetryConsent
-  ) as TelemetryConsent;
-
-  if (consent !== TelemetryConsent.On) {
+  if (!isConsentGranted()) {
     log.info('Telemetry disabled: consent not granted');
     return;
   }
@@ -199,11 +574,19 @@ export function initTelemetry(): void {
   }
 
   distinctId = generateDistinctId();
+  clientGeneration += 1;
+  const generation = clientGeneration;
 
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { PostHog } = require('posthog-node');
   posthogClient = new PostHog(apiKey, {
     host,
-    enableExceptionAutocapture: true,
-    fetch: loggedPostHogFetch
+    enableExceptionAutocapture: false,
+    disableGeoip: true,
+    maxQueueSize: 200,
+    // eslint-disable-next-line camelcase
+    before_send: beforeSendTelemetryEvent,
+    fetch: createPostHogFetch(generation)
   });
   posthogClient.on('capture', (message: { event?: string }) => {
     log.info('Telemetry event queued', { event: message.event });
@@ -222,41 +605,186 @@ export function initTelemetry(): void {
 }
 
 /**
- * Capture an exception and send it to PostHog.
+ * Synchronize runtime telemetry state after consent changes.
+ * When turned off, immediately blocks any further transport (including already
+ * queued events), clears breadcrumbs, disables and retires the client.
  */
-export function captureException(error: Error): void {
-  if (
-    !posthogClient ||
-    userSettings.getValue(SettingType.telemetryConsent) !== TelemetryConsent.On
-  ) {
+export function applyTelemetryConsent(): void {
+  if (isConsentGranted()) {
+    initTelemetry();
+    captureAppStarted();
     return;
   }
 
-  const context = collectContext();
-  const properties: ICrashReport = {
-    $exception_message: error.message,
-    $exception_stack_trace_raw: error.stack,
-    $exception_type: error.name,
-    engineType: context.app.engineType,
-    cvmfsMode: context.app.cvmfsMode,
-    platform: context.app.platform,
-    arch: context.app.arch,
-    osRelease: context.app.osRelease,
-    electronVersion: context.app.electronVersion,
-    appVersion: context.app.appVersion,
-    logTail: context.logTail
-  };
+  clientGeneration += 1;
+  breadcrumbs.length = 0;
 
-  if (context.launchScript) {
-    properties.launchScript = context.launchScript;
+  const client = posthogClient;
+  posthogClient = null;
+  if (!client) {
+    return;
   }
 
-  const sanitized = sanitizeProperties(properties);
+  try {
+    if (typeof client.disable === 'function') {
+      void Promise.resolve(client.disable()).catch(() => undefined);
+    }
+    if (typeof client.shutdown === 'function') {
+      void Promise.resolve(client.shutdown(500)).catch(() => undefined);
+    }
+  } catch {
+    // Ignore errors retiring client on opt-out.
+  }
+}
 
-  posthogClient.capture({
-    distinctId,
-    event: '$exception',
-    properties: sanitized
+function captureEvent(
+  event: string,
+  properties: Record<string, any>,
+  contextOverrides?: { engineType?: string; cvmfsMode?: string }
+): void {
+  if (!posthogClient || !isConsentGranted() || inTelemetryCall) {
+    return;
+  }
+  const sent = eventCountsByName.get(event) || 0;
+  if (sent >= MAX_EVENTS_PER_NAME) {
+    return;
+  }
+
+  inTelemetryCall = true;
+  try {
+    const shared = collectSharedContext(contextOverrides);
+    posthogClient.capture({
+      distinctId,
+      event,
+      properties: {
+        ...shared,
+        ...properties
+      }
+    });
+    eventCountsByName.set(event, sent + 1);
+  } catch {
+    // Telemetry must never interrupt application flow.
+  } finally {
+    inTelemetryCall = false;
+  }
+}
+
+/**
+ * Capture an exception through PostHog's native Error Tracking pipeline.
+ * All exception values and stack frames are scrubbed in `before_send`.
+ */
+export function captureException(
+  error: unknown,
+  options: ICaptureExceptionOptions = {}
+): void {
+  if (!posthogClient || !isConsentGranted() || inTelemetryCall) {
+    return;
+  }
+  if (totalExceptionsSent >= MAX_EXCEPTIONS_PER_RUN) {
+    return;
+  }
+  if (error && typeof error === 'object') {
+    if (capturedErrors.has(error)) {
+      return;
+    }
+    capturedErrors.add(error);
+  }
+
+  const safeErr = toSafeError(error);
+  const fingerprint =
+    options.fingerprint ||
+    `${options.sourceEvent || 'exception'}:${options.stage || 'unknown'}:${
+      options.failureReason || safeErrorType(safeErr)
+    }`;
+
+  const fpCount = exceptionCountsByFingerprint.get(fingerprint) || 0;
+  if (fpCount >= MAX_EXCEPTIONS_PER_FINGERPRINT) {
+    return;
+  }
+
+  inTelemetryCall = true;
+  try {
+    const shared = collectSharedContext({
+      engineType: options.engineType,
+      cvmfsMode: options.cvmfsMode
+    });
+    const extraProps: Record<string, any> = {
+      ...shared,
+      sourceEvent: options.sourceEvent,
+      stage: options.stage,
+      failureReason: options.failureReason,
+      origin: options.origin,
+      miniAppId: options.miniAppId,
+      breadcrumbs: getBreadcrumbs(),
+      $exception_level: options.level || 'error',
+      $exception_fingerprint: fingerprint,
+      _telemetryHandled: options.handled !== false
+    };
+
+    if (typeof posthogClient.captureException === 'function') {
+      posthogClient.captureException(safeErr, distinctId, extraProps);
+    } else {
+      posthogClient.capture({
+        distinctId,
+        event: '$exception',
+        properties: {
+          ...extraProps,
+          $exception_list: [
+            {
+              type: safeErr.name || 'Error',
+              value: safeErr.message || '',
+              mechanism: {
+                type: 'generic',
+                handled: options.handled !== false
+              }
+            }
+          ]
+        }
+      });
+    }
+
+    totalExceptionsSent += 1;
+    exceptionCountsByFingerprint.set(fingerprint, fpCount + 1);
+  } catch {
+    // Telemetry must never interrupt application flow.
+  } finally {
+    inTelemetryCall = false;
+  }
+}
+
+/** Record application launch once per opted-in primary process. */
+export function captureAppStarted(): void {
+  if (appStartedEmitted || !posthogClient || !isConsentGranted()) {
+    return;
+  }
+  appStartedEmitted = true;
+  let startupMode = 'unknown';
+  try {
+    startupMode = String(
+      userSettings.getValue(SettingType.startupMode) || 'unknown'
+    );
+  } catch {
+    startupMode = 'unknown';
+  }
+  recordBreadcrumb('app_started', 'ok');
+  captureEvent('app_started', { startupMode });
+}
+
+/** Record a fatal error during application initialization. */
+export function captureAppStartupFailed(stage: string, error: unknown): void {
+  recordBreadcrumb(stage, 'failed', 'initialization_failed');
+  captureEvent('app_startup_failed', {
+    stage,
+    failureReason: 'initialization_failed',
+    errorType: safeErrorType(error),
+    errorCode: getNetworkErrorCode(error)
+  });
+  captureException(error, {
+    sourceEvent: 'app_startup_failed',
+    stage,
+    failureReason: 'initialization_failed',
+    handled: false,
+    level: 'fatal'
   });
 }
 
@@ -267,79 +795,393 @@ export function captureMiniAppSelection(
 ): void {
   if (
     !posthogClient ||
-    userSettings.getValue(SettingType.telemetryConsent) !==
-      TelemetryConsent.On ||
+    !isConsentGranted() ||
     !miniAppId ||
     !/^[a-z0-9-]{1,64}$/.test(miniAppId)
   ) {
     return;
   }
-
-  posthogClient.capture({
-    distinctId,
-    event: 'mini_app_selected',
-    properties: { miniAppId, launchType }
-  });
+  recordBreadcrumb('mini_app_selected', 'info', launchType);
+  captureEvent('mini_app_selected', { miniAppId, launchType });
 }
 
-/** Record the outcome of a local startup without file, path, or error details. */
+/** Record the outcome of a local session startup with structured failure diagnostics. */
 export function captureLocalSessionStartup(
   engineType: string,
-  failedSessionStartup: boolean
+  failedSessionStartup: boolean,
+  details?: ILocalSessionStartupDetails
 ): void {
-  if (
-    !posthogClient ||
-    userSettings.getValue(SettingType.telemetryConsent) !== TelemetryConsent.On
-  ) {
+  if (!posthogClient || !isConsentGranted()) {
     return;
   }
 
-  try {
-    posthogClient.capture({
-      distinctId,
-      event: 'local_session_started',
-      properties: {
-        engineType,
-        operatingSystem: process.platform,
-        failedSessionStartup
-      }
-    });
-  } catch {
-    // A telemetry failure must not interrupt local session startup.
+  const props: Record<string, any> = {
+    engineType,
+    operatingSystem: process.platform,
+    failedSessionStartup
+  };
+
+  if (details?.miniAppId && /^[a-z0-9-]{1,64}$/.test(details.miniAppId)) {
+    props.miniAppId = details.miniAppId;
   }
+  if (typeof details?.durationMs === 'number') {
+    props.durationMs = details.durationMs;
+  }
+  if (typeof details?.diagnostics?.imagePulled === 'boolean') {
+    props.imagePulled = details.diagnostics.imagePulled;
+  }
+
+  if (failedSessionStartup) {
+    const classification = classifyLaunchFailure(
+      details?.error,
+      details?.diagnostics
+    );
+    props.failureStage = classification.stage;
+    props.failureReason = classification.failureReason;
+    props.errorType = classification.errorType;
+
+    const errCode = getNetworkErrorCode(details?.error);
+    if (errCode) {
+      props.errorCode = errCode;
+    }
+    if (typeof details?.diagnostics?.exitCode === 'number') {
+      props.exitCode = details.diagnostics.exitCode;
+    }
+    if (typeof details?.diagnostics?.signal === 'string') {
+      props.signal = details.diagnostics.signal;
+    }
+    if (typeof details?.diagnostics?.timedOut === 'boolean') {
+      props.timedOut = details.diagnostics.timedOut;
+    }
+    if (typeof details?.diagnostics?.launcherExitedEarly === 'boolean') {
+      props.launcherExitedEarly = details.diagnostics.launcherExitedEarly;
+    }
+
+    recordBreadcrumb(
+      classification.stage,
+      'failed',
+      classification.failureReason
+    );
+    captureEvent('local_session_started', props, {
+      engineType,
+      cvmfsMode: details?.cvmfsMode
+    });
+
+    if (classification.shouldCaptureException && details?.error) {
+      captureException(details.error, {
+        sourceEvent: 'local_session_started',
+        stage: classification.stage,
+        failureReason: classification.failureReason,
+        miniAppId: details.miniAppId,
+        engineType,
+        cvmfsMode: details.cvmfsMode,
+        fingerprint: `local_session:${classification.stage}:${classification.failureReason}`
+      });
+    }
+    return;
+  }
+
+  recordBreadcrumb('local_session_started', 'ok');
+  captureEvent('local_session_started', props, {
+    engineType,
+    cvmfsMode: details?.cvmfsMode
+  });
+}
+
+export function captureLocalSessionCancelled(
+  stage: LaunchStage,
+  durationMs: number,
+  launcherExitedEarly: boolean,
+  engineType?: string
+): void {
+  recordBreadcrumb(stage, 'cancelled');
+  captureEvent(
+    'local_session_cancelled',
+    { stage, durationMs, launcherExitedEarly },
+    { engineType }
+  );
+}
+
+export function captureLocalSessionBlocked(
+  reason: 'tinyrange_needs_card' | 'path_missing' | 'path_not_mounted'
+): void {
+  recordBreadcrumb('session_prepare', 'failed', reason);
+  captureEvent('local_session_blocked', { reason });
+}
+
+export function captureLocalLauncherExited(details: {
+  engineType: EngineType | string;
+  cvmfsMode?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  uptimeMs: number;
+  restartCount: number;
+  willRestart: boolean;
+}): void {
+  recordBreadcrumb('server_runtime', 'failed', 'launcher_exited');
+  captureEvent(
+    'local_launcher_exited',
+    {
+      exitCode:
+        typeof details.exitCode === 'number' ? details.exitCode : undefined,
+      signal: details.signal || undefined,
+      uptimeMs: details.uptimeMs,
+      restartCount: details.restartCount,
+      willRestart: details.willRestart
+    },
+    { engineType: details.engineType, cvmfsMode: details.cvmfsMode }
+  );
+}
+
+export function captureLocalServerRestarted(details: {
+  engineType: EngineType | string;
+  cvmfsMode?: string;
+  restartCount: number;
+  success: boolean;
+  durationMs: number;
+  error?: unknown;
+}): void {
+  let failureReason: LaunchFailureReason | undefined;
+  if (!details.success && details.error) {
+    failureReason = classifyLaunchFailure(details.error, {
+      stage: 'container_start'
+    }).failureReason;
+  }
+  recordBreadcrumb(
+    'server_restart',
+    details.success ? 'ok' : 'failed',
+    failureReason
+  );
+  captureEvent(
+    'local_server_restarted',
+    {
+      restartCount: details.restartCount,
+      success: details.success,
+      durationMs: details.durationMs,
+      failureReason
+    },
+    { engineType: details.engineType, cvmfsMode: details.cvmfsMode }
+  );
 }
 
 /** Record a remote session opening without its URL or token. */
 export function captureRemoteSessionStarted(persistSessionData: boolean): void {
+  recordBreadcrumb('remote_session_started', 'ok');
+  captureEvent('remote_session_started', { persistSessionData });
+}
+
+export function captureSessionViewLoaded(
+  sessionType: 'local' | 'remote',
+  durationMs: number
+): void {
+  recordBreadcrumb('session_view_loaded', 'ok', sessionType);
+  captureEvent('session_view_loaded', { sessionType, durationMs });
+}
+
+export function captureSessionViewFailed(details: {
+  sessionType: 'local' | 'remote';
+  kind: 'load' | 'http' | 'invalid_url' | 'ui_ready_timeout';
+  errorCode?: number;
+  errorName?: string;
+  httpStatus?: number;
+}): void {
+  recordBreadcrumb('session_view_failed', 'failed', details.kind);
+  captureEvent('session_view_failed', details);
+}
+
+export function captureProcessGone(details: {
+  processType: string;
+  viewType: 'lab' | 'welcome' | 'dialog' | 'other';
+  reason: string;
+  exitCode: number;
+}): void {
+  recordBreadcrumb('process_gone', 'failed', details.reason);
+  captureEvent('app_process_gone', details);
+}
+
+const reportedUpdateFailures = new Set<string>();
+
+function classifyUpdateFailure(
+  error: unknown
+): { failureReason: string; errorCode?: string; httpStatus?: number } {
+  const errCode = getNetworkErrorCode(error);
+  const raw =
+    error instanceof Error
+      ? error.message || ''
+      : typeof error === 'string'
+      ? error
+      : '';
+  const lower = raw.toLowerCase();
+  const httpMatch =
+    /\bhttp\s+(\d{3})\b/i.exec(raw) || /\bstatus\s+(\d{3})\b/i.exec(raw);
+  const httpStatus = httpMatch ? Number(httpMatch[1]) : undefined;
+
+  if (httpStatus && httpStatus >= 400 && httpStatus < 600) {
+    return { failureReason: 'http_error', errorCode: errCode, httpStatus };
+  }
   if (
-    !posthogClient ||
-    userSettings.getValue(SettingType.telemetryConsent) !== TelemetryConsent.On
+    lower.includes('signature') ||
+    lower.includes('sha512') ||
+    lower.includes('checksum')
+  ) {
+    return {
+      failureReason: 'signature_verification_failed',
+      errorCode: errCode
+    };
+  }
+  if (
+    errCode ||
+    lower.includes('network') ||
+    lower.includes('enotfound') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnreset')
+  ) {
+    return { failureReason: 'network_error', errorCode: errCode };
+  }
+  if (
+    lower.includes('parse') ||
+    lower.includes('yaml') ||
+    lower.includes('manifest')
+  ) {
+    return { failureReason: 'invalid_manifest', errorCode: errCode };
+  }
+  if (lower.includes('enospc') || lower.includes('no space')) {
+    return { failureReason: 'disk_full', errorCode: errCode };
+  }
+  if (
+    lower.includes('eacces') ||
+    lower.includes('eperm') ||
+    lower.includes('permission')
+  ) {
+    return { failureReason: 'permission_denied', errorCode: errCode };
+  }
+  return { failureReason: 'unknown', errorCode: errCode };
+}
+
+export function captureUpdateFailed(details: {
+  stage: 'check' | 'download' | 'install' | 'teardown';
+  trigger: 'background' | 'interactive' | 'automatic';
+  canAutoUpdate: boolean;
+  error?: unknown;
+  failureReason?: string;
+}): void {
+  const classified = details.failureReason
+    ? { failureReason: details.failureReason }
+    : classifyUpdateFailure(details.error);
+  const dedupKey = `${details.stage}:${classified.failureReason}`;
+  if (
+    details.trigger === 'background' &&
+    reportedUpdateFailures.has(dedupKey)
   ) {
     return;
   }
-
-  posthogClient.capture({
-    distinctId,
-    event: 'remote_session_started',
-    properties: { persistSessionData }
+  reportedUpdateFailures.add(dedupKey);
+  recordBreadcrumb(
+    `update_${details.stage}`,
+    'failed',
+    classified.failureReason
+  );
+  captureEvent('app_update_failed', {
+    stage: details.stage,
+    trigger: details.trigger,
+    failureReason: classified.failureReason,
+    errorCode: classified.errorCode,
+    httpStatus: classified.httpStatus,
+    canAutoUpdate: details.canAutoUpdate
   });
 }
 
+export function captureTeardownFailed(
+  scope: 'server' | 'session' | 'window' | 'application',
+  error: unknown,
+  durationMs?: number
+): void {
+  const raw =
+    error instanceof Error
+      ? error.message || ''
+      : typeof error === 'string'
+      ? error
+      : '';
+  const lower = raw.toLowerCase();
+  const failureReason = lower.includes('could not be removed')
+    ? 'container_removal_failed'
+    : lower.includes('could not be stopped')
+    ? 'launcher_stop_failed'
+    : lower.includes('session')
+    ? 'session_clear_failed'
+    : 'dispose_failed';
+
+  recordBreadcrumb(`teardown_${scope}`, 'failed', failureReason);
+  captureEvent('session_teardown_failed', {
+    scope,
+    failureReason,
+    durationMs
+  });
+}
+
+export function captureShutdownTimeout(): void {
+  recordBreadcrumb('app_shutdown', 'failed', 'shutdown_timeout');
+  captureEvent('app_shutdown_timeout', {});
+}
+
 /**
- * Flush pending PostHog events before the process exits.
- * Returns a promise that resolves when flush completes or times out.
+ * Flush pending PostHog events without retiring the client.
+ * Useful before update install handoff so install errors can still be reported.
  */
-export async function closeTelemetry(timeoutMs = 2000): Promise<void> {
-  if (!posthogClient) {
+export async function flushTelemetry(timeoutMs = 2000): Promise<void> {
+  const client = posthogClient;
+  if (!client || !isConsentGranted()) {
     return;
   }
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    if (typeof client.flush === 'function') {
+      await Promise.race([
+        Promise.resolve(client.flush()).catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs);
+          if (typeof timer.unref === 'function') {
+            timer.unref();
+          }
+        })
+      ]);
+    }
+  } catch {
+    // Ignore flush failures.
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Flush pending PostHog events and retire the client before the process exits.
+ * Safe to call multiple times.
+ */
+export async function closeTelemetry(timeoutMs = 2000): Promise<void> {
+  const client = posthogClient;
+  posthogClient = null;
+  if (!client) {
+    return;
+  }
+  let timer: NodeJS.Timeout | null = null;
   try {
     await Promise.race([
-      posthogClient.shutdown(),
-      new Promise<void>(resolve => setTimeout(resolve, timeoutMs))
+      Promise.resolve(client.shutdown(timeoutMs)).catch(() => undefined),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        if (typeof timer.unref === 'function') {
+          timer.unref();
+        }
+      })
     ]);
   } catch {
-    // PostHog may not be initialized; ignore
+    // PostHog may reject shutdown with a timeout string; ignore.
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -393,54 +1235,7 @@ export function buildScrubList(): string[] {
 }
 
 /**
- * Scrub a single string of sensitive data.
- * Exported for testing.
- */
-export function scrubString(
-  input: string | undefined,
-  sensitiveStrings: string[]
-): string | undefined {
-  if (!input) {
-    return input;
-  }
-
-  let result = input;
-
-  // Replace sensitive path strings with placeholders
-  for (const sensitive of sensitiveStrings) {
-    if (sensitive) {
-      result = result.split(sensitive).join('~');
-    }
-  }
-
-  // Strip server tokens (jlab:srvr:...)
-  result = result.replace(
-    new RegExp(escapeRegExp(SERVER_TOKEN_PREFIX) + '[a-zA-Z0-9_-]+', 'g'),
-    '<token>'
-  );
-
-  // Strip ServerApp.token='...' from launch args
-  result = result.replace(
-    /--ServerApp\.token='[^']*'/g,
-    "--ServerApp.token='<token>'"
-  );
-
-  // Strip env var values in KEY=VALUE patterns (keep key)
-  // This catches -e KEY=value in Docker commands
-  result = result.replace(
-    /-e\s+(\w+)=("[^"]*"|'[^']*'|\S+)/g,
-    '-e $1=<redacted>'
-  );
-
-  return result;
-}
-
-/**
  * Sanitize a flat properties object before it leaves the machine.
- * Removes home directory paths, server tokens, env var values,
- * storage/working directory paths, and ServerApp.token values.
- *
- * Pure function (given a stable scrub list) for testability.
  * Exported for testing.
  */
 export function sanitizeProperties(
@@ -448,79 +1243,32 @@ export function sanitizeProperties(
   scrubList?: string[]
 ): ICrashReport {
   const sensitiveStrings = scrubList ?? buildScrubList();
-  const result: ICrashReport = {};
-
-  for (const key of Object.keys(properties)) {
-    if (typeof properties[key] === 'string') {
-      result[key] = scrubString(properties[key], sensitiveStrings);
-    } else {
-      result[key] = properties[key];
-    }
-  }
-
-  return result;
+  return sanitizePropertiesPure(properties, sensitiveStrings, {
+    sensitiveStrings,
+    envValues: getConfiguredEnvValues(),
+    platform: process.platform
+  });
 }
 
 /**
- * Collect context to attach to crash reports.
+ * Collect lightweight application context for crash reports.
  * Exported for testing.
  */
 export function collectContext(): {
   app: Record<string, string>;
-  logTail: string;
-  launchScript?: string;
+  breadcrumbs: ITelemetryBreadcrumb[];
 } {
-  const engineType = userSettings.getValue(SettingType.engineType) as string;
-  const cvmfsMode = userSettings.getValue(SettingType.cvmfsMode) as string;
-
-  const appContext: Record<string, string> = {
-    engineType,
-    cvmfsMode,
-    platform: process.platform,
-    arch: String(os.arch()),
-    osRelease: os.release(),
-    electronVersion: process.versions.electron || 'unknown',
-    appVersion: app.getVersion()
-  };
-
-  const logTail = readLogTail();
-
+  const shared = collectSharedContext();
   return {
-    app: appContext,
-    logTail
+    app: {
+      engineType: shared.engineType,
+      cvmfsMode: shared.cvmfsMode,
+      platform: shared.platform,
+      arch: shared.arch,
+      osRelease: shared.osRelease,
+      electronVersion: shared.electronVersion,
+      appVersion: shared.appVersion
+    },
+    breadcrumbs: getBreadcrumbs()
   };
-}
-
-/**
- * Read the last N lines of the main process log file.
- */
-function readLogTail(): string {
-  try {
-    const logPath = getLogFilePath('main');
-    if (!fs.existsSync(logPath)) {
-      // Try the rotated log file
-      const rotatedPath = logPath.replace('.log', '.old.log');
-      if (!fs.existsSync(rotatedPath)) {
-        return '';
-      }
-      return tailFile(rotatedPath, LOG_TAIL_LINES);
-    }
-    return tailFile(logPath, LOG_TAIL_LINES);
-  } catch {
-    return '';
-  }
-}
-
-function tailFile(filePath: string, lines: number): string {
-  try {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const allLines = content.split('\n');
-    return allLines.slice(-lines).join('\n');
-  } catch {
-    return '';
-  }
-}
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

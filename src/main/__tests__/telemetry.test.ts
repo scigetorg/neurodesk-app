@@ -2,7 +2,10 @@
 jest.mock('posthog-node', () => ({
   PostHog: jest.fn().mockImplementation(() => ({
     capture: jest.fn(),
+    captureException: jest.fn(),
     on: jest.fn(),
+    flush: jest.fn().mockResolvedValue(undefined),
+    disable: jest.fn().mockResolvedValue(undefined),
     shutdown: jest.fn().mockResolvedValue(undefined)
   }))
 }));
@@ -26,6 +29,8 @@ jest.mock('electron', () => ({
     },
     getVersion: () => '2.0.0',
     isPackaged: false,
+    isReady: () => true,
+    whenReady: () => Promise.resolve(),
     getAppPath: () => '/test/app'
   },
   nativeTheme: { shouldUseDarkColors: false },
@@ -60,7 +65,8 @@ jest.mock('../config/settings', () => {
           cvmfsMode: 'false',
           defaultWorkingDirectory: '/Users/testuser/mydata',
           neurodesktopStorageDirectory: '',
-          telemetryConsent: 'on'
+          telemetryConsent: 'on',
+          startupMode: 'welcome-page'
         };
         return values[key] ?? '';
       }),
@@ -70,7 +76,7 @@ jest.mock('../config/settings', () => {
   };
 });
 
-jest.mock('../app', () => ({
+jest.mock('../config/storagePath', () => ({
   getNeurodesktopStoragePath: () => '/Users/testuser/neurodesktop-storage'
 }));
 
@@ -138,7 +144,6 @@ describe('sanitizeProperties', () => {
 
     const result = sanitizeProperties(properties, scrubList);
     const msg = result.$exception_message;
-    // Home dir, storage dir, and working dir paths should all be scrubbed
     expect(msg).not.toContain('/Users/testuser');
     expect(msg).toContain('file');
     expect(msg).toContain('notebook.ipynb');
@@ -164,27 +169,38 @@ describe('scrubString', () => {
     expect(scrubString(undefined, scrubList)).toBeUndefined();
   });
 
-  it('scrubs sensitive paths', () => {
+  it('scrubs sensitive paths, Windows/UNC paths, URLs, emails, and IPs while keeping safe roots', () => {
     expect(scrubString('/Users/testuser/repos/file.ts', scrubList)).toBe(
       '~/repos/file.ts'
+    );
+    expect(
+      scrubString(
+        'Cannot read C:\\Users\\Alice\\My Study\\scan.nii or \\\\fileserver\\lab\\secret.dat'
+      )
+    ).toBe('Cannot read <path> or <path>');
+    expect(
+      scrubString(
+        'GET https://private-hub.uq.edu.au/user/alice/lab?token=xyz123 failed for alice@uq.edu.au from 10.20.30.40'
+      )
+    ).toBe('GET <url> failed for <email> from <ip>');
+    expect(
+      scrubString('Pull from https://ghcr.io/neurodesk/neurodesktop?token=abc')
+    ).toBe('Pull from https://ghcr.io/neurodesk/neurodesktop');
+    expect(scrubString('socket /var/run/docker.sock at 127.0.0.1')).toBe(
+      'socket /var/run/docker.sock at 127.0.0.1'
     );
   });
 });
 
 describe('collectContext', () => {
-  it('returns app context with expected fields', () => {
+  it('returns app context with expected fields and breadcrumbs (no raw log tail)', () => {
     const ctx = collectContext();
     expect(ctx.app).toBeDefined();
     expect(ctx.app.engineType).toBe('docker');
     expect(ctx.app.cvmfsMode).toBe('false');
     expect(ctx.app.platform).toBe(process.platform);
     expect(ctx.app.appVersion).toBe('2.0.0');
-    expect(ctx.logTail).toBeDefined();
-  });
-
-  it('returns empty log tail when log file does not exist', () => {
-    const ctx = collectContext();
-    expect(ctx.logTail).toBe('');
+    expect(Array.isArray(ctx.breadcrumbs)).toBe(true);
   });
 });
 
@@ -217,8 +233,8 @@ describe('buildScrubList', () => {
   });
 });
 
-describe('mini app selection telemetry', () => {
-  it('initializes from packaged build configuration without runtime environment variables', () => {
+describe('mini app selection and session telemetry', () => {
+  it('initializes from packaged build configuration with autocapture disabled, disableGeoip, and before_send', () => {
     const previousKey = process.env.POSTHOG_API_KEY;
     const previousHost = process.env.POSTHOG_HOST;
     delete process.env.POSTHOG_API_KEY;
@@ -244,7 +260,11 @@ describe('mini app selection telemetry', () => {
         telemetry.initTelemetry();
         expect(PostHog).toHaveBeenCalledWith('packaged-test-key', {
           host: 'https://posthog.example',
-          enableExceptionAutocapture: true,
+          enableExceptionAutocapture: false,
+          disableGeoip: true,
+          maxQueueSize: 200,
+          // eslint-disable-next-line camelcase
+          before_send: expect.any(Function),
           fetch: expect.any(Function)
         });
         expect(log.info).toHaveBeenCalledWith('Telemetry configuration', {
@@ -398,12 +418,11 @@ describe('mini app selection telemetry', () => {
     }
   });
 
-  it('sends only the selected app and launch type when consent is on', () => {
+  it('sends only valid mini app selections with shared context when consent is on', () => {
     const previousKey = process.env.POSTHOG_API_KEY;
     const previousHost = process.env.POSTHOG_HOST;
     process.env.POSTHOG_API_KEY = 'test-key';
     process.env.POSTHOG_HOST = 'https://posthog.example';
-    const onSpy = jest.spyOn(process, 'on').mockImplementation(() => process);
 
     try {
       jest.isolateModules(() => {
@@ -421,7 +440,12 @@ describe('mini app selection telemetry', () => {
         expect(client.capture).toHaveBeenCalledWith({
           distinctId: expect.any(String),
           event: 'mini_app_selected',
-          properties: { miniAppId: 'neurodesk', launchType: 'local' }
+          properties: expect.objectContaining({
+            miniAppId: 'neurodesk',
+            launchType: 'local',
+            appVersion: '2.0.0',
+            platform: process.platform
+          })
         });
 
         telemetry.captureMiniAppSelection('/Users/private', 'remote');
@@ -434,7 +458,6 @@ describe('mini app selection telemetry', () => {
         expect(client.capture).toHaveBeenCalledTimes(1);
       });
     } finally {
-      onSpy.mockRestore();
       if (previousKey === undefined) {
         delete process.env.POSTHOG_API_KEY;
       } else {
@@ -448,7 +471,7 @@ describe('mini app selection telemetry', () => {
     }
   });
 
-  it('records OS and failed startup status for local sessions', () => {
+  it('records OS, failed startup status, classified failure reason, and unexpected exceptions', () => {
     const previousKey = process.env.POSTHOG_API_KEY;
     const previousHost = process.env.POSTHOG_HOST;
     process.env.POSTHOG_API_KEY = 'test-key';
@@ -460,33 +483,69 @@ describe('mini app selection telemetry', () => {
         const { PostHog } = require('posthog-node');
         const { userSettings } = require('../config/settings');
         (userSettings.getValue as jest.Mock).mockImplementation((key: string) =>
-          key === 'telemetryConsent' ? 'on' : ''
+          key === 'telemetryConsent' ? 'on' : 'docker'
         );
         telemetry.initTelemetry();
         const client = (PostHog as jest.Mock).mock.results.slice(-1)[0].value;
         client.capture.mockClear();
+        client.captureException.mockClear();
 
-        telemetry.captureLocalSessionStartup('docker', false);
-        telemetry.captureLocalSessionStartup('docker', true);
+        telemetry.captureLocalSessionStartup('docker', false, {
+          miniAppId: 'neurodesk',
+          durationMs: 4200,
+          diagnostics: { imagePulled: false }
+        });
+        telemetry.captureLocalSessionStartup('docker', true, {
+          miniAppId: 'neurodesk',
+          durationMs: 1200,
+          diagnostics: { stage: 'engine_check', exitCode: 1 },
+          error: new Error('Cannot connect to the Docker daemon')
+        });
+        telemetry.captureLocalSessionStartup('docker', true, {
+          miniAppId: 'neurodesk',
+          durationMs: 9000,
+          diagnostics: { stage: 'container_start', exitCode: 125 },
+          error: new Error('unexpected container crash')
+        });
 
         expect(client.capture).toHaveBeenNthCalledWith(1, {
           distinctId: expect.any(String),
           event: 'local_session_started',
-          properties: {
+          properties: expect.objectContaining({
             engineType: 'docker',
             operatingSystem: process.platform,
-            failedSessionStartup: false
-          }
+            failedSessionStartup: false,
+            miniAppId: 'neurodesk',
+            durationMs: 4200,
+            imagePulled: false
+          })
         });
         expect(client.capture).toHaveBeenNthCalledWith(2, {
           distinctId: expect.any(String),
           event: 'local_session_started',
-          properties: {
+          properties: expect.objectContaining({
             engineType: 'docker',
             operatingSystem: process.platform,
-            failedSessionStartup: true
-          }
+            failedSessionStartup: true,
+            failureStage: 'engine_check',
+            failureReason: 'engine_not_running',
+            exitCode: 1
+          })
         });
+        // Expected user-environment error should NOT send $exception
+        // Unexpected container_start_failed SHOULD send $exception
+        expect(client.captureException).toHaveBeenCalledTimes(1);
+        expect(client.captureException).toHaveBeenCalledWith(
+          expect.any(Error),
+          expect.any(String),
+          expect.objectContaining({
+            sourceEvent: 'local_session_started',
+            stage: 'container_start',
+            failureReason: 'container_start_failed',
+            $exception_fingerprint:
+              'local_session:container_start:container_start_failed'
+          })
+        );
 
         client.capture.mockImplementationOnce(() => {
           throw new Error('PostHog unavailable');
