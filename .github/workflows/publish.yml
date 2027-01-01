@@ -675,7 +675,10 @@ jobs:
   upload-release-assets:
     name: Upload Release assets
     needs: [package-info, check-release, publish, windows-installer-test]
+    # !cancelled() replaces the implicit success(), which also covers indirect needs
+    # and is false on master because build-pr is always skipped there.
     if: >-
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       needs.package-info.result == 'success' &&
       needs.check-release.result == 'success' &&
@@ -849,7 +852,10 @@ jobs:
   verify-release-manifests:
     name: Verify Release manifests
     needs: [package-info, check-release, upload-release-assets]
+    # !cancelled() replaces the implicit success(), which also covers indirect needs
+    # and is false on master because build-pr is always skipped there.
     if: >-
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/master' &&
       needs.package-info.result == 'success' &&

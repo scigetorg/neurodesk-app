@@ -122,10 +122,39 @@ describe('Windows installer release gate', () => {
     expect(release.needs).toEqual(expect.arrayContaining(gates));
     expect(requirements(release)).toEqual(
       [
+        '!cancelled()',
         "github.event_name != 'pull_request'",
         "needs.check-release.outputs.release_exists == 'true'",
         ...gates.map(name => `needs.${name}.result == 'success'`)
       ].sort()
+    );
+  });
+
+  it('does not skip release jobs on master because build-pr is skipped there', () => {
+    const allNeeds = (name: string): string[] =>
+      ([] as string[])
+        .concat(jobs[name].needs || [])
+        .flatMap(need => [need, ...allNeeds(need)]);
+    const afterBuildPr = Object.keys(jobs).filter(name =>
+      allNeeds(name).includes('build-pr')
+    );
+    expect(afterBuildPr).toEqual(
+      expect.arrayContaining([
+        'windows-installer-test',
+        'upload-release-assets',
+        'verify-release-manifests'
+      ])
+    );
+    // Without a status function GitHub adds success(), which is false when any
+    // direct or indirect need was skipped.
+    for (const name of afterBuildPr) {
+      expect({ name, requirements: requirements(jobs[name]) }).toEqual({
+        name,
+        requirements: expect.arrayContaining(['!cancelled()'])
+      });
+    }
+    expect(requirements(jobs['verify-release-manifests'])).toContain(
+      "needs.upload-release-assets.result == 'success'"
     );
   });
 
