@@ -168,61 +168,85 @@ describe('Windows installer release gate', () => {
 
   describe.each([
     ['a pre-release', { draft: false, prerelease: true }, true],
+    [
+      'a pre-release tagged on another commit',
+      { draft: false, prerelease: true, sha: 'other' },
+      false
+    ],
     ['a draft', { draft: true, prerelease: false }, false],
     ['a draft pre-release', { draft: true, prerelease: true }, false],
     ['a stable release', { draft: false, prerelease: false }, false],
     ['no release', undefined, false]
-  ])('with %s for the version', (_name, state, eligible) => {
-    const releases = state ? [{ tag_name: 'v1.2.3', ...state }] : [];
-    const github = {
-      paginate: async () => releases,
-      rest: {
-        repos: {
-          listReleases: {},
-          // GitHub finds only published releases by tag.
-          getReleaseByTag: async ({ tag }: { tag: string }) => {
-            const data = releases.find(r => r.tag_name === tag && !r.draft);
-            if (!data) {
-              throw new Error('Not Found');
+  ] as [string, { draft: boolean; prerelease: boolean; sha?: string } | undefined, boolean][])(
+    'with %s for the version',
+    (_name, state, eligible) => {
+      const releases = state ? [{ tag_name: 'v1.2.3', ...state }] : [];
+      const github = {
+        paginate: async () => releases,
+        rest: {
+          repos: {
+            listReleases: {},
+            // GitHub finds only published releases by tag.
+            getReleaseByTag: async ({ tag }: { tag: string }) => {
+              const data = releases.find(r => r.tag_name === tag && !r.draft);
+              if (!data) {
+                throw new Error('Not Found');
+              }
+              return { data };
+            },
+            getCommit: async ({ ref }: { ref: string }) => {
+              expect(ref).toBe('tags/v1.2.3');
+              return { data: { sha: state?.sha || 'built' } };
             }
-            return { data };
           }
         }
+      };
+      const run = (step: IWorkflowStep, eventName = 'push') =>
+        new Function(
+          'github',
+          'context',
+          'process',
+          'core',
+          `return (async () => {${step.with!.script}})()`
+        )(
+          github,
+          { repo: { owner: 'owner', repo: 'repo' }, sha: 'built', eventName },
+          { env: { APP_VERSION: '1.2.3' } },
+          { notice: () => undefined }
+        );
+
+      it(`${
+        eligible ? 'starts' : 'does not start'
+      } a release build`, async () => {
+        expect(await run(jobs['check-release'].steps[0])).toBe(
+          String(eligible)
+        );
+      });
+
+      if (state?.sha) {
+        it('fails a manually started release build', async () => {
+          await expect(
+            run(jobs['check-release'].steps[0], 'workflow_dispatch')
+          ).rejects.toThrow('bump the version');
+        });
       }
-    };
-    const run = (step: IWorkflowStep) =>
-      new Function(
-        'github',
-        'context',
-        'process',
-        `return (async () => {${step.with!.script}})()`
-      )(
-        github,
-        { repo: { owner: 'owner', repo: 'repo' } },
-        { env: { APP_VERSION: '1.2.3' } }
-      );
 
-    it(`${
-      eligible ? 'starts' : 'does not start'
-    } a release build`, async () => {
-      expect(await run(jobs['check-release'].steps[0])).toBe(String(eligible));
-    });
-
-    it(`${
-      eligible ? 'replaces' : 'does not replace'
-    } assets after the build`, async () => {
-      const recheck = release.steps.find(s =>
-        s.uses?.startsWith('actions/github-script@')
-      )!;
-      expect(release.steps.indexOf(recheck)).toBe(
-        release.steps.indexOf(uploads[0]) - 1
-      );
-      const result = run(recheck);
-      await (eligible
-        ? expect(result).resolves.toBeUndefined()
-        : expect(result).rejects.toThrow());
-    });
-  });
+      it(`${
+        eligible ? 'replaces' : 'does not replace'
+      } assets after the build`, async () => {
+        const recheck = release.steps.find(s =>
+          s.uses?.startsWith('actions/github-script@')
+        )!;
+        expect(release.steps.indexOf(recheck)).toBe(
+          release.steps.indexOf(uploads[0]) - 1
+        );
+        const result = run(recheck);
+        await (eligible
+          ? expect(result).resolves.toBeUndefined()
+          : expect(result).rejects.toThrow());
+      });
+    }
+  );
 
   it('maps each build artifact to the download name used by existing clients', () => {
     const pkg = JSON.parse(
