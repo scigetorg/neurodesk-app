@@ -48,7 +48,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm install --global yarn --prefer-offline
+          command -v yarn >/dev/null 2>&1 || npm install --global yarn --prefer-offline
           yarn install --frozen-lockfile
 
       - name: Run tests
@@ -74,7 +74,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm install --global yarn --prefer-offline
+          command -v yarn >/dev/null 2>&1 || npm install --global yarn --prefer-offline
           yarn install --frozen-lockfile
 
       - name: Run tests

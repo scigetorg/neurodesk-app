@@ -9,6 +9,7 @@ on:
       - 'LICENSE'
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -44,7 +45,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm install --global yarn --prefer-offline
+          command -v yarn >/dev/null 2>&1 || npm install --global yarn --prefer-offline
           yarn install --frozen-lockfile
 
       - name: Check Lint & Prettier
@@ -142,7 +143,7 @@ jobs:
 
   build-pr:
     needs: [lint, package-info]
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     timeout-minutes: 30
     permissions:
       contents: read
@@ -174,7 +175,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm install --global yarn --prefer-offline
+          command -v yarn >/dev/null 2>&1 || npm install --global yarn --prefer-offline
           yarn install --frozen-lockfile
 
       - name: Cache Linux packaging tool archives
@@ -222,7 +223,7 @@ jobs:
           path: |
             dist/ScigetApp.deb
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload Fedora x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -232,7 +233,7 @@ jobs:
           path: |
             dist/ScigetApp.rpm
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload Debian arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -242,7 +243,7 @@ jobs:
           path: |
             dist/ScigetApp.deb
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload Fedora arm64 Installer
         if: matrix.cfg.platform == 'linux-arm64'
@@ -252,7 +253,7 @@ jobs:
           path: |
             dist/ScigetApp.rpm
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload macOS x64 Installer
         if: matrix.cfg.platform == 'mac'
@@ -262,7 +263,7 @@ jobs:
           path: |
             dist/ScigetApp-x64.dmg
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload macOS arm64 Installer
         if: matrix.cfg.platform == 'mac'
@@ -272,7 +273,7 @@ jobs:
           path: |
             dist/ScigetApp-arm64.dmg
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: Upload Windows Installer
         if: matrix.cfg.platform == 'win'
@@ -282,7 +283,7 @@ jobs:
           path: |
             dist/ScigetApp-Setup.exe
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
   publish:
     needs: [lint, package-info, check-release]
@@ -320,7 +321,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          npm install --global yarn --prefer-offline
+          command -v yarn >/dev/null 2>&1 || npm install --global yarn --prefer-offline
           yarn install --frozen-lockfile
 
       - name: Cache Linux packaging tool archives
