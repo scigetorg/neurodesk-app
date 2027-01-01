@@ -140,6 +140,28 @@ describe('telemetry at the analytics client boundary', () => {
     expect(JSON.stringify(report)).not.toContain('private');
   });
 
+  it('keeps the failure stage without revealing a secret split by the message size limit', () => {
+    const { userSettings, SettingType, telemetry, PostHog } = fixture;
+    userSettings.setValue(SettingType.serverEnvVars, {
+      STUDY: 'private-credential'
+    });
+    telemetry.initTelemetry();
+    // Redacting the long flag makes the following text visible in the
+    // exception summary. The input limit falls in the middle of STUDY.
+    const value =
+      'docker run -e DATA='.padEnd(8184, 'x') + ' private-credential';
+    const event = PostHog.mock.calls[0][1].before_send({
+      event: '$exception',
+      properties: {
+        stage: 'container_start',
+        ['$exception_list']: [{ type: 'Error', value }]
+      }
+    });
+    expect(event.properties.stage).toBe('container_start');
+    expect(event.properties.$exception_list[0].type).toBe('Error');
+    expect(JSON.stringify(event)).not.toContain('private');
+  });
+
   it('keeps public registry and local engine details while removing private network locations', () => {
     const { userSettings, SettingType, telemetry } = fixture;
     userSettings.setValue(SettingType.defaultWorkingDirectory, '/');

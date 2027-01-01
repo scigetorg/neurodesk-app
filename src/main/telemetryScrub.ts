@@ -113,10 +113,13 @@ export function scrubString(
     return input;
   }
 
-  let result =
-    input.length > MAX_SCRUB_TEXT_LENGTH
-      ? input.slice(0, MAX_SCRUB_TEXT_LENGTH)
-      : input;
+  // Slicing before scrubbing can leave part of a path or credential that
+  // no longer matches the configured value. Keep the work bounded by
+  // omitting only this field's text when it is too long to inspect.
+  if (input.length > MAX_SCRUB_TEXT_LENGTH) {
+    return '<redacted>';
+  }
+  let result = input;
 
   const platform = options.platform ?? process.platform;
   const caseInsensitive = platform === 'win32' || platform === 'darwin';
