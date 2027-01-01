@@ -122,11 +122,106 @@ describe('Windows installer release gate', () => {
     expect(release.needs).toEqual(expect.arrayContaining(gates));
     expect(requirements(release)).toEqual(
       [
+        '!cancelled()',
         "github.event_name != 'pull_request'",
         "needs.check-release.outputs.release_exists == 'true'",
         ...gates.map(name => `needs.${name}.result == 'success'`)
       ].sort()
     );
+  });
+
+  it('does not skip release jobs on master because build-pr is skipped there', () => {
+    const allNeeds = (name: string): string[] =>
+      ([] as string[])
+        .concat(jobs[name].needs || [])
+        .flatMap(need => [need, ...allNeeds(need)]);
+    const afterBuildPr = Object.keys(jobs).filter(name =>
+      allNeeds(name).includes('build-pr')
+    );
+    expect(afterBuildPr).toEqual(
+      expect.arrayContaining([
+        'windows-installer-test',
+        'upload-release-assets',
+        'verify-release-manifests'
+      ])
+    );
+    // Without a status function GitHub adds success(), which is false when any
+    // direct or indirect need was skipped.
+    for (const name of afterBuildPr) {
+      expect({ name, requirements: requirements(jobs[name]) }).toEqual({
+        name,
+        requirements: expect.arrayContaining(['!cancelled()'])
+      });
+    }
+    expect(requirements(jobs['verify-release-manifests'])).toEqual(
+      [
+        '!cancelled()',
+        "github.event_name != 'pull_request'",
+        "github.ref == 'refs/heads/master'",
+        "needs.package-info.result == 'success'",
+        "needs.check-release.result == 'success'",
+        "needs.check-release.outputs.release_exists == 'true'",
+        "needs.upload-release-assets.result == 'success'"
+      ].sort()
+    );
+  });
+
+  describe.each([
+    ['a pre-release', { draft: false, prerelease: true }, true],
+    ['a draft', { draft: true, prerelease: false }, false],
+    ['a draft pre-release', { draft: true, prerelease: true }, false],
+    ['a stable release', { draft: false, prerelease: false }, false],
+    ['no release', undefined, false]
+  ])('with %s for the version', (_name, state, eligible) => {
+    const releases = state ? [{ tag_name: 'v1.2.3', ...state }] : [];
+    const github = {
+      paginate: async () => releases,
+      rest: {
+        repos: {
+          listReleases: {},
+          // GitHub finds only published releases by tag.
+          getReleaseByTag: async ({ tag }: { tag: string }) => {
+            const data = releases.find(r => r.tag_name === tag && !r.draft);
+            if (!data) {
+              throw new Error('Not Found');
+            }
+            return { data };
+          }
+        }
+      }
+    };
+    const run = (step: IWorkflowStep) =>
+      new Function(
+        'github',
+        'context',
+        'process',
+        `return (async () => {${step.with!.script}})()`
+      )(
+        github,
+        { repo: { owner: 'owner', repo: 'repo' } },
+        { env: { APP_VERSION: '1.2.3' } }
+      );
+
+    it(`${
+      eligible ? 'starts' : 'does not start'
+    } a release build`, async () => {
+      expect(await run(jobs['check-release'].steps[0])).toBe(String(eligible));
+    });
+
+    it(`${
+      eligible ? 'replaces' : 'does not replace'
+    } assets after the build`, async () => {
+      const recheck = release.steps.find(s =>
+        s.uses?.startsWith('actions/github-script@')
+      )!;
+      expect(release.steps.indexOf(recheck)).toBe(
+        release.steps.indexOf(uploads[0]) - 1
+      );
+      const result = run(recheck);
+      await (eligible
+        ? expect(result).resolves.toBeUndefined()
+        : expect(result).rejects.toThrow());
+    });
   });
 
   it('maps each build artifact to the download name used by existing clients', () => {

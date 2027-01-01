@@ -119,7 +119,8 @@ jobs:
       release_exists: ${{ steps.release-exists.outputs.result }}
     steps:
       # No checkout or repo code executes under contents: write.
-      # contents: write is required by GitHub's listReleases API to include draft releases.
+      # Only a published pre-release counts. The upload action cannot find a draft by
+      # tag and would create a public release instead.
       - name: 'Find Release with tag v${{ needs.package-info.outputs.version }}'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         id: release-exists
@@ -134,7 +135,7 @@ jobs:
             })
             const tagName = `v${process.env.APP_VERSION}`
             const releaseWithTag = releases.find(
-              release => release.tag_name === tagName && (release.draft || release.prerelease)
+              release => release.tag_name === tagName && release.prerelease && !release.draft
             )
             return releaseWithTag ? 'true' : 'false'
           result-encoding: string
@@ -675,7 +676,10 @@ jobs:
   upload-release-assets:
     name: Upload Release assets
     needs: [package-info, check-release, publish, windows-installer-test]
+    # !cancelled() replaces the implicit success(), which also covers indirect needs
+    # and is false on master because build-pr is always skipped there.
     if: >-
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       needs.package-info.result == 'success' &&
       needs.check-release.result == 'success' &&
@@ -719,6 +723,23 @@ jobs:
               raise SystemExit(f'Missing or empty release artifacts: {missing}')
           print(f'Verified {len(required)} release artifacts.')
           PY
+
+      - name: Check that the release is still a pre-release
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          APP_VERSION: ${{ needs.package-info.outputs.version }}
+        with:
+          script: |
+            // It may have been published as stable or removed during the build.
+            const tag = `v${process.env.APP_VERSION}`;
+            const { data: release } = await github.rest.repos.getReleaseByTag({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag
+            });
+            if (!release.prerelease || release.draft) {
+              throw new Error(`${tag} is no longer a pre-release. Not replacing its assets.`);
+            }
 
       - name: Upload Debian Installer x64 as Release asset
         uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
@@ -849,7 +870,10 @@ jobs:
   verify-release-manifests:
     name: Verify Release manifests
     needs: [package-info, check-release, upload-release-assets]
+    # !cancelled() replaces the implicit success(), which also covers indirect needs
+    # and is false on master because build-pr is always skipped there.
     if: >-
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/master' &&
       needs.package-info.result == 'success' &&
@@ -875,9 +899,9 @@ jobs:
               repo,
               per_page: 100
             });
-            const release = releases.find(r => r.tag_name === tag && (r.draft || r.prerelease));
+            const release = releases.find(r => r.tag_name === tag && r.prerelease && !r.draft);
             if (!release) {
-              core.setFailed(`Expected draft/prerelease for ${tag} was not found.`);
+              core.setFailed(`Expected pre-release for ${tag} was not found.`);
               return;
             }
             const assetNames = new Set(release.assets.map(a => a.name));
