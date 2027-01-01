@@ -1,8 +1,18 @@
 import { EventEmitter } from 'events';
-import { parseHTML } from 'linkedom';
 import * as vm from 'vm';
 import * as electron from './electron';
 import { resetUiProtocolForTests, resolveUiRequest } from '../main/protocol';
+
+// Load linkedom through Node's unpatched module loader so Node's native
+// require(esm) handles its ESM-only dependencies (css-select, htmlparser2,
+// domutils) instead of Jest's CJS-only runtime.
+const { parseHTML } = (process as typeof process & {
+  getBuiltinModule: (id: 'module') => typeof import('module');
+})
+  .getBuiltinModule('module')
+  .createRequire(__filename)('linkedom') as {
+  parseHTML: (html: string) => { document: Document; Event: typeof Event };
+};
 
 /** Run a view's inline scripts and its actual preload, with in-memory Electron IPC. */
 export function createRenderer(loadPreload: () => void) {
