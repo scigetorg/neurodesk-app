@@ -195,10 +195,23 @@ jobs:
           fi
 
       - name: Create Application Installer for Test
+        if: matrix.cfg.platform != 'win'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false # never sign untrusted PR builds
         run: |
           yarn dist:${{ matrix.cfg.platform }}
+
+      # Same command as the unsigned Windows release build in the publish job, so
+      # that a broken release command fails in the PR and not on master.
+      - name: Create Windows Application Installer for Test
+        if: matrix.cfg.platform == 'win'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false # never sign untrusted PR builds
+        run: |
+          yarn build
+          DEBUG=electron-builder node node_modules/electron-builder/cli.js --win --publish never \
+            --config.win.signExecutable=false \
+            --config.win.verifyUpdateCodeSignature=false
 
       - name: Upload Debian x64 Installer
         if: matrix.cfg.platform == 'linux-64'
@@ -278,6 +291,7 @@ jobs:
     permissions:
       contents: read
     strategy:
+      fail-fast: false # show which platform is broken instead of cancelling the rest
       matrix:
         cfg:
           - { platform: linux-64, platform_name: Linux x64, os: ubuntu-latest, tinyrange_os: linux-amd64 }
@@ -383,13 +397,15 @@ jobs:
             exit 1
           fi
           yarn build
+          # Call the CLI through node: npx on Windows runs the Yarn v1 .cmd shim with
+          # a wrong base directory and fails with MODULE_NOT_FOUND.
           if [[ "$SIGNPATH_ENABLED" == "true" ]]; then
-            DEBUG=electron-builder npx electron-builder --win --publish never \
+            DEBUG=electron-builder node node_modules/electron-builder/cli.js --win --publish never \
               --config.win.signExecutable=false \
               --config.win.verifyUpdateCodeSignature=true \
               --config.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"
           else
-            DEBUG=electron-builder npx electron-builder --win --publish never \
+            DEBUG=electron-builder node node_modules/electron-builder/cli.js --win --publish never \
               --config.win.signExecutable=false \
               --config.win.verifyUpdateCodeSignature=false
           fi
