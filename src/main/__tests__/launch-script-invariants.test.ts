@@ -1,77 +1,37 @@
 import { execFileSync } from 'child_process';
+import * as path from 'path';
 import { ContainerConfigParser } from '../config/containerConfigParser';
 import { EngineType } from '../config/settings';
-import * as fs from 'fs';
 import { generateLaunchScript, ILaunchScriptParams } from '../server';
-import * as os from 'os';
-import * as path from 'path';
 
-/**
- * Structural invariants for the generated launch script.
- *
- * These tests do not assert on specific flags — launch-script.test.ts does
- * that. They assert on properties that must hold no matter which flags a
- * future fix adds, so that a change made for one engine/platform cannot
- * silently break another. They run against the real baseContainerConfig.yml,
- * so a bad edit to the config fails here too. The failure modes they guard:
- *
- *   1. A flag added in the wrong position (e.g. after the image name, where
- *      docker treats it as a container argument rather than a run flag).
- *   2. A template left unresolved by ContainerConfigParser.
- *   3. A string edit that breaks shell/batch syntax — today the only thing
- *      that catches that is a full container launch in e2e.
- */
-
-const TAG = '2024-01-01';
-
-const baseConfigPath = path.join(
-  __dirname,
-  '../config/baseContainerConfig.yml'
+const platforms = ['linux', 'darwin', 'win32'];
+const engines = [EngineType.Docker, EngineType.Podman, EngineType.TinyRange];
+const matrix = platforms.flatMap(platform =>
+  engines.map(engineType => ({ platform, engineType }))
 );
-const containerConfigPath = path.join(
-  __dirname,
-  '../../../container_installer/neurodesk.yml'
-);
+const tag = '2024-01-01';
+const image = `docker.io/vnmd/neurodesktop:${tag}`;
 
-interface ITestOverrides extends Partial<Omit<ILaunchScriptParams, 'parser'>> {
-  tag?: string;
-}
-
-function baseParams(overrides: ITestOverrides = {}): ILaunchScriptParams {
-  const { tag = TAG, ...rest } = overrides;
-  const platform = rest.platform || 'linux';
-  return {
-    parser: new ContainerConfigParser(baseConfigPath, containerConfigPath, tag),
+function launch(options: Partial<ILaunchScriptParams>) {
+  return generateLaunchScript({
+    parser: new ContainerConfigParser(
+      path.join(__dirname, '../config/baseContainerConfig.yml'),
+      path.join(__dirname, '../../../container_installer/neurodesk.yml'),
+      tag
+    ),
     engineType: EngineType.Docker,
-    port: 8888,
+    port: 9999,
     tokenDirectory: '/tmp/sciget_appX',
-    platform,
+    platform: 'linux',
     cvmfsMode: 'false',
-    osVersion: '2404',
+    osVersion: options.platform === 'linux' ? '2404' : '',
     tinyrangePath: '/usr/local/bin/tinyrange',
     storageDirectory:
-      platform === 'win32'
+      options.platform === 'win32'
         ? 'C:\\neurodesktop-storage'
         : '/home/tester/neurodesktop-storage',
-    additionalDirectory: '',
-    isNfsAdditionalDirectory: false,
-    overrideDefaultServerArgs: false,
-    ...rest
-  };
-}
-
-const IMAGE = `docker.io/vnmd/neurodesktop:${TAG}`;
-
-const PLATFORMS = ['linux', 'darwin', 'win32'];
-const ENGINES = [EngineType.Docker, EngineType.Podman, EngineType.TinyRange];
-
-/** Every (platform, engine) pair, with and without a /data mount. */
-const MATRIX: Array<[string, EngineType, string]> = [];
-for (const platform of PLATFORMS) {
-  for (const engineType of ENGINES) {
-    MATRIX.push([platform, engineType, '']);
-    MATRIX.push([platform, engineType, '/tmp']);
-  }
+    ...options
+  });
 }
 
 const hasBash = (() => {
@@ -83,365 +43,198 @@ const hasBash = (() => {
   }
 })();
 
-describe('launch script invariants', () => {
-  // ── Argument ordering ──
-  //
-  // Docker and Podman parse everything after the image name as the container
-  // command. A run flag added below `launchArgs.push(resolvedImageName)` in
-  // server.ts is therefore not applied to the container — it is silently
-  // handed to the entrypoint instead.
+describe.each(matrix)('$platform / $engineType', ({ platform, engineType }) => {
+  const tiny = engineType === EngineType.TinyRange;
+  const windows = platform === 'win32';
+  const podman = engineType === EngineType.Podman;
 
-  describe('run flags precede the image name (Docker/Podman)', () => {
-    // Flags that must never appear after the image reference.
-    const RUN_FLAGS = [
-      ' -e ',
-      ' -v ',
-      ' -p ',
-      ' --name ',
-      ' --mount ',
-      ' --add-host',
-      ' --network ',
-      ' --privileged',
-      ' --shm-size',
-      ' --cgroups=',
-      ' --user=',
-      ' --mac-address',
-      ' --security-opt',
-      ' --tmpfs '
-    ];
-
-    const cases: Array<[string, EngineType]> = [];
-    for (const platform of PLATFORMS) {
-      cases.push([platform, EngineType.Docker]);
-      cases.push([platform, EngineType.Podman]);
-    }
-
-    it.each(cases)('%s / %s', (platform, engineType) => {
-      const script = generateLaunchScript(
-        baseParams({
-          platform,
-          engineType,
-          additionalDirectory: '/tmp',
-          // High enough to pull in the conditional apparmor flag, which used
-          // to be appended after the image name.
-          osVersion: '2404'
-        })
-      );
-      const image = IMAGE;
-
-      const runLines = script
-        .split('\n')
-        .filter(line =>
-          line.includes(
-            engineType === EngineType.Podman
-              ? 'podman run --cgroups=disabled -d --rm'
-              : 'docker run -d --rm'
-          )
-        );
-      expect(runLines.length).toBeGreaterThan(0);
-
-      for (const line of runLines) {
-        const imageIdx = line.indexOf(image);
-        expect(imageIdx).toBeGreaterThan(-1);
-        const afterImage = line.slice(imageIdx + image.length);
-        for (const flag of RUN_FLAGS) {
-          expect(afterImage).not.toContain(flag);
-        }
-      }
+  // The script can launch from an existing image or after a pull. A flag
+  // present only in one branch, or only in the chown command, is insufficient.
+  let commands: string[];
+  beforeAll(() => {
+    const script = launch({
+      platform,
+      engineType,
+      additionalDirectory: '/scratch'
     });
+    commands = script
+      .split('\n')
+      .filter(line =>
+        tiny
+          ? line.includes(' login ')
+          : line.includes(`${engineType} run -`) &&
+            !line.includes('--entrypoint chown')
+      );
+    expect(commands.length).toBeGreaterThan(0);
   });
 
-  // ── Template resolution ──
-
-  describe('no unresolved templates or undefined values', () => {
-    it.each(MATRIX)(
-      '%s / %s / additionalDirectory=%s',
-      (platform, engineType, additionalDirectory) => {
-        const script = generateLaunchScript(
-          baseParams({ platform, engineType, additionalDirectory })
+  it('passes the run flags and image in the positions required by the engine', () => {
+    for (const command of commands) {
+      const parts = command.split(image);
+      expect(parts).toHaveLength(2);
+      const [beforeImage, afterImage] = parts;
+      if (tiny) {
+        expect(beforeImage).toContain('login --buildDir ');
+        expect(beforeImage).toMatch(/--oci $/);
+        expect(afterImage).toContain('--forward 9999 ');
+        expect(afterImage).toContain('-m //lib/qemu:user');
+        expect(afterImage).toContain('--mount-rw "/scratch":/data');
+        expect(afterImage).toContain(
+          '--volume neurodeskHome,20480,/home,persist'
         );
-        // Any {template} the parser failed to substitute. Legitimate braces
-        // that must not trip this: Go's {{.Field}} format strings (stripped
-        // first), shell ${VAR} expansions (excluded by the lookbehind) and
-        // `find -exec {} +` (excluded by requiring a word character).
-        const templates = script.replace(/\{\{[^}]*\}\}/g, '');
-        expect(templates).not.toMatch(/(?<!\$)\{\w[\w.]*\}/);
-        expect(script).not.toContain('undefined');
-        expect(script).not.toContain('NaN');
-        expect(script).not.toContain('[object Object]');
+        expect(afterImage).toContain('--auto-scale');
+        expect(afterImage).toContain(
+          '--mount /tmp/sciget_appX:/run/sciget-token'
+        );
+        expect(afterImage).toContain(
+          '-E "read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN;'
+        );
+        expect(afterImage).toContain(
+          '--FileContentsManager.delete_to_trash=False"'
+        );
+        expect(command).not.toMatch(/--tmpfs|--add-host|OLLAMA_HOST/);
+      } else {
+        // Docker and Podman pass everything after the image to start.sh.
+        expect(afterImage).toMatch(/^ start\.sh jupyter lab /);
+        expect(afterImage).not.toMatch(
+          / (?:-[evp]|--(?:name|mount|volume|add-host|network|privileged|shm-size|cgroups|user|mac-address|security-opt|tmpfs|label))(?=[ =])/
+        );
+        expect(beforeImage).toContain('-d --rm ');
+        expect(beforeImage).toContain('--shm-size=1gb ');
+        expect(beforeImage).toContain('--privileged ');
+        expect(beforeImage).toContain('--user=root ');
+        expect(beforeImage).toContain('-p 127.0.0.1:9999:8888 ');
+        expect(beforeImage).toContain('--volume "/scratch":/data ');
+        expect(beforeImage).toContain('-e JUPYTER_TOKEN ');
+        expect(beforeImage).toContain(
+          '-e OLLAMA_HOST="http://host.docker.internal:11434"'
+        );
+        expect(beforeImage).toContain(
+          windows
+            ? '--add-host=host.docker.internal:!HOST_GATEWAY_IP!'
+            : '--add-host=host.docker.internal:${HOST_GATEWAY_IP}'
+        );
+        if (podman) {
+          expect(beforeImage).toContain('--cgroups=disabled ');
+          expect(beforeImage).toContain('-v neurodesk-home:/home/jovyan ');
+          expect(beforeImage).toContain(
+            '--tmpfs /etc/munge:mode=0700,notmpcopyup '
+          );
+        } else {
+          expect(beforeImage).toContain(
+            '--mount source=neurodesk-home,target=/home/jovyan '
+          );
+          expect(beforeImage).toContain('--tmpfs /etc/munge:mode=0700 ');
+          if (platform === 'linux')
+            expect(beforeImage).toContain('--security-opt apparmor=scigetapp ');
+        }
       }
-    );
+    }
+  });
 
-    it('does not emit undefined when optional params are omitted', () => {
-      // storageDirectory, additionalDirectory, isNfsAdditionalDirectory and
-      // overrideDefaultServerArgs are optional — each must have a default.
-      for (const engineType of ENGINES) {
-        const script = generateLaunchScript({
-          parser: new ContainerConfigParser(
-            baseConfigPath,
-            containerConfigPath,
-            TAG
-          ),
-          engineType,
-          port: 8888,
-          platform: 'linux',
-          cvmfsMode: 'false',
-          osVersion: '2404',
-          tinyrangePath: '/usr/local/bin/tinyrange'
-        });
-        expect(script).not.toContain('undefined');
-        // TinyRange has no --name flag; only Docker/Podman name the container.
-        if (engineType !== EngineType.TinyRange) {
-          expect(script).toContain(
-            `--name neurodeskapp-${
-              process.getuid?.() ?? os.userInfo().username
-            }`
+  it('starts Jupyter on the port reachable through the engine without a token in argv', () => {
+    for (const command of commands) {
+      expect(command).not.toContain('--ServerApp.token');
+      expect(command).toContain("start.sh jupyter lab --ServerApp.password=''");
+      expect(command).toContain('--no-browser');
+      expect(command).toContain('--expose-app-in-browser');
+      expect(command).toContain(
+        tiny ? '--ServerApp.port=9999' : '--ServerApp.port=8888'
+      );
+      expect(command).toContain('--LabApp.quit_button=False');
+      expect(command).toContain(
+        '--NotebookIntelligence.github_access_token=remember'
+      );
+    }
+  });
+
+  it('sets each shared environment variable exactly once with the desktop user IDs', () => {
+    for (const command of commands) {
+      // A stale second -e can silently override the intended value.
+      const env = command.match(/-e [A-Z_]+=\S+/g) || [];
+      for (const setting of [
+        `NEURODESKTOP_VERSION=${tag}`,
+        'CVMFS_DISABLE=false',
+        'GRANT_SUDO=yes',
+        'NEURODESKTOP_CVMFS_STARTUP_MODE=eager',
+        'NEURODESK_STORAGE_MOUNT=neurodesktop-storage'
+      ]) {
+        const key = setting.split('=')[0];
+        expect(env.filter(arg => arg.startsWith(`-e ${key}=`))).toEqual([
+          `-e ${setting}`
+        ]);
+      }
+      if (!windows) {
+        expect(command).toContain('-e NB_UID="$(id -u)" -e NB_GID="$(id -g)"');
+      } else if (tiny) {
+        expect(command).not.toMatch(/NB_UID|NB_GID/);
+      } else {
+        expect(command).toContain('-e NB_UID=1000 -e NB_GID=1000');
+      }
+    }
+  });
+
+  it.each(['', '/project with spaces'])(
+    'resolves the templates and produces valid shell syntax with directory "%s"',
+    additionalDirectory => {
+      const script = launch({
+        platform,
+        engineType,
+        additionalDirectory,
+        cvmfsMode: 'true',
+        ...(additionalDirectory ? {} : { storageDirectory: undefined })
+      });
+      // Exclude Go's {{.Field}} formatting and shell ${VAR} expansions.
+      const templates = script.replace(/\{\{[^}]*\}\}/g, '');
+      expect(templates).not.toMatch(
+        /(?<!\$)\{\w[\w.]*\}|undefined|NaN|\[object Object\]/
+      );
+      expect(script).toContain('-e CVMFS_DISABLE=true ');
+      if (additionalDirectory) {
+        expect(script).toContain('"/project with spaces":/data');
+      } else {
+        expect(script).not.toContain(':/data');
+      }
+
+      if (windows) {
+        expect(script).not.toMatch(/\$\(|&>|\[\[/);
+        const expansion = script.search(/![A-Z_]+!/);
+        if (expansion >= 0) {
+          expect(script.slice(0, expansion)).toMatch(
+            /setlocal enabledelayedexpansion/i
           );
         }
+      } else if (hasBash) {
+        execFileSync('bash', ['-n'], { input: script });
       }
-    });
-
-    it('names the container consistently across --name and the lifecycle commands', () => {
-      const name = `neurodeskapp-${
-        process.getuid?.() ?? os.userInfo().username
-      }`;
-      for (const engineType of [EngineType.Docker, EngineType.Podman]) {
-        const script = generateLaunchScript(baseParams({ engineType }));
-        expect(script).toContain(`--name ${name}`);
-        expect(script).toContain(`${engineType} logs -f ${name}`);
-      }
-    });
-
-    it('pulls and inspects the version the container actually runs', () => {
-      // The image version can be overridden in the UI; every reference to it
-      // in the script must come from the same source.
-      const script = generateLaunchScript(baseParams({ tag: '2025-03-09' }));
-      expect(script).toContain('docker.io/vnmd/neurodesktop:2025-03-09');
-      expect(script).toContain('-e NEURODESKTOP_VERSION=2025-03-09');
-      expect(script).not.toContain(`neurodesktop:${TAG}`);
-    });
-
-    it('does not double up the registry host in the pull command', () => {
-      const script = generateLaunchScript(baseParams());
-      expect(script).toContain(`docker pull ${IMAGE}`);
-      expect(script).not.toContain('docker.io/docker.io/');
-    });
-
-    it('hands over the token and the port for every engine', () => {
-      for (const engineType of ENGINES) {
-        const script = generateLaunchScript(
-          baseParams({ engineType, port: 9999 })
-        );
-        expect(script).toContain(
-          engineType === EngineType.TinyRange
-            ? 'read JUPYTER_TOKEN < /run/sciget-token/token; export JUPYTER_TOKEN;'
-            : '-e JUPYTER_TOKEN '
-        );
-        expect(script).not.toContain('--ServerApp.token');
-        // Docker/Podman publish 9999 on the host and keep 8888 inside the
-        // container; TinyRange forwards and serves on the same port.
-        expect(script).toContain(
-          engineType === EngineType.TinyRange
-            ? '--ServerApp.port=9999'
-            : '--ServerApp.port=8888'
-        );
-      }
-    });
-
-    it.each(PLATFORMS)(
-      'mounts a fresh private /etc/munge tmpfs for Docker and Podman on %s',
-      platform => {
-        const dockerScript = generateLaunchScript(
-          baseParams({ platform, engineType: EngineType.Docker })
-        );
-        expect(dockerScript).toContain('--tmpfs /etc/munge:mode=0700 ');
-        expect(dockerScript).not.toContain('notmpcopyup');
-
-        const podmanScript = generateLaunchScript(
-          baseParams({ platform, engineType: EngineType.Podman })
-        );
-        expect(podmanScript).toContain(
-          '--tmpfs /etc/munge:mode=0700,notmpcopyup '
-        );
-
-        const tinyrangeScript = generateLaunchScript(
-          baseParams({ platform, engineType: EngineType.TinyRange })
-        );
-        expect(tinyrangeScript).not.toContain('--tmpfs');
-      }
-    );
-  });
-
-  // ── Cross-engine env parity ──
-
-  // ── Network identity on shared hosts ──
-  //
-  // Containers that share a MAC (or a fixed IP) on one bridge leave all but
-  // one unreachable, so on a shared host the MAC must be per user.
-  describe('shared host never emits the legacy MAC or a static IP', () => {
-    const cases: Array<[string, EngineType]> = [];
-    for (const platform of PLATFORMS) {
-      cases.push([platform, EngineType.Docker]);
-      cases.push([platform, EngineType.Podman]);
     }
+  );
+});
 
-    it.each(cases)('%s / %s', (platform, engineType) => {
-      const script = generateLaunchScript(
-        baseParams({ platform, engineType, sharedHost: true })
-      );
+describe('shared hosts', () => {
+  it.each(matrix.filter(row => row.engineType !== EngineType.TinyRange))(
+    '$platform / $engineType avoids the legacy MAC and leaves IP assignment to the engine',
+    options => {
+      const script = launch({ ...options, sharedHost: true });
       expect(script).toMatch(
         /(--mac-address=|bridge:mac=)([0-9a-f]{2}:){5}[0-9a-f]{2}/
       );
       expect(script).not.toContain('88:75:56:ef:3e:d6');
       expect(script).not.toMatch(/bridge:ip=/);
-    });
-  });
-
-  describe('environment variables', () => {
-    // The image needs these regardless of engine. Docker/Podman emit them
-    // before the image name, TinyRange after it, but both build from the same
-    // containerEnvArgs list in server.ts — this is the test that keeps that
-    // single source of truth honest. A new common variable belongs here.
-    const ALL_ENGINES_ENV = [
-      `NEURODESKTOP_VERSION=${TAG}`,
-      'CVMFS_DISABLE=false',
-      'GRANT_SUDO=yes',
-      'NEURODESKTOP_CVMFS_STARTUP_MODE=eager'
-    ];
-
-    it.each(ALL_ENGINES_ENV)('-e %s is set for every engine', name => {
-      for (const engineType of ENGINES) {
-        expect(generateLaunchScript(baseParams({ engineType }))).toContain(
-          `-e ${name}`
-        );
-      }
-    });
-
-    it('sets CVMFS_DISABLE=true for every engine in Download mode', () => {
-      for (const engineType of ENGINES) {
-        expect(
-          generateLaunchScript(baseParams({ engineType, cvmfsMode: 'true' }))
-        ).toContain('-e CVMFS_DISABLE=true');
-      }
-    });
-
-    it('declares each common variable exactly once per command', () => {
-      // The two call sites used to be hand-duplicated; a partial dedup that
-      // leaves a stale copy behind shows up as a repeated -e on one command.
-      // Counting per line rather than per script, because Docker/Podman
-      // repeat the whole run command in each branch of the image-exists check.
-      for (const engineType of ENGINES) {
-        const script = generateLaunchScript(baseParams({ engineType }));
-        for (const name of ALL_ENGINES_ENV) {
-          const key = `-e ${name.split('=')[0]}=`;
-          const lines = script.split('\n').filter(l => l.includes(key));
-          expect(lines.length).toBeGreaterThan(0);
-          for (const line of lines) {
-            expect(line.split(key).length - 1).toBe(1);
-          }
-        }
-      }
-    });
-
-    // Docker/Podman-only: OLLAMA_HOST is meaningless without the
-    // --add-host=host.docker.internal mapping, which TinyRange does not have.
-    it('sets OLLAMA_HOST for Docker/Podman only', () => {
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.Docker }))
-      ).toContain('OLLAMA_HOST');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.Podman }))
-      ).toContain('OLLAMA_HOST');
-      expect(
-        generateLaunchScript(baseParams({ engineType: EngineType.TinyRange }))
-      ).not.toContain('OLLAMA_HOST');
-    });
-
-    it.each(Object.values(EngineType))(
-      'gives the desktop user the IDs of the host user (%s)',
-      engineType => {
-        expect(generateLaunchScript(baseParams({ engineType }))).toContain(
-          '-e NB_UID="$(id -u)" -e NB_GID="$(id -g)"'
-        );
-      }
-    );
-  });
-
-  // ── Syntax validation ──
-
-  const unixMatrix = MATRIX.filter(([platform]) => platform !== 'win32');
-
-  (hasBash ? describe : describe.skip)('shell syntax (bash -n)', () => {
-    let tmpDir: string;
-
-    beforeAll(() => {
-      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neurodesk-launch-'));
-    });
-
-    afterAll(() => {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    });
-
-    it.each(unixMatrix)(
-      '%s / %s / additionalDirectory=%s parses',
-      (platform, engineType, additionalDirectory) => {
-        const script = generateLaunchScript(
-          baseParams({ platform, engineType, additionalDirectory })
-        );
-        const file = path.join(
-          tmpDir,
-          `${platform}-${engineType}-${additionalDirectory ? 'wd' : 'nowd'}.sh`
-        );
-        fs.writeFileSync(file, script);
-        expect(() => execFileSync('bash', ['-n', file])).not.toThrow();
-      }
-    );
-
-    it('parses with NFS pre-check and overridden server args', () => {
-      for (const variant of [
-        {
-          isNfsAdditionalDirectory: true,
-          additionalDirectory: '/mnt/nfs-share'
-        },
-        { overrideDefaultServerArgs: true },
-        { cvmfsMode: 'true' },
-        { osVersion: '2204' }
-      ]) {
-        const script = generateLaunchScript(baseParams(variant));
-        const file = path.join(tmpDir, `variant-${Object.keys(variant)[0]}.sh`);
-        fs.writeFileSync(file, script);
-        expect(() => execFileSync('bash', ['-n', file])).not.toThrow();
-      }
-    });
-  });
-
-  describe('batch syntax (Windows)', () => {
-    const winMatrix = MATRIX.filter(([platform]) => platform === 'win32');
-
-    it.each(winMatrix)(
-      '%s / %s / additionalDirectory=%s contains no bash-isms',
-      (platform, engineType, additionalDirectory) => {
-        const script = generateLaunchScript(
-          baseParams({ platform, engineType, additionalDirectory })
-        );
-        // cmd.exe has no command substitution, no `&>` redirect and no `[[`.
-        expect(script).not.toContain('$(');
-        expect(script).not.toContain('&>');
-        expect(script).not.toContain('[[');
-      }
-    );
-
-    it.each(winMatrix)(
-      '%s / %s / additionalDirectory=%s enables delayed expansion when it uses !VAR!',
-      (platform, engineType, additionalDirectory) => {
-        const script = generateLaunchScript(
-          baseParams({ platform, engineType, additionalDirectory })
-        );
-        if (/![A-Z_]+!/.test(script)) {
-          // `!VAR!` expands to the literal text without this.
-          expect(script).toContain('setlocal enabledelayedexpansion');
-        }
-      }
-    );
-  });
+    }
+  );
 });
+
+it.each(engines)(
+  'keeps a complete %s launch command when overriding the server arguments',
+  engineType => {
+    const script = launch({ engineType, overrideDefaultServerArgs: true });
+    expect(script).not.toMatch(
+      /start\.sh|--ServerApp\.|--FileContentsManager\.| -E "/
+    );
+    expect(script).toContain(
+      engineType === EngineType.TinyRange ? `--oci ${image}` : `${image})`
+    );
+    if (hasBash) execFileSync('bash', ['-n'], { input: script });
+  }
+);

@@ -1724,27 +1724,26 @@ export class JupyterServer {
               process.platform,
               this._info.engine
             ),
-            ...scriptEnv
+            ...scriptEnv,
+            SCIGET_LAUNCH_SCRIPT: launchScriptPath
           },
           timeout: 500000000,
           // Its own process group, so that all of it can be stopped.
           detached: !isWin
         };
 
-        // console.debug(
-        //   `Server launch parameters:\n  [script]: ${launchScriptPath}\n  [options]: ${JSON.stringify(
-        //     execOptions
-        //   )}`
-        // );
-
-        // Not execFile: it kills the script once its output exceeds a limit,
-        // which a long download with live progress would reach.
         this._launchDiagnostics.stage =
           this._info.engine === EngineType.TinyRange
             ? 'container_start'
             : 'engine_check';
+        // A temporary folder may contain spaces or shell metacharacters.
+        // Let the shell expand the path once, as a single quoted word.
+        const command = isWin
+          ? '"%SCIGET_LAUNCH_SCRIPT%"'
+          : '"$SCIGET_LAUNCH_SCRIPT"';
+        // Stream progress so long downloads cannot exceed execFile's buffer.
         try {
-          this._nbServer = spawn(launchScriptPath, [], execOptions);
+          this._nbServer = spawn(command, [], execOptions);
         } catch (error) {
           removeLaunchFile(launchScriptPath);
           removeLaunchFile(this._tokenPath);

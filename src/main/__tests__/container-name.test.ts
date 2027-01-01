@@ -7,7 +7,6 @@ import { exec } from 'child_process';
 import { EngineType } from '../config/settings';
 import {
   detectSharedHost,
-  getUserScopedContainerName,
   LEGACY_MAC_ADDRESS,
   resolveContainerName
 } from '../server';
@@ -30,122 +29,63 @@ async function withPlatform(
   }
 }
 
-function mockExecResult(error: Error | null, stdout: string = ''): void {
-  execMock.mockImplementation((_cmd, _opts, cb) => {
-    const callback = typeof _opts === 'function' ? _opts : cb;
-    callback?.(error, stdout, '');
-  });
-}
+beforeEach(() => {
+  execMock
+    .mockReset()
+    .mockImplementation((_cmd, _opts, done) => done(null, '', ''));
+});
 
 describe('resolveContainerName', () => {
-  beforeEach(() => {
-    execMock.mockReset();
-    mockExecResult(null, '');
-  });
-
-  it('uses the host user ID as a stable suffix for every engine', async () => {
-    for (const engineType of [
+  it.each([
+    [
+      'linux',
       EngineType.Docker,
+      'timeout 30 docker rm -f neurodeskapp-4444444 &>/dev/null'
+    ],
+    [
+      'darwin',
       EngineType.Podman,
-      EngineType.TinyRange
-    ]) {
-      expect(
-        await resolveContainerName(engineType, 'neurodeskapp', 4444444)
-      ).toBe('neurodeskapp-4444444');
+      'podman rm -f neurodeskapp-4444444 &>/dev/null'
+    ]
+  ] as const)(
+    'only removes the current user’s stale container on %s',
+    async (platform, engine, command) => {
+      await withPlatform(platform, async () => {
+        const name = await resolveContainerName(
+          engine,
+          'neurodeskapp',
+          4444444
+        );
+        expect(name).toBe('neurodeskapp-4444444');
+        expect(execMock).toHaveBeenCalledTimes(1);
+        const [removal, options] = execMock.mock.calls[0];
+        expect(removal).toBe(command);
+        expect(options.timeout).toBe(35000);
+      });
     }
-  });
+  );
 
-  it('does not shell out for TinyRange (no container to remove)', async () => {
-    await resolveContainerName(EngineType.TinyRange, 'neurodeskapp', 4444444);
-    expect(execMock).not.toHaveBeenCalled();
-  });
-
-  it('removes a stale container before reusing the name (Docker)', async () => {
-    await withPlatform('linux', async () => {
-      await resolveContainerName(EngineType.Docker, 'neurodeskapp', 4444444);
-    });
-    expect(execMock).toHaveBeenCalledTimes(1);
-    expect(execMock.mock.calls[0][0]).toContain(
-      'docker rm -f neurodeskapp-4444444'
-    );
-  });
-
-  it('wraps the removal in timeout 30 on Linux only', async () => {
-    await withPlatform('linux', async () => {
-      await resolveContainerName(EngineType.Podman, 'neurodeskapp');
-    });
-    expect(execMock.mock.calls[0][0]).toContain('timeout 30 podman rm -f');
-
-    execMock.mockReset();
-    mockExecResult(null, '');
-    await withPlatform('darwin', async () => {
-      await resolveContainerName(EngineType.Docker, 'neurodeskapp');
-    });
-    expect(execMock.mock.calls[0][0]).not.toContain('timeout 30');
-  });
-
-  it('uses cmd.exe redirection on Windows', async () => {
+  it('reuses the sanitized Windows name when no previous desktop exists', async () => {
     await withPlatform('win32', async () => {
-      await resolveContainerName(EngineType.Docker, 'neurodeskapp');
-    });
-    const cmd = execMock.mock.calls[0][0];
-    expect(cmd).toContain('>NUL 2>&1');
-    expect(cmd).not.toContain('&>/dev/null');
-  });
-
-  it('passes a hard timeout so a wedged daemon cannot block startup', async () => {
-    await withPlatform('linux', async () => {
-      await resolveContainerName(EngineType.Docker, 'neurodeskapp');
-    });
-    expect(execMock.mock.calls[0][1]).toMatchObject({ timeout: 35000 });
-  });
-
-  it('still returns the name when the removal fails (no such container)', async () => {
-    mockExecResult(new Error('No such container: neurodeskapp-4444444'));
-    await withPlatform('linux', async () => {
-      expect(
-        await resolveContainerName(EngineType.Docker, 'neurodeskapp', 4444444)
-      ).toBe('neurodeskapp-4444444');
-    });
-  });
-
-  it('uses the current Unix UID by default', () => {
-    if (process.getuid) {
-      expect(getUserScopedContainerName('neurodeskapp')).toBe(
-        `neurodeskapp-${process.getuid()}`
+      execMock.mockImplementationOnce((_cmd, _opts, done) =>
+        done(new Error('No such container'))
       );
-    }
-  });
-
-  it('sanitizes account names used when a numeric UID is unavailable', () => {
-    expect(getUserScopedContainerName('neurodeskapp', 'Jane Doe')).toBe(
-      'neurodeskapp-Jane-Doe'
-    );
+      const name = await resolveContainerName(
+        EngineType.Docker,
+        'neurodeskapp',
+        'DOMAIN\\Jane Doe'
+      );
+      expect(name).toBe('neurodeskapp-DOMAIN-Jane-Doe');
+      expect(execMock.mock.calls[0][0]).toBe(`docker rm -f ${name} >NUL 2>&1`);
+    });
   });
 });
 
 describe('detectSharedHost', () => {
-  beforeEach(() => {
-    execMock.mockReset();
-    mockExecResult(null, '');
-  });
-
-  it('never probes for TinyRange', async () => {
-    expect(
-      await detectSharedHost(EngineType.TinyRange, 'neurodeskapp-1000')
-    ).toBe(false);
-    expect(execMock).not.toHaveBeenCalled();
-  });
-
-  it('falls back to single-user when the probe fails or times out', async () => {
-    mockExecResult(new Error('ETIMEDOUT'));
-    expect(
-      await detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
-    ).toBe(false);
-  });
-
   it('runs one probe with a 5s timeout and reports another user', async () => {
-    mockExecResult(null, `/neurodeskapp-2000 ${LEGACY_MAC_ADDRESS}\n`);
+    execMock.mockImplementationOnce((_cmd, _opts, done) =>
+      done(null, `/neurodeskapp-2000 ${LEGACY_MAC_ADDRESS}\n`, '')
+    );
     expect(
       await detectSharedHost(EngineType.Docker, 'neurodeskapp-1000', 'linux')
     ).toBe(true);

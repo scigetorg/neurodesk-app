@@ -3,181 +3,134 @@ jest.mock('child_process', () => ({
   execFile: jest.fn()
 }));
 
-import { execFile } from 'child_process';
+import * as os from 'os';
 import { EngineType } from '../config/settings';
-import { JupyterServer } from '../server';
+import { DesktopRunningError, JupyterServer } from '../server';
 
-const execFileMock = execFile as jest.Mock;
+const { execFile: run } = jest.requireMock<{ execFile: jest.Mock }>(
+  'child_process'
+);
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
+// Stand in for a running launcher. The script tests exercise real process
+// groups, but cannot safely force a PID to be reused or taskkill to fail.
+function runningServer(engine: EngineType, launcher = {}) {
+  const server = new JupyterServer(
+    {
+      workingDirectory: os.tmpdir(),
+      containerConfigName: 'neurodesk'
+    },
+    null
+  );
+  server.info.engine = engine;
+  server.info.containerName = 'neurodeskapp';
+  Object.assign(server, {
+    _launch: { label: 'this-launch' },
+    _nbServer: launcher
+  });
+  return server;
+}
 
 describe('JupyterServer.stop', () => {
-  beforeEach(() => {
-    execFileMock.mockReset();
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform);
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    run.mockReset();
   });
 
-  it('waits for container removal without requesting shutdown over HTTP', async () => {
-    let finishRemoval: (error: Error | null) => void;
-    execFileMock.mockImplementation((_command, _options, callback) => {
-      finishRemoval = callback;
-    });
+  it('makes concurrent callers wait for a single removal', async () => {
+    const server = runningServer(EngineType.Docker);
+    const onStop = jest.fn();
+    const first = server.stop().then(onStop);
+    const second = server.stop().then(onStop);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(server.stopped).toBe(false);
+    expect(onStop).not.toHaveBeenCalled();
 
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Docker,
-      containerName: 'neurodeskapp',
-      url: new URL('http://127.0.0.1:57023/lab')
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = {};
-
-    const stopped = server.stop();
-    let settled = false;
-    stopped.then(() => {
-      settled = true;
-    });
-
-    expect(server.stop()).toBe(stopped);
-    expect(execFileMock).toHaveBeenCalledTimes(1);
-    expect(execFileMock.mock.calls[0][0]).toMatch(
-      /^ids=\$\(docker ps -aq --filter "label=this-launch"\) && .*docker rm -f \$ids/
-    );
-    await Promise.resolve();
-    expect(settled).toBe(false);
-
-    finishRemoval(null);
-    await stopped;
-    expect(settled).toBe(true);
-    expect((server as any)._stopping).toBe(true);
+    run.mock.calls[0][2](null, '', '');
+    await Promise.all([first, second]);
+    expect(server.stopped).toBe(true);
+    expect(onStop).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a container-engine failure during removal', async () => {
-    execFileMock.mockImplementation((_command, _options, callback) => {
-      callback(new Error('engine unavailable'), '', 'Cannot connect to daemon');
-    });
-
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Podman,
-      containerName: 'neurodeskapp'
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = {};
-
-    await expect(server.stop()).rejects.toThrow(
-      'may still be running. Cannot connect to daemon'
-    );
-    expect(execFileMock.mock.calls[0][0]).toContain('podman rm -f $ids');
-  });
-
-  it('accepts a container already removed during shutdown', async () => {
-    execFileMock.mockImplementation((_command, _options, callback) => {
-      callback(new Error('exit code 1'), '', 'No such container: neurodeskapp');
-    });
-
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Docker,
-      containerName: 'neurodeskapp'
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = {};
-
-    await expect(server.stop()).resolves.toBeUndefined();
-  });
-
-  it('removes the container after stopping the launcher on Windows', async () => {
-    const launcher = { pid: 1234, exitCode: null as number | null };
-    execFileMock.mockImplementation((_command, _options, callback) => {
-      setTimeout(() => (launcher.exitCode = 1), 100);
-      callback(null, '', '');
-    });
-
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Podman,
-      containerName: 'neurodeskapp'
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = launcher;
-
-    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
-      await server.stop();
-    } finally {
-      Object.defineProperty(process, 'platform', original);
-    }
-
-    const removal =
-      `(for /f %i in ('podman ps -aq --filter "label=this-launch" ` +
-      "^|^| echo failed') do (if %i==failed (exit 1) else " +
-      '(podman rm -f %i || exit 1))) & exit 0';
-    expect(execFileMock.mock.calls.map(call => call[0])).toEqual([
-      `taskkill /PID 1234 /T /F >NUL 2>&1 & ${removal}`,
-      // The script may have started the container after a failed taskkill.
-      removal
-    ]);
-  });
-
-  it('leaves a process ID alone once the launcher has ended', async () => {
-    let groupExists = true;
-    const kill = jest.spyOn(process, 'kill').mockImplementation(() => {
-      if (!groupExists) {
-        throw new Error('ESRCH');
-      }
-      return true;
-    });
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Docker,
-      containerName: 'neurodeskapp'
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = { pid: 4242 };
-    try {
-      execFileMock.mockImplementationOnce((_command, _options, callback) => {
-        groupExists = false;
-        callback(new Error('engine unavailable'), '', 'Cannot connect');
-      });
-      await expect(server.stop()).rejects.toThrow('Cannot connect');
-      // Another program has the process ID now.
-      groupExists = true;
-      execFileMock.mockImplementation((_command, _options, callback) =>
-        callback(null, '', '')
+  it.each([
+    [EngineType.Docker, 'No such container: neurodeskapp'],
+    [EngineType.Podman, 'no container with name or ID "neurodeskapp" found']
+  ])(
+    'handles a container disappearing between listing and removal with %s',
+    async (engine, message) => {
+      const server = runningServer(engine as EngineType);
+      run.mockImplementation((_cmd, _opts, done) =>
+        done(new Error('exit code 1'), '', message)
       );
       await server.stop();
-      const commands = execFileMock.mock.calls.map(call => call[0]);
-      expect(commands).toHaveLength(2);
-      expect(commands[0]).toContain('kill -TERM -- -4242');
-      expect(commands[1]).not.toContain('kill');
-    } finally {
-      kill.mockRestore();
+      expect(server.stopped).toBe(true);
+      expect(run.mock.calls[0][0]).toContain(`${engine} rm -f`);
     }
+  );
+
+  it('checks for a late container after the Windows launcher exits', async () => {
+    const launcher = { pid: 1234, exitCode: null as number | null };
+    const server = runningServer(EngineType.Podman, launcher);
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    jest.useFakeTimers();
+    run.mockImplementation((_cmd, _opts, done) => done(null, '', ''));
+    const stopped = server.stop();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0]).toMatch(
+      /^taskkill \/PID 1234 \/T \/F .*podman ps/
+    );
+
+    launcher.exitCode = 1;
+    await jest.advanceTimersByTimeAsync(100);
+    await stopped;
+    expect(run).toHaveBeenCalledTimes(2);
+    const [second] = run.mock.calls[1];
+    expect(second).not.toContain('taskkill');
+    expect(second).toContain('podman ps -aq --filter "label=this-launch"');
+    expect(second).toContain('podman rm -f %i');
   });
 
-  it('counts as running while the launcher cannot be ended on Windows', async () => {
-    const launcher = { pid: 1234, exitCode: null as number | null };
-    execFileMock.mockImplementation((...args) => {
-      const [callback] = args.slice(-1);
-      callback(null, '', '');
+  it('reports a failed removal and leaves a reused process ID alone on retry', async () => {
+    let groupExists = true;
+    jest.spyOn(process, 'kill').mockImplementation(() => {
+      if (!groupExists) throw new Error('ESRCH');
+      return true;
     });
-    const server = Object.create(JupyterServer.prototype) as JupyterServer;
-    (server as any)._info = {
-      engine: EngineType.Docker,
-      containerName: 'neurodeskapp'
-    };
-    (server as any)._launch = { label: 'this-launch' };
-    (server as any)._nbServer = launcher;
+    const server = runningServer(EngineType.Docker, { pid: 4242 });
+    run.mockImplementationOnce((_cmd, _opts, done) => {
+      groupExists = false;
+      done(new Error('engine unavailable'), '', 'Cannot connect');
+    });
+    await expect(server.stop()).rejects.toThrow(
+      'may still be running. Cannot connect'
+    );
+    expect(server.stopped).toBe(false);
+    expect(run.mock.calls[0][0]).toContain('kill -TERM -- -4242');
 
-    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    groupExists = true;
+    run.mockImplementationOnce((_cmd, _opts, done) => done(null, '', ''));
+    await server.stop();
+    expect(server.stopped).toBe(true);
+    expect(run.mock.calls[1][0]).not.toContain('kill');
+    expect(run.mock.calls[1][0]).toContain('docker rm -f');
+  });
+
+  it('keeps a desktop reserved when taskkill fails until the launcher really exits', async () => {
+    const launcher = { pid: 1234, exitCode: null as number | null };
+    const server = runningServer(EngineType.Docker, launcher);
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
-      await expect(server.stop()).rejects.toThrow('could not be stopped');
-      expect(server.stopped).not.toBe(true);
-      launcher.exitCode = 1;
-      await server.stop();
-      expect(server.stopped).toBe(true);
-    } finally {
-      Object.defineProperty(process, 'platform', original);
-    }
+    jest.useFakeTimers();
+    run.mockImplementation((_cmd, _opts, done) => done(null, '', ''));
+    const failed = expect(server.stop()).rejects.toThrow(DesktopRunningError);
+    await jest.advanceTimersByTimeAsync(1000);
+    await failed;
+    expect(server.stopped).toBe(false);
+    launcher.exitCode = 1;
+    await server.stop();
+    expect(server.stopped).toBe(true);
   });
 });

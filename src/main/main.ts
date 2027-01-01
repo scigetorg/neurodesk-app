@@ -11,6 +11,7 @@ import {
 import { JupyterApplication } from './app';
 import { parseArgs } from './cliargs';
 import { ICLIArguments } from './tokens';
+import { appData } from './config/appdata';
 import { SessionConfig } from './config/sessionconfig';
 import { SettingType, userSettings } from './config/settings';
 import { startShellEnvDiscovery } from './shellEnv';
@@ -92,6 +93,10 @@ function migrateStaleConfigDir(): void {
               }
             }
           }
+          // Both singletons loaded before migration. The first quit saves
+          // their in-memory values over the files we just copied.
+          userSettings.read();
+          appData.read();
         }
         // Remove the stale directory after migration
         fs.rmSync(staleDir, { recursive: true, force: true });

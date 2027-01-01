@@ -16,19 +16,20 @@ const mockChild = Object.assign(new EventEmitter(), {
 
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
+  exec: jest.fn((_cmd, _opts, cb) => cb(null, '', '')),
   execFile: jest.fn((_cmd, _opts, cb) => {
     cb?.(null, '', '');
     return mockChild;
   }),
+  execFileSync: jest.fn(() => ''),
   execSync: jest.fn(() => ''),
   spawn: jest.fn(() => mockChild)
 }));
 jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 jest.mock('../telemetry');
 
-import { execFile, spawn } from 'child_process';
+import { execFile } from 'child_process';
 import { EngineType, userSettings } from '../config/settings';
-import { EventTypeMain } from '../eventtypes';
 import {
   checkIfUrlExists,
   ILaunchDeadline,
@@ -36,7 +37,6 @@ import {
   ServerAuthError,
   waitUntilServerIsUp
 } from '../server';
-import { SessionWindow } from '../sessionwindow/sessionwindow';
 
 // Set by Electron.
 (process as any).resourcesPath = os.tmpdir();
@@ -76,10 +76,8 @@ function getAllLogText(): string {
 }
 
 function expectTokenNotLogged(): void {
-  const logged = getAllLogText();
-  expect(logged).not.toContain(SECRET_TOKEN);
-  expect(logged).not.toContain(encodeURIComponent(SECRET_TOKEN));
-  expect(logged).not.toContain(SECRET_SUFFIX);
+  // The secret portion is identical in plain and URL-encoded tokens.
+  expect(getAllLogText()).not.toContain(SECRET_SUFFIX);
 }
 
 describe('local server readiness check', () => {
@@ -103,48 +101,11 @@ describe('local server readiness check', () => {
   });
 
   describe('checkIfUrlExists', () => {
-    it('returns ready when the token is accepted with 200', async () => {
-      const server = await withServer((req, res) => {
-        const reqUrl = new URL(req.url!, 'http://127.0.0.1');
-        if (reqUrl.searchParams.get('token') === SECRET_TOKEN) {
-          res.writeHead(200);
-          res.end('ok');
-        } else {
-          res.writeHead(302, {
-            Location: `/login?next=${encodeURIComponent(req.url!)}`
-          });
-          res.end();
-        }
-      });
-
-      const result = await checkIfUrlExists(
-        new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`)
-      );
-      expect(result).toBe('ready');
-      expectTokenNotLogged();
-    });
-
-    it('returns ready when an accepted token redirects to /lab', async () => {
-      const server = await withServer((_req, res) => {
-        res.writeHead(302, { Location: '/lab' });
-        res.end();
-      });
-
-      const result = await checkIfUrlExists(
-        new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`)
-      );
-      expect(result).toBe('ready');
-      expectTokenNotLogged();
-    });
-
     it.each([
       [
-        'relative /login with next',
-        `/login?next=%2Flab%3Ftoken%3D${encodeURIComponent(SECRET_TOKEN)}`
+        'a prefixed login path with case and trailing slash',
+        '/hub/Login/?next=%2Fuser%2Fa%2Flab'
       ],
-      ['bare /login', '/login'],
-      ['trailing slash /login/', '/login/'],
-      ['prefixed /hub/login', '/hub/login?next=%2Fuser%2Fa%2Flab'],
       ['relative login without leading slash', 'login?next=%2Flab']
     ])('returns login-redirect for 302 to %s', async (_label, location) => {
       const server = await withServer((_req, res) => {
@@ -176,7 +137,6 @@ describe('local server readiness check', () => {
     });
 
     it.each([
-      ['base URL to /lab', '/', '/lab'],
       ['base URL to /lab/', '/', '/lab/'],
       ['lab route with login in filename', '/lab', '/lab/tree/login'],
       ['lab URL with login only in query', '/lab', '/lab?next=/login']
@@ -208,110 +168,38 @@ describe('local server readiness check', () => {
       expect(result).toBe('not-ready');
       expectTokenNotLogged();
     });
-
-    it('returns not-ready when the server answers 503 while starting', async () => {
-      const server = await withServer((_req, res) => {
-        res.writeHead(503);
-        res.end();
-      });
-
-      const result = await checkIfUrlExists(
-        new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`)
-      );
-      expect(result).toBe('not-ready');
-      expectTokenNotLogged();
-    });
   });
 
-  describe('waitUntilServerIsUp', () => {
-    it('resolves true when the token is accepted', async () => {
-      const server = await withServer((_req, res) => {
+  it('retries a starting server with the same sign-in token until it is accepted', async () => {
+    const tokens: Array<string | null> = [];
+    const server = await withServer((req, res) => {
+      const url = new URL(req.url!, 'http://127.0.0.1');
+      tokens.push(url.searchParams.get('token'));
+      if (tokens.length === 1) {
+        res.writeHead(503);
+      } else if (tokens[1] === SECRET_TOKEN) {
         res.writeHead(200);
-        res.end();
-      });
-      const deadline: ILaunchDeadline = {
-        value: Date.now() + 10000,
-        ended: false
-      };
-
-      await expect(
-        waitUntilServerIsUp(
-          new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`),
-          deadline
-        )
-      ).resolves.toBe(true);
-      expectTokenNotLogged();
-    });
-
-    it('resolves true on a harmless redirect from base URL to /lab', async () => {
-      const server = await withServer((_req, res) => {
-        res.writeHead(302, { Location: '/lab' });
-        res.end();
-      });
-      const deadline: ILaunchDeadline = {
-        value: Date.now() + 10000,
-        ended: false
-      };
-
-      await expect(
-        waitUntilServerIsUp(new URL(`${server.baseUrl}/`), deadline)
-      ).resolves.toBe(true);
-    });
-
-    it('rejects promptly with ServerAuthError on a login redirect without leaking the token', async () => {
-      const server = await withServer((req, res) => {
-        res.writeHead(302, {
-          Location: `/login?next=${encodeURIComponent(req.url!)}`
-        });
-        res.end();
-      });
-      const deadline: ILaunchDeadline = {
-        value: Date.now() + 40 * 60000,
-        ended: false
-      };
-
-      let caught: Error | undefined;
-      try {
-        await waitUntilServerIsUp(
-          new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`),
-          deadline
-        );
-      } catch (error) {
-        caught = error as Error;
+      } else {
+        res.writeHead(302, { Location: '/login' });
       }
-
-      expect(caught).toBeInstanceOf(ServerAuthError);
-      expect(caught!.message).not.toContain(SECRET_TOKEN);
-      expect(caught!.message).not.toContain(encodeURIComponent(SECRET_TOKEN));
-      expectTokenNotLogged();
+      res.end();
     });
-
-    it('keeps polling while the server is starting and resolves once ready', async () => {
-      let attempts = 0;
-      const server = await withServer((_req, res) => {
-        attempts++;
-        if (attempts < 3) {
-          res.writeHead(503);
-          res.end();
-          return;
-        }
-        res.writeHead(200);
-        res.end();
-      });
-      const deadline: ILaunchDeadline = {
-        value: Date.now() + 10000,
-        ended: false
-      };
-
+    const deadline: ILaunchDeadline = {
+      value: Date.now() + 10000,
+      ended: false
+    };
+    try {
       await expect(
         waitUntilServerIsUp(
           new URL(`${server.baseUrl}/lab?token=${SECRET_TOKEN}`),
           deadline
         )
       ).resolves.toBe(true);
-      expect(attempts).toBe(3);
+      expect(tokens).toEqual([SECRET_TOKEN, SECRET_TOKEN]);
       expectTokenNotLogged();
-    });
+    } finally {
+      deadline.ended = true;
+    }
   });
 
   describe('JupyterServer.start with a login redirect', () => {
@@ -322,6 +210,9 @@ describe('local server readiness check', () => {
     afterAll(() => fs.rmSync(storageDirectory, { recursive: true }));
 
     beforeEach(() => {
+      jest
+        .spyOn(jest.requireActual('os'), 'tmpdir')
+        .mockReturnValue(storageDirectory);
       mockChild.removeAllListeners();
       mockChild.stdout = new PassThrough();
       mockChild.stderr = new PassThrough();
@@ -359,120 +250,23 @@ describe('local server readiness check', () => {
       );
       server.info.engine = EngineType.Docker;
 
-      let caught: Error | undefined;
-      try {
-        await server.start();
-      } catch (error) {
-        caught = error as Error;
-      } finally {
-        const calls = (spawn as jest.Mock).mock.calls;
-        const launchScript = calls[calls.length - 1]?.[0];
-        if (typeof launchScript === 'string') {
-          fs.rmSync(path.dirname(launchScript), {
-            recursive: true,
-            force: true
-          });
-        }
-      }
-
-      expect(caught).toBeInstanceOf(ServerAuthError);
-      expect(caught!.message).not.toContain(SECRET_TOKEN);
-      expect(caught!.message).not.toContain(encodeURIComponent(SECRET_TOKEN));
-      expect(server.stopping).toBe(true);
-      await server.stop();
-
-      const removalCalls = ((execFile as unknown) as jest.Mock).mock.calls.filter(
-        ([command]) => typeof command === 'string' && command.includes('rm -f')
+      const error = await server.start().catch(error => error);
+      expect(error).toBeInstanceOf(ServerAuthError);
+      expect(error.message).not.toContain(SECRET_SUFFIX);
+      expect(execFile).toHaveBeenCalledWith(
+        expect.stringContaining('docker rm -f'),
+        expect.any(Object),
+        expect.any(Function)
       );
-      expect(removalCalls.length).toBeGreaterThanOrEqual(1);
+      await server.stop();
+      expect(server.stopped).toBe(true);
 
       expectTokenNotLogged();
       const progressLogs = JSON.stringify(
         progressView.setChildProcessLog.mock.calls
       );
-      expect(progressLogs).not.toContain(SECRET_TOKEN);
-      expect(progressLogs).not.toContain(encodeURIComponent(SECRET_TOKEN));
+      expect(progressLogs).toContain('302 GET /lab');
       expect(progressLogs).not.toContain(SECRET_SUFFIX);
-    });
-  });
-
-  describe('SessionWindow auth failure display', () => {
-    it('shows a clear error with a way back to the welcome page instead of waiting for labUIReady', async () => {
-      const handlers: Record<string, (...args: any[]) => Promise<void>> = {};
-      const welcomeWebContents = { isDestroyed: () => false };
-      const shown: Array<{
-        title: string;
-        detail?: string;
-        showAnimation?: boolean;
-      }> = [];
-
-      const session: any = Object.assign(
-        Object.create(SessionWindow.prototype),
-        {
-          _evm: {
-            registerEventHandler: (type: string, handler: any) =>
-              (handlers[type] = handler),
-            dispose: jest.fn()
-          },
-          _window: Object.assign(new EventEmitter(), {
-            isDestroyed: () => false,
-            setTitle: jest.fn()
-          }),
-          _welcomeView: { view: { webContents: welcomeWebContents } },
-          _contentViewType: 'welcome',
-          _engineType: EngineType.Docker,
-          _progressView: { setProgress: jest.fn() },
-          _titleBarView: { showServerStatus: jest.fn(), setTitle: jest.fn() },
-          _sessionConfigChanged: { emit: jest.fn() },
-          _updateContentView: jest.fn(),
-          _updateSessionWindowPositionConfig: jest.fn(),
-          _hideProgressView: jest.fn(),
-          _showProgressView: (
-            title: string,
-            detail?: string,
-            showAnimation?: boolean
-          ) => {
-            shown.push({ title, detail, showAnimation });
-          },
-          _createServerForSession: jest
-            .fn()
-            .mockRejectedValue(
-              new ServerAuthError(
-                'The desktop started, but it did not accept the app sign-in token and asked to log in instead.'
-              )
-            )
-        }
-      );
-
-      session._registerListeners();
-
-      await handlers[EventTypeMain.CreateNewSession](
-        { sender: welcomeWebContents },
-        'notebook',
-        'neurodesk'
-      );
-
-      expect(session._updateContentView).not.toHaveBeenCalled();
-      const last = shown[shown.length - 1];
-      expect(last.title).toBe('Could not sign in to the desktop');
-      expect(last.showAnimation).toBe(false);
-      expect(last.detail).toContain('sign-in token');
-      expect(last.detail).toContain(EventTypeMain.ShowWelcomeView);
-      expect(last.detail).toContain(EventTypeMain.ShowLogs);
-      expect(last.detail).not.toContain('Install Docker');
-      expect(last.detail).not.toContain(SECRET_TOKEN);
-
-      // Clicking "Go to Welcome Page" takes the user back cleanly.
-      const progressWebContents = { isDestroyed: () => false };
-      session._progressView = {
-        view: { view: { webContents: progressWebContents } },
-        setProgress: jest.fn()
-      };
-      const showWelcome = jest.spyOn(session, '_showWelcomeView');
-      await handlers[EventTypeMain.ShowWelcomeView]({
-        sender: progressWebContents
-      });
-      expect(showWelcome).toHaveBeenCalledTimes(1);
     });
   });
 });

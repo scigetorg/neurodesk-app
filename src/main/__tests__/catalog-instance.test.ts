@@ -1,7 +1,7 @@
 import {
-  DEFAULT_CONTAINER_ID,
+  bundledContainerDir,
+  defaultContainerId,
   defaultStorageMount,
-  getContainerCatalog,
   requireContainerEntry,
   setContainerCatalog
 } from '../config/catalogInstance';
@@ -19,42 +19,36 @@ const entry = {
 
 afterEach(() => setContainerCatalog(null));
 
-function catalogWith(entries: Record<string, typeof entry>) {
+function catalogWith(domains: Record<string, typeof entry>) {
   const catalog = new ContainerCatalog({
-    url: '',
-    bundledDir: '/nonexistent',
-    appVersion: '1.0.0'
+    url: 'https://catalog.test/domains.json',
+    bundledDir: bundledContainerDir(),
+    appVersion: '2.3.0',
+    fetchText: async () => JSON.stringify({ schemaVersion: 1, domains })
   });
-  jest
-    .spyOn(catalog, 'getEntry')
-    .mockImplementation(id => (entries as any)[id]);
   setContainerCatalog(catalog);
+  return catalog;
 }
 
-test('the bundled catalog has the default container', () => {
-  setContainerCatalog(
-    new ContainerCatalog({
-      url: '',
-      bundledDir: require('../config/catalogInstance').bundledContainerDir(),
-      appVersion: '1.0.0'
-    })
+test('a saved default selection survives the switch between bundled and hosted IDs', async () => {
+  const catalog = catalogWith({ neuroimaging: entry });
+  const bundledId = defaultContainerId();
+  expect(bundledId).toBe('neurodesk');
+  expect(requireContainerEntry('neuroimaging').defaultStorageMount).toBe(
+    'neurodesktop-storage'
   );
-  expect(getContainerCatalog().getEntry(DEFAULT_CONTAINER_ID)).toBeDefined();
-});
 
-test('requireContainerEntry names an unknown ID', () => {
-  catalogWith({});
-  expect(() => requireContainerEntry('missing')).toThrow(
-    'Unknown container configuration: missing'
+  await catalog.refresh();
+  expect(defaultContainerId()).toBe('neuroimaging');
+  expect(requireContainerEntry(bundledId)).toEqual(entry);
+  expect(() => requireContainerEntry('microscopy')).toThrow(
+    'Unknown container configuration: microscopy'
   );
 });
 
-test('the default storage folder follows the catalog entry', () => {
-  catalogWith({ [DEFAULT_CONTAINER_ID]: entry });
+test('the storage folder follows the default entry and falls back to the bundle when it disappears', async () => {
+  await catalogWith({ neurodesk: entry }).refresh();
   expect(defaultStorageMount()).toBe('remote-storage');
-});
-
-test('the default storage folder falls back to the bundled file', () => {
-  catalogWith({});
-  expect(defaultStorageMount()).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
+  await catalogWith({ microscopy: entry }).refresh();
+  expect(defaultStorageMount()).toBe('neurodesktop-storage');
 });
