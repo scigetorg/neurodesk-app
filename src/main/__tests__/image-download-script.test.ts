@@ -263,13 +263,19 @@ describe('launch script when the image is not on the machine', () => {
 
   const calls = () => fs.readFileSync(callsFile, 'utf8');
 
-  const engineEnv = (mode: string) => ({
-    NODE_OPTIONS: `--require "${path
-      .join(directory, 'engine.js')
-      .replace(/\\/g, '/')}"`,
-    ENGINE_CALLS: callsFile,
-    ENGINE_MODE: mode
-  });
+  // Both the launch script and stop() must find the same stand-in via PATH.
+  function engineEnv(mode: string) {
+    const pathKey =
+      Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
+    return {
+      [pathKey]: directory + path.delimiter + process.env[pathKey],
+      NODE_OPTIONS: `--require "${path
+        .join(directory, 'engine.js')
+        .replace(/\\/g, '/')}"`,
+      ENGINE_CALLS: callsFile,
+      ENGINE_MODE: mode
+    };
+  }
 
   function run(
     mode: string,
@@ -295,8 +301,6 @@ describe('launch script when the image is not on the machine', () => {
     });
     const file = isWin ? toBatchFile(launch) : { script: launch, env: {} };
     fs.writeFileSync(script, file.script, { mode: 0o755 });
-    const pathKey =
-      Object.keys(process.env).find(key => /^path$/i.test(key)) || 'PATH';
     const child = spawn(
       isWin ? 'cmd.exe' : '/bin/bash',
       isWin ? ['/d', '/c', 'launch.bat'] : [script],
@@ -305,7 +309,6 @@ describe('launch script when the image is not on the machine', () => {
         detached: !isWin,
         env: {
           ...process.env,
-          [pathKey]: directory + path.delimiter + process.env[pathKey],
           ...engineEnv(mode),
           ...file.env
         }
@@ -408,7 +411,7 @@ describe('launch script when the image is not on the machine', () => {
     const pid = Number(/run started (\d+)/.exec(calls())![1]);
     const server = Object.create(JupyterServer.prototype);
     server._info = {
-      engine: `"${path.join(directory, 'docker')}"`,
+      engine: EngineType.Docker,
       containerName: 'test-container',
       serverEnvVars: engineEnv('slow run')
     };
