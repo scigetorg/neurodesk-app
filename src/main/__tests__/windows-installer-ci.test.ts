@@ -274,6 +274,45 @@ describe('Publish workflow Windows installer release gate', () => {
     expect(verifySignedStep.run).toContain('ScigetApp-Setup-Windows.exe');
   });
 
+  it('builds the Windows installer in PRs with the unsigned release command and never through npx', () => {
+    const normalize = (run?: string) =>
+      (run || '').replace(/\\\n/g, ' ').replace(/\s+/g, ' ');
+    const unsignedCommand =
+      'node node_modules/electron-builder/cli.js --win --publish never ' +
+      '--config.win.signExecutable=false ' +
+      '--config.win.verifyUpdateCodeSignature=false';
+
+    for (const jobName of ['build-pr', 'publish']) {
+      const winBuildSteps = (workflow.jobs[jobName].steps || []).filter(
+        s =>
+          (s.if || '').includes("matrix.cfg.platform == 'win'") &&
+          normalize(s.run).includes(unsignedCommand)
+      );
+      expect({ jobName, count: winBuildSteps.length }).toEqual({
+        jobName,
+        count: 1
+      });
+    }
+
+    const signedCommand =
+      'node node_modules/electron-builder/cli.js --win --publish never ' +
+      '--config.win.signExecutable=false ' +
+      '--config.win.verifyUpdateCodeSignature=true ' +
+      '--config.win.signtoolOptions.publisherName="$SIGNPATH_PUBLISHER_NAME"';
+    expect(
+      (workflow.jobs.publish.steps || []).filter(s =>
+        normalize(s.run).includes(signedCommand)
+      )
+    ).toHaveLength(1);
+
+    // npx resolves Yarn v1 .cmd shims against the working directory on Windows.
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps || []) {
+        expect(step.run || '').not.toMatch(/\bnpx electron-builder\b/);
+      }
+    }
+  });
+
   it('scopes Apple CSC_LINK and CSC_KEY_PASSWORD strictly to macOS and disables local Windows signing', () => {
     const steps = workflow.jobs.publish.steps || [];
     const appleSecretKeys = [
@@ -299,7 +338,7 @@ describe('Publish workflow Windows installer release gate', () => {
     const winReleaseStep = steps.find(
       s =>
         (s.if || '').includes("matrix.cfg.platform == 'win'") &&
-        (s.run || '').includes('electron-builder --win')
+        (s.run || '').includes('electron-builder/cli.js --win')
     );
     expect(winReleaseStep).toBeDefined();
     expect(winReleaseStep?.env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe(false);
