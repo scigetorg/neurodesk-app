@@ -5,8 +5,7 @@ const mockChild = Object.assign(new EventEmitter(), {
   // No real process group may get a signal from a test.
   pid: undefined as number | undefined,
   stdout: new PassThrough(),
-  stderr: new PassThrough(),
-  kill: jest.fn()
+  stderr: new PassThrough()
 });
 
 jest.mock('child_process', () => ({
@@ -1182,11 +1181,18 @@ describe('a session window', () => {
     await expect(next.server.started).resolves.toBe(true);
   });
 
-  it('keeps a launch running when another file is opened', async () => {
+  it('opens the first file when two windows request the same desktop at once', async () => {
     const factory = new JupyterServerFactory();
     const starting = createSession(factory);
-    starting._setProgress = jest.fn();
-    starting._showSessionFailure = jest.fn();
+    const first = path.join(directory, 'first.ipynb');
+    const otherFile = path.join(directory, 'other.ipynb');
+    fs.writeFileSync(first, '{}');
+    fs.writeFileSync(otherFile, '{}');
+    const { attach, opened } = createLab({
+      'neurodesktop-storage/first.ipynb': first,
+      'neurodesktop-storage/other.ipynb': otherFile
+    });
+    attach(starting);
     const other = createSession(factory);
     const manager = new SessionWindowManager({ serverFactory: factory } as any);
     manager.windows.push(starting);
@@ -1196,25 +1202,12 @@ describe('a session window', () => {
         resolve(new Error(detail));
       other._showSessionFailure = resolve;
     });
-    // Jupyter does not answer yet, as during an image download.
-    (http.request as jest.Mock).mockImplementation(() => ({
-      on: jest.fn(),
-      setTimeout: jest.fn(),
-      end: jest.fn()
-    }));
-    const file = path.join(directory, 'third.ipynb');
-    fs.writeFileSync(file, '{}');
-    mockChild.kill.mockClear();
-
-    // Both files arrive at once.
-    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
-    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([file]);
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([first]);
+    manager.getOrCreateEmptyWindow().handleOpenFilesOrFolders([otherFile]);
 
     expect((await refused).message).toContain('already running');
-    expect(starting._server.server.stopped).toBe(false);
-    expect(mockChild.kill).not.toHaveBeenCalled();
-    execFile.mockImplementationOnce((_cmd, _opts, done) => done(null, '', ''));
-    await starting._server.server.stop();
+    await waitFor(() => opened.length > 0);
+    expect(opened).toEqual([first]);
   });
 
   it('frees the window when a launch fails', async () => {
