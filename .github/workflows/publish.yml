@@ -137,7 +137,25 @@ jobs:
             const releaseWithTag = releases.find(
               release => release.tag_name === tagName && release.prerelease && !release.draft
             )
-            return releaseWithTag ? 'true' : 'false'
+            if (!releaseWithTag) {
+              return 'false'
+            }
+            // Later commits keep the same version until the next bump. Their installers
+            // must not replace the ones built from the tagged commit.
+            const { data: tagged } = await github.rest.repos.getCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: `tags/${tagName}`
+            })
+            if (tagged.sha === context.sha) {
+              return 'true'
+            }
+            const message = `${tagName} points to ${tagged.sha}, but this run builds ${context.sha}. Release assets will not be replaced.`
+            if (context.eventName === 'workflow_dispatch') {
+              throw new Error(`${message} Re-run the Publish run of the tagged commit, or bump the version.`)
+            }
+            core.notice(message)
+            return 'false'
           result-encoding: string
 
   build-pr:
@@ -739,6 +757,14 @@ jobs:
             });
             if (!release.prerelease || release.draft) {
               throw new Error(`${tag} is no longer a pre-release. Not replacing its assets.`);
+            }
+            const { data: tagged } = await github.rest.repos.getCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: `tags/${tag}`
+            });
+            if (tagged.sha !== context.sha) {
+              throw new Error(`${tag} points to ${tagged.sha}, not ${context.sha}. Not replacing its assets.`);
             }
 
       - name: Upload Debian Installer x64 as Release asset

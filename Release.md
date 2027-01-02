@@ -104,28 +104,22 @@ yarn check_version_match
 
 ## Release Workflow
 
-1. Create a new release on GitHub as `pre-release`. Set the release `tag` to the value of target application version and prefix it with `v` (for example `v3.1.12-1` for JupyterLab Desktop version `3.1.12-1`). Enter release title and release notes. Release needs to stay as `pre-release` for GitHub Actions to be able to attach installers to the release.
+1. Create a branch in the main repo, preferably named `release-v<new-version>`, and change `version` in [package.json](package.json). Open a PR. CI builds the installers for every platform, using the same Windows command as the unsigned release build.
 
-2. Bump application version using `tbump`. If same JupyterLab version is being bundled then only increment the build number after `-`. If JupyterLab version is incremented then reset the build number to 1.
+2. Merge the PR once CI is green, and note the merge commit on `master`.
 
-   Example: same JupyterLab version (`3.1.12`), bump from `3.1.12-2` to `3.1.12-3`
-
-   ```bash
-   tbump --only-patch 3.1.12-3
-   ```
-
-   Example: changing JupyterLab version (to `3.1.13`), bump from `3.1.12-3` to `3.1.13-1`
+3. Create a GitHub release marked as `pre-release`, with the tag `v<new-version>` targeting that merge commit:
 
    ```bash
-   tbump --only-patch 3.1.13-1
+   gh release create v<new-version> --prerelease --target <full-merge-commit-sha> --title "Release <new-version>" --notes-file <notes.md>
    ```
 
-   tbump will list changes to be applied, confirm the changes to proceed with apply.
+   Create the tag after the version bump is merged, not before. `v*` tags cannot be moved or deleted afterwards.
 
-3. Make sure that application is building, installing and running properly by following the [distribution build instructions](README.md##building-for-distribution) locally
+4. In the Actions tab, open the `Publish` run of that merge commit, wait for it to finish and choose **Re-run all jobs**. This builds the tagged commit and attaches the installers, even if `master` has moved on.
 
-4. Create a branch preferably with the name `release-v<new-version>`. Add a commit with the version changes and create a PR. The PR must be created from main repo and not from a fork. This is necessary for GitHub Actions to be able to attach installers to the release.
+   Assets are uploaded only when the release is a published `pre-release` and its tag points to the commit being built. Later commits with the same version are built and tested but do not replace the assets. A manually started run fails if `master` is no longer at the tagged commit.
 
-5. GitHub Actions will automatically create installers for each platform (Linux, macOS, Windows) and upload them as release assets. Assets will be uploaded only if a release of type `pre-release` with tag matching the JupyterLab Desktop's version with a `v` prefix is found. For example, if the JupyterLab Desktop version in the PR is `3.1.12-2`, the installers will be uploaded to a release that is flagged as `pre-release` and has a tag `v3.1.12-2`. New commits to PR will overwrite the installer assets of the release.
+5. If the tagged commit needs a fix, including a fix to the workflow itself, merge the fix and release a new version.
 
-6. Once all the changes are complete, and installers are uploaded to the release then publish the release.
+6. Test the installers attached to the release, then publish it as the latest release.
