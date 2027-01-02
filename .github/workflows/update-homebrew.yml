@@ -187,20 +187,23 @@ jobs:
             arch arm: "arm64", intel: "x64"
 
             version "${APP_VERSION}"
-            sha256 arm: "${SHA256_ARM64}", intel: "${SHA256_X64}"
+            sha256 arm:   "${SHA256_ARM64}",
+                   intel: "${SHA256_X64}"
 
             url "https://github.com/scigetorg/neurodesk-app/releases/download/v#{version}/ScigetApp-Setup-macOS-#{arch}.dmg"
             name "Sciget App"
             desc "Desktop application for scientific computing"
             homepage "https://sciget.org/"
 
-            depends_on macos: :monterey
             auto_updates true
+            depends_on macos: :monterey
 
             app "ScigetApp.app"
 
             zap trash: [
               "~/Library/Application Support/neurodeskapp",
+              "~/Library/Caches/org.neurodesk.neurodeskapp*",
+              "~/Library/Logs/neurodeskapp",
               "~/Library/Preferences/org.neurodesk.neurodeskapp.plist",
               "~/Library/Saved Application State/org.neurodesk.neurodeskapp.savedState",
             ]
