@@ -1,9 +1,9 @@
 {
   "name": "neurodeskapp",
   "jlab_version": "4.0.0-1",
-  "version": "2.3.6",
+  "version": "2.4.0",
   "tinyrange_version": "0.4.0",
-  "ndappx_version": "0.11.1",
+  "ndappx_version": "0.11.3",
   "description": "Sciget desktop app for scientific computing",
   "main": "./build/out/main/main.js",
   "scripts": {

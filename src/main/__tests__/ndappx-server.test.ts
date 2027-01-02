@@ -271,9 +271,7 @@ describe('NdappxServer lifecycle', () => {
     expect(info.mounts).toHaveLength(2);
     expect(info.mounts[0].jupyterFolder).toBe('neurodesktop-storage');
     expect(info.mounts[1].jupyterFolder).toBe('data');
-    expect(server.imageReference).toBe(
-      'ghcr.io/tinyrange/neurodesktop-glass:latest-estargz'
-    );
+    expect(server.imageReference).toBe('ghcr.io/neurodesk/neurodesktop:latest');
 
     const reqs = recordedRequests();
     const vmReq = reqs.find(r => r.method === 'POST' && r.url === '/v1/vms');

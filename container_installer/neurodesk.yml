@@ -5,11 +5,11 @@ releaseHistoryUrl: https://raw.githubusercontent.com/neurodesk/neurodesk.github.
 containerName: neurodeskapp
 volumeMount: neurodesk-home
 defaultStorageMount: neurodesktop-storage
-# NeurodeskAppX engine: boots this systemd/Glass image in a VM instead of the
-# Docker image above. The version picked in the welcome view is still passed
-# to the guest as NEURODESKTOP_VERSION.
+# NeurodeskAppX engine: boots the multi-arch Neurodesktop image in a VM instead
+# of the Docker Hub image above. The version picked in the welcome view is
+# still passed to the guest as NEURODESKTOP_VERSION.
 ndappx:
-  image: ghcr.io/tinyrange/neurodesktop-glass:latest-estargz
+  image: ghcr.io/neurodesk/neurodesktop:latest
 description: |
   Neuroimaging tools and resources for neuroimaging research and analysis.
 remoteUrl:
