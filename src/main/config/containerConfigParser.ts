@@ -90,10 +90,9 @@ export interface ContainerConfig {
   /** Overrides for the NeurodeskAppX engine. */
   ndappx?: {
     /**
-     * Full image reference (repository:tag) for the VM. NeurodeskAppX needs a
-     * systemd image with neurodesktop-glass.service, which the Docker image
-     * is not, and Glass tags do not follow the Neurodesktop release versions,
-     * so this pins the tag. Takes precedence over `registry`.
+     * Full image reference (repository:tag) for the VM. Takes precedence over
+     * `registry` when the VM image tag does not follow the welcome-view version
+     * selector (e.g. multi-arch `ghcr.io/neurodesk/neurodesktop:latest`).
      */
     image?: string;
     /** Image repository for the VM, used with the selected version. */

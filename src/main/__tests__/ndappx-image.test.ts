@@ -50,14 +50,14 @@ function configWith(ndappx?: { image?: string; registry?: string }): string {
 }
 
 describe('NeurodeskAppX image for neurodesk.yml', () => {
-  it('boots the Glass image, not the Docker image', () => {
+  it('boots the standard multi-arch Neurodesktop GHCR image, not the Docker Hub registry', () => {
     const parser = new ContainerConfigParser(
       baseConfigPath,
       neurodeskPath,
       '2025-01-01'
     );
     const image = parser.getNdappxImageName();
-    expect(image).toMatch(/^ghcr\.io\/tinyrange\/neurodesktop-glass:/);
+    expect(image).toMatch(/^ghcr\.io\/neurodesk\/neurodesktop:/);
     expect(image).not.toContain(neurodesk.registry);
     // Docker/Podman keep using the regular registry and selected version.
     expect(parser.getImageName()).toBe(`${neurodesk.registry}:2025-01-01`);

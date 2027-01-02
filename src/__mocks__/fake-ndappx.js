@@ -172,7 +172,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, {
         protocol: 'ndappx',
         api_version: 1,
-        version: 'v0.11.1-fake',
+        version: 'v0.11.3-fake',
         state: 'ready',
         platform: {
           os: scenario === 'windows_jupyter_first' ? 'windows' : fakePlatformOs,
