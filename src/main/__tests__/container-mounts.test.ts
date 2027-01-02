@@ -18,8 +18,8 @@ describe('toJupyterPath', () => {
       fs.mkdirSync(at(folder), { recursive: true });
       fs.writeFileSync(at(folder, 'a.ipynb'), '{}');
     }
-    fs.symlinkSync(at('other'), at('storage/out'));
-    fs.symlinkSync(at('data/deep'), at('in'));
+    fs.symlinkSync(at('other'), at('storage/out'), 'junction');
+    fs.symlinkSync(at('data/deep'), at('in'), 'junction');
   });
 
   afterAll(() => fs.rmSync(root, { recursive: true }));

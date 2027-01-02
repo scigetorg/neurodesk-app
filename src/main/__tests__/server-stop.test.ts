@@ -95,6 +95,7 @@ describe('JupyterServer.stop', () => {
   });
 
   it('reports a failed removal and leaves a reused process ID alone on retry', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
     let groupExists = true;
     jest.spyOn(process, 'kill').mockImplementation(() => {
       if (!groupExists) throw new Error('ESRCH');
