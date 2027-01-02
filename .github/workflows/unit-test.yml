@@ -54,7 +54,7 @@ jobs:
         run: yarn test --ci
 
   image-download:
-    name: Launch and image download (${{ matrix.os }})
+    name: Unit tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -78,4 +78,4 @@ jobs:
           yarn install --frozen-lockfile
 
       - name: Run tests
-        run: yarn test --ci --forceExit
+        run: yarn test --ci

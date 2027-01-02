@@ -110,12 +110,29 @@ const SERVER_AUTH_REJECTED =
 export interface ILaunchDeadline {
   value: number;
   ended: boolean;
+  onEnd?: Array<() => void>;
+}
+
+function endDeadline(deadline: ILaunchDeadline): void {
+  deadline.ended = true;
+  const callbacks = deadline.onEnd?.splice(0) ?? [];
+  for (const cancel of callbacks) {
+    cancel();
+  }
 }
 
 function waitForDeadline(deadline: ILaunchDeadline): Promise<boolean> {
   return new Promise(resolve => {
     let lastCheck = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    deadline.onEnd?.push(() => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    });
     const check = () => {
+      timer = undefined;
       if (deadline.ended) {
         return;
       }
@@ -128,7 +145,7 @@ function waitForDeadline(deadline: ILaunchDeadline): Promise<boolean> {
       if (Date.now() >= deadline.value) {
         resolve(false);
       } else {
-        setTimeout(check, 1000);
+        timer = setTimeout(check, 1000);
       }
     };
     check();
@@ -1504,7 +1521,15 @@ export async function waitUntilServerIsUp(
   deadline: ILaunchDeadline
 ): Promise<boolean> {
   return new Promise<boolean>((resolve, reject) => {
+    let timer: NodeJS.Timeout | undefined;
+    deadline.onEnd?.push(() => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    });
     async function checkUrl() {
+      timer = undefined;
       if (deadline.ended) {
         return;
       }
@@ -1518,7 +1543,7 @@ export async function waitUntilServerIsUp(
       if (status === 'login-redirect') {
         return reject(new ServerAuthError(SERVER_AUTH_REJECTED));
       }
-      setTimeout(async () => {
+      timer = setTimeout(async () => {
         await checkUrl();
       }, 500);
     }
@@ -1757,7 +1782,8 @@ export class JupyterServer {
 
         const deadline: ILaunchDeadline = (this._deadline = {
           value: Date.now() + SERVER_LAUNCH_TIMEOUT,
-          ended: false
+          ended: false,
+          onEnd: []
         });
         this._pullProgress = new PullProgress();
         this._isPulling = false;
@@ -1766,7 +1792,7 @@ export class JupyterServer {
           if (this._stopping || deadline.ended) {
             return;
           }
-          deadline.ended = true;
+          endDeadline(deadline);
           this._cleanupListeners();
           this._stopAfterFailure();
           reject(error);
@@ -1783,7 +1809,7 @@ export class JupyterServer {
             if (up) {
               started = true;
               startedAt = Date.now();
-              deadline.ended = true;
+              endDeadline(deadline);
               removeLaunchFile(launchScriptPath);
               removeLaunchFile(this._tokenPath);
               log.debug('delete launchScriptPath', launchScriptPath);
@@ -2038,15 +2064,33 @@ export class JupyterServer {
         this._nbServer.on('exit', (code, signal) => {
           removeLaunchFile(this._tokenPath);
           this._launcherEnded = isWin || !signalGroup(this._nbServer.pid, 0);
+          if (!started && !this._stopping) {
+            if (typeof code === 'number') {
+              this._launchDiagnostics.exitCode = code;
+            }
+            if (signal) {
+              this._launchDiagnostics.signal = signal;
+            }
+            this._launchDiagnostics.launcherExitedEarly = true;
+          }
+          if (this._stopping) {
+            return;
+          }
           // The engine's last message can still be on its way. A process that
           // the script left behind can hold the output open, so wait briefly.
           const wasStarted = started;
           const finish = () => {
             clearTimeout(timer);
+            if (this._exitOutputTimer === timer) {
+              this._exitOutputTimer = undefined;
+            }
             this._nbServer.removeListener('close', finish);
             onExit(code, signal, wasStarted);
           };
-          const timer = setTimeout(finish, LAST_OUTPUT_TIMEOUT);
+          const timer = (this._exitOutputTimer = setTimeout(
+            finish,
+            LAST_OUTPUT_TIMEOUT
+          ));
           this._nbServer.once('close', finish);
         });
       }
@@ -2081,7 +2125,11 @@ export class JupyterServer {
     }
     this._stopping = true;
     if (this._deadline) {
-      this._deadline.ended = true;
+      endDeadline(this._deadline);
+    }
+    if (this._exitOutputTimer) {
+      clearTimeout(this._exitOutputTimer);
+      this._exitOutputTimer = undefined;
     }
 
     const stopStartedAt = Date.now();
@@ -2274,6 +2322,10 @@ export class JupyterServer {
   private _cleanupListeners(): void {
     // The "exit" listener can't delete it any more.
     removeLaunchFile(this._tokenPath);
+    if (this._exitOutputTimer) {
+      clearTimeout(this._exitOutputTimer);
+      this._exitOutputTimer = undefined;
+    }
     this._nbServer.removeAllListeners();
     this._nbServer.stderr?.removeAllListeners();
     this._nbServer.stdout?.removeAllListeners();
@@ -2287,6 +2339,7 @@ export class JupyterServer {
    * The child process object for the Jupyter server
    */
   private _nbServer: ChildProcess;
+  private _exitOutputTimer?: NodeJS.Timeout;
   private _tokenPath = '';
   private _stopServer: Promise<void> = null;
   private _startServer: Promise<JupyterServer.IInfo> = null;

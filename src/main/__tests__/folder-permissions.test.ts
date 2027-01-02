@@ -71,7 +71,9 @@ onLinux('folders of a launch', () => {
   const told = () => (showNotice as jest.Mock).mock.calls[0][1].join();
 
   beforeEach(() => {
-    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'folders-')));
+    home = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'folders-'))
+    );
     for (const folder of [
       'project/private',
       '.ssh',
@@ -667,7 +669,18 @@ it.each([
 
 // What the launch script of version 2.2.3 gave to the engine, from a run of it.
 // null: it did not start. The home folder was /h/me.
-onLinux('an old storage setting', () => {
+describe('an old storage setting', () => {
+  const platform = process.platform;
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform });
+    jest.restoreAllMocks();
+  });
+
   it.each([
     ['/d/plain', '/d/plain'],
     ["/d/Annas'data", null],

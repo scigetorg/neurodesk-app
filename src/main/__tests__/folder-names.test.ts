@@ -13,7 +13,9 @@ onUnix('a folder name in the launch script', () => {
   let folder: string;
 
   beforeEach(() => {
-    folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'names-')));
+    folder = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'names-'))
+    );
   });
 
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));

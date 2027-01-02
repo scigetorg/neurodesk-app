@@ -10,7 +10,7 @@ jest.mock('../../package.json', () => ({ version: 'test' }), { virtual: true });
 const host = 'https://posthog.example';
 
 function setup() {
-  const root = fs.realpathSync(
+  const root = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-'))
   );
   const home = path.join(root, 'private-home');
