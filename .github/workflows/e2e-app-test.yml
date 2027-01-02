@@ -80,6 +80,7 @@ jobs:
           printf '%s\n' \
             '[containers]' \
             'log_driver = "k8s-file"' \
+            'default_ulimits = ["nofile=262144:262144"]' \
             '' \
             '[engine]' \
             'cgroup_manager = "cgroupfs"' \
@@ -337,6 +338,13 @@ jobs:
           # Launch the welcome page with DevTools available for app selection.
           # --working-dir is intentionally omitted: it bypasses the welcome
           # page and creates a local session without a container config.
+          if [ "${{ matrix.cfg.engine }}" = "podman" ]; then
+            # Rootless Podman inherits the host shell's RLIMIT_NOFILE (65536 on
+            # Ubuntu runners), which is below CVMFS's default CVMFS_NFILES=131072.
+            sudo prlimit --pid $$ --nofile=262144:262144
+            echo "Raised shell RLIMIT_NOFILE for rootless Podman: $(ulimit -Sn):$(ulimit -Hn)"
+          fi
+
           if [ "${{ matrix.cfg.platform }}" = "linux-64" ] || [ "${{ matrix.cfg.platform }}" = "linux-arm64" ]; then
             xvfb-run --auto-servernum "$APP_BIN" \
               --remote-debugging-port=9222 --log-level debug \
