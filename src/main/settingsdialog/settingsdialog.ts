@@ -7,6 +7,7 @@ import { getPreloadPath } from '../appPaths';
 import { ThemedWindow } from '../dialog/themedwindow';
 import { getDefaultStorageDirectory } from '../config/storageMount';
 import { defaultStorageMount } from '../config/catalogInstance';
+import { isNdappxSupported } from '../ndappx/server';
 import {
   CtrlWBehavior,
   CvmfsMode,
@@ -211,10 +212,18 @@ export class SettingsDialog {
                 <jp-radio name="engine-type" value="docker" <%= engineType === 'docker' ? 'checked' : '' %>>Docker</jp-radio>
                 <jp-radio name="engine-type" value="podman" <%= engineType === 'podman' ? 'checked' : '' %>>Podman</jp-radio>
                 <jp-radio name="engine-type" value="tinyrange" <%= engineType === 'tinyrange' && tinyrangeSupported ? 'checked' : '' %> <%= tinyrangeSupported ? '' : 'disabled title="TinyRange is not available on Intel Macs"' %>>TinyRange</jp-radio>
+                <% if (ndappxSupported) { %>
+                <jp-radio name="engine-type" value="ndappx" <%= engineType === 'ndappx' ? 'checked' : '' %>>NeurodeskAppX (native VM)</jp-radio>
+                <% } %>
                 </jp-radio-group>
               <div class="row" style="opacity: 0.7; font-size: 12px;">
                 <label>TinyRange deletes the files in the desktop's home folder at every start. Save your work in the storage directory or the additional working directory.</label>
               </div>
+              <% if (ndappxSupported && isWin) { %>
+              <div class="row" style="opacity: 0.7; font-size: 12px;">
+                <label>On Windows, NeurodeskAppX also starts with a fresh home folder at every start. Save your work in the storage directory or the additional working directory.</label>
+              </div>
+              <% } %>
 
               <jp-radio-group orientation="horizontal">
                 <label slot="label">On startup</label>
@@ -430,8 +439,10 @@ export class SettingsDialog {
         }
 
         function handleApply() {
-          const engineType = document.querySelector('jp-radio[name="engine-type"].checked').value;
-          window.electronAPI.setEngineType(engineType);
+          const selectedEngine = document.querySelector('jp-radio[name="engine-type"].checked');
+          if (selectedEngine) {
+            window.electronAPI.setEngineType(selectedEngine.value);
+          }
           const startupMode = document.querySelector('jp-radio[name="startup-mode"].checked').value;
           window.electronAPI.setStartupMode(startupMode);
           const cvmfsMode = document.querySelector('jp-radio[name="cvmfs-mode"].checked').value;
@@ -478,6 +489,8 @@ export class SettingsDialog {
       installUpdatesAutomaticallyEnabled,
       installUpdatesAutomatically,
       tinyrangeSupported,
+      ndappxSupported: isNdappxSupported(),
+      isWin: process.platform === 'win32',
       // frontEndMode,
       defaultWorkingDirectory,
       neurodesktopStorageDirectory,

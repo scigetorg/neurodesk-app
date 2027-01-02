@@ -75,11 +75,12 @@ Key views: `sessionwindow/`, `labview/`, `welcomeview/`, `progressview/`, `setti
 
 ### Container Engine Support
 
-Three backend engines managed in `server.ts`:
+Four backend engines managed in `server.ts` and `ndappx/server.ts`:
 
 - **Docker** (primary)
 - **Podman** (Linux alternative)
 - **TinyRange** (lightweight QEMU-based VM, cross-platform)
+- **NeurodeskAppX** (`ndappx`, CrumbleCracker native VM via HVF/KVM/WHP with Jupyter-first or native Glass display)
 
 Container naming: `neurodeskapp-<host UID>` on Unix, or the account name on Windows.
 

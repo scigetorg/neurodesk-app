@@ -100,7 +100,10 @@ const KNOWN_ERROR_TYPES = new Set([
   'ImageDownloadError',
   'DesktopRunningError',
   'LaunchCancelledError',
-  'ServerAuthError'
+  'ServerAuthError',
+  'VirtualizationError',
+  'OperationError',
+  'NdappxError'
 ]);
 
 export function safeErrorType(error: unknown): string {
@@ -189,7 +192,11 @@ export function classifyLaunchFailure(
 
   // 3. Pattern matching against known engine / OS / registry failure signatures
   if (!failureReason) {
-    if (lower.includes('tinyrange is not supported on intel macs')) {
+    if (
+      lower.includes('tinyrange is not supported on intel macs') ||
+      lower.includes('not supported by neurodeskappx') ||
+      lower.includes('not yet supported by neurodeskappx')
+    ) {
       failureReason = 'unsupported_platform';
     } else if (raw.includes(TINYRANGE_NEEDS_CARD)) {
       failureReason = 'tinyrange_needs_card';

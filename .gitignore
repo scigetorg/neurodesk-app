@@ -27,3 +27,6 @@ env_installer/
 !env_installer/construct.yaml
 .agents/
 tinyrange/
+# NeurodeskAppX (crumblecracker) binary, fetched by scripts/fetch-ndappx.sh
+ndappx/
+!src/main/ndappx/

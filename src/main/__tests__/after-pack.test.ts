@@ -11,7 +11,7 @@ describe('after-pack', () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it('removes arm64 tinyrange from macOS x64 bundles while keeping arm64 bundles intact', async () => {
+  it('removes arm64 tinyrange and ndappx from macOS x64 bundles while keeping arm64 bundles intact', async () => {
     for (const [label, arch, expectExists] of [
       ['x64', 1, false],
       ['arm64', 3, true]
@@ -25,8 +25,18 @@ describe('after-pack', () => {
         'app',
         'tinyrange'
       );
+      const ndappxDir = path.join(
+        appOutDir,
+        'ScigetApp.app',
+        'Contents',
+        'Resources',
+        'app',
+        'ndappx'
+      );
       fs.mkdirSync(tinyrangeDir, { recursive: true });
       fs.writeFileSync(path.join(tinyrangeDir, 'tinyrange'), 'binary');
+      fs.mkdirSync(ndappxDir, { recursive: true });
+      fs.writeFileSync(path.join(ndappxDir, 'NeurodeskAppX'), 'binary');
 
       await afterPack({
         electronPlatformName: 'darwin',
@@ -36,6 +46,7 @@ describe('after-pack', () => {
       });
 
       expect(fs.existsSync(tinyrangeDir)).toBe(expectExists);
+      expect(fs.existsSync(ndappxDir)).toBe(expectExists);
     }
   });
 
