@@ -122,4 +122,41 @@ yarn check_version_match
 
 5. If the tagged commit needs a fix, including a fix to the workflow itself, merge the fix and release a new version.
 
-6. Test the installers attached to the release, then publish it as the latest release.
+6. Test the installers attached to the release using the [Manual Cross-Platform Release Test Checklist](#manual-cross-platform-release-test-checklist) below, then publish it as the latest release.
+
+## Manual Cross-Platform Release Test Checklist
+
+GitHub Actions automatically verifies:
+
+- Platform × engine launch-script generation (Docker, Podman, TinyRange across Linux, macOS, and Windows, including blank and spaced paths) in `.github/workflows/unit-test.yml`.
+- Real Windows NSIS installation and verification in `.github/workflows/publish.yml`.
+- Real Linux x64 app launches in `.github/workflows/e2e-app-test.yml` for Docker (online with spaced/hyphenated directory and `ml fsl && fslmaths`, plus offline with `CVMFS_DISABLE=true`) and rootless Podman (online with spaced/hyphenated directory and `ml fsl && fslmaths`).
+
+Before promoting a pre-release to latest, run the remaining matrix rows on real desktops:
+
+### Windows (`ScigetApp-Setup-Windows.exe`)
+
+- [ ] Clean install and in-place upgrade over the previous release (confirm Authenticode signature when signed, legacy `C:\NeurodeskApp` cleanup, and app launch).
+- [ ] Launch Neurodesk with **Docker Desktop** in online mode (`cvmfsMode` Stream) and offline mode (`cvmfsMode` Download / `CVMFS_DISABLE=true`).
+- [ ] Launch Neurodesk with **Podman** and **TinyRange** (auto-scaled VM).
+- [ ] Test both a blank additional directory and an additional directory containing a space and a hyphen (for example `C:\Temp\neurodesk test-dir`), confirming host files appear under `/data`.
+- [ ] Confirm clean shutdown stops the running container/VM and a subsequent relaunch succeeds.
+
+### macOS (`ScigetApp-Setup-macOS-arm64.dmg`, `ScigetApp-Setup-macOS-x64.dmg`, and ZIP auto-update)
+
+- [ ] Clean install from DMG and in-place ZIP auto-update from the previous release.
+- [ ] Launch Neurodesk with **Docker Desktop** (online and offline), **Podman**, and **TinyRange** (Apple Silicon; verify Intel Macs show the unsupported TinyRange notice).
+- [ ] Test both a blank additional directory and an additional directory containing a space and a hyphen, confirming host files appear under `/data`.
+- [ ] Confirm clean shutdown stops the running container/VM and a subsequent relaunch succeeds.
+
+### Linux (`ScigetApp-Setup-Debian-*.deb`, `ScigetApp-Setup-Fedora-*.rpm`)
+
+- [ ] In-place package upgrade over the previous release (confirm both `scigetapp` and `neurodeskapp` CLI aliases work).
+- [ ] Launch Neurodesk with **TinyRange** on a KVM-capable host (skipped on GitHub-hosted runners without KVM).
+- [ ] On a shared multi-user host (where applicable), verify per-user storage isolation and container naming.
+
+### Scientific Tools & Offline Acceptance
+
+- [ ] Online mode: inside a launched container, run `ml fsl && fslmaths` and `ml fmriprep && fmriprep --version` (multi-GB container, excluded from GitHub-hosted CI).
+- [ ] Offline mode (`CVMFS_DISABLE=true`): verify the container starts cleanly without CVMFS errors and can run locally downloaded containers.
+- [ ] Verify `/neurodesktop-storage` persists user files across restarts.
