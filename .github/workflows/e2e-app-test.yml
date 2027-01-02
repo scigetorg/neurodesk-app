@@ -80,7 +80,6 @@ jobs:
           printf '%s\n' \
             '[containers]' \
             'log_driver = "k8s-file"' \
-            'default_ulimits = ["nofile=262144:262144"]' \
             '' \
             '[engine]' \
             'cgroup_manager = "cgroupfs"' \
