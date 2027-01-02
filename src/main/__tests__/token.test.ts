@@ -50,9 +50,10 @@ import {
 } from '../server';
 
 const getUserSetting = userSettings.getValue;
-const onUnix = process.platform === 'win32' ? describe.skip : describe;
+const isRealWin = process.platform === 'win32';
+const launchScriptName = isRealWin ? 'launch.bat' : 'launch.sh';
 
-onUnix('the token of a desktop', () => {
+describe('the token of a desktop', () => {
   let home: string;
   let jupyter: http.Server;
   let launch: { file: string; script: string; env: any; token: string };
@@ -72,7 +73,9 @@ onUnix('the token of a desktop', () => {
     let notifySpawn: () => void;
     spawned = new Promise(resolve => (notifySpawn = resolve));
     const { tmpdir } = jest.requireActual('os');
-    home = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'token-')));
+    home = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(tmpdir(), 'token-'))
+    );
     fs.mkdirSync(path.join(home, 'tmp'));
     (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'tmp'));
     (os.homedir as jest.Mock).mockReturnValue(home);
@@ -100,11 +103,13 @@ onUnix('the token of a desktop', () => {
             ? fs.readFileSync(tokenFile, 'utf8')
             : ''
         };
-        if (launch.token) {
-          expect(modeOf(tokenFile)).toBe(0o600);
+        if (!isRealWin) {
+          if (launch.token) {
+            expect(modeOf(tokenFile)).toBe(0o600);
+          }
+          if (process.platform !== 'win32') expect(modeOf(file)).toBe(0o700);
+          expect(modeOf(path.dirname(file))).toBe(0o700);
         }
-        if (process.platform !== 'win32') expect(modeOf(file)).toBe(0o700);
-        expect(modeOf(path.dirname(file))).toBe(0o700);
         child = Object.assign(new EventEmitter() as any, {
           stdout: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
           stderr: Object.assign(new EventEmitter(), { setEncoding: jest.fn() }),
@@ -178,7 +183,10 @@ onUnix('the token of a desktop', () => {
       expect(logged.join('\n')).not.toContain(token);
       if (engine === 'tinyrange') {
         expect(launch.token).toBe(`${token}\n`);
-        expect(tokenDirectory(launch.script)).toBe(path.dirname(launch.file));
+        const expectedDir = isRealWin
+          ? path.dirname(launch.file).replace(/\\/g, '//')
+          : path.dirname(launch.file);
+        expect(tokenDirectory(launch.script)).toBe(expectedDir);
       } else {
         expect(launch.token).toBe('');
         expect(launch.script).toContain(' -e JUPYTER_TOKEN ');
@@ -187,21 +195,24 @@ onUnix('the token of a desktop', () => {
     }
   );
 
-  it('is handed over also if the temporary folder has a colon', async () => {
-    fs.mkdirSync(path.join(home, 'a:b'));
-    (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'a:b'));
-    const { token } = await createServer('tinyrange').server.start();
-    // The script stays, because /tmp may not allow programs.
-    expect(launch.file).toContain('a:b');
-    const folder = tokenDirectory(launch.script)!;
-    try {
-      expect(folder).not.toContain(':');
-      expect(launch.token).toBe(`${token}\n`);
-      expect(fs.readdirSync(folder)).toEqual([]);
-    } finally {
-      fs.rmSync(folder, { recursive: true, force: true });
+  (isRealWin ? it.skip : it)(
+    'is handed over also if the temporary folder has a colon',
+    async () => {
+      fs.mkdirSync(path.join(home, 'a:b'));
+      (os.tmpdir as jest.Mock).mockReturnValue(path.join(home, 'a:b'));
+      const { token } = await createServer('tinyrange').server.start();
+      // The script stays, because /tmp may not allow programs.
+      expect(launch.file).toContain('a:b');
+      const folder = tokenDirectory(launch.script)!;
+      try {
+        expect(folder).not.toContain(':');
+        expect(launch.token).toBe(`${token}\n`);
+        expect(fs.readdirSync(folder)).toEqual([]);
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
   it('is in no file if the server arguments are replaced', async () => {
     await createServer('tinyrange', true).server.start();
@@ -242,7 +253,9 @@ onUnix('the token of a desktop', () => {
     await spawned;
     fail();
     await expect(failure).rejects.toThrow();
-    expect(fs.readdirSync(path.dirname(launch.file))).toEqual(['launch.sh']);
+    expect(fs.readdirSync(path.dirname(launch.file))).toEqual([
+      launchScriptName
+    ]);
   });
 
   it.each(['docker', 'tinyrange'])(
@@ -272,7 +285,7 @@ onUnix('the token of a desktop', () => {
     const fsMod = require('fs');
     const realWrite = fsMod.writeFileSync;
     jest.spyOn(fsMod, 'writeFileSync').mockImplementation((...args: any[]) => {
-      if (String(args[0]).endsWith('launch.sh')) {
+      if (String(args[0]).endsWith(launchScriptName)) {
         throw new Error('ENOSPC');
       }
       return realWrite.apply(fsMod, args);

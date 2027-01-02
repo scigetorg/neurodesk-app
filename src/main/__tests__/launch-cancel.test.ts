@@ -71,7 +71,7 @@ import * as path from 'path';
 (process as any).resourcesPath = os.tmpdir();
 
 describe('ending a launch', () => {
-  const directory = fs.realpathSync(
+  const directory = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'launch-cancel-'))
   );
   const engine = (execFile as unknown) as jest.Mock;
@@ -669,5 +669,44 @@ describe('ending a launch', () => {
     } finally {
       mockChild.pid = undefined;
     }
+  });
+
+  it('leaves no pending timers after a launch becomes ready, fails, or is stopped', async () => {
+    // Ready: deadline and readiness timers are cleared on resolve.
+    (http.request as jest.Mock).mockImplementationOnce((_url, respond) => {
+      Promise.resolve().then(() =>
+        respond({ statusCode: 200, resume: jest.fn() })
+      );
+      return { on: jest.fn(), setTimeout: jest.fn(), end: jest.fn() };
+    });
+    const readyServer = createServer(EngineType.Docker);
+    await readyServer.start();
+    expect(jest.getTimerCount()).toBe(0);
+
+    // Failed: deadline and readiness timers are cleared on error.
+    const failedServer = createServer(EngineType.Docker);
+    const failed = expect(failedServer.start()).rejects.toThrow('broken');
+    await settle();
+    mockChild.emit('error', new Error('broken'));
+    finishRemoval();
+    await failed;
+    expect(jest.getTimerCount()).toBe(0);
+
+    // Stopped: early exit diagnostics are preserved and exit timers are cleared,
+    // and an exit arriving after stop() starts no new timer.
+    engine.mockClear();
+    const stoppedServer = createServer(EngineType.Docker);
+    const cancelled = expect(stoppedServer.start()).rejects.toThrow(
+      LaunchCancelledError
+    );
+    await settle();
+    mockChild.emit('exit', 1, null);
+    const stopping = stoppedServer.stop();
+    mockChild.emit('exit', 1, null);
+    finishRemoval();
+    await Promise.all([stopping, cancelled]);
+    expect(stoppedServer.launchDiagnostics.launcherExitedEarly).toBe(true);
+    expect(stoppedServer.launchDiagnostics.exitCode).toBe(1);
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

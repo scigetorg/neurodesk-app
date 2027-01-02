@@ -52,7 +52,7 @@ describe('files passed on the command line', () => {
       SessionConfig.createFromArgs({ ...parseArgs(args), cwd })!;
 
     beforeAll(() => {
-      cwd = fs.realpathSync(
+      cwd = fs.realpathSync.native(
         fs.mkdtempSync(path.join(os.tmpdir(), 'session-args-'))
       );
       for (const folder of [
@@ -180,7 +180,7 @@ describe('SessionConfig', () => {
   (process.platform === 'linux' ? it : it.skip)(
     'opens no other file for a name that is not valid UTF-8',
     () => {
-      const directory = fs.realpathSync(
+      const directory = fs.realpathSync.native(
         fs.mkdtempSync(path.join(os.tmpdir(), 'session-name-'))
       );
       const at = (name: string) => path.join(directory, name);

@@ -4,7 +4,7 @@ import * as path from 'path';
 import { toJupyterPath } from '../config/containerMounts';
 
 describe('toJupyterPath', () => {
-  const root = fs.realpathSync(
+  const root = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'mounts-'))
   );
   const at = (...parts: string[]) => path.join(root, ...parts);

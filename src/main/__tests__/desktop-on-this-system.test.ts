@@ -48,7 +48,7 @@ import {
 } from '../utils';
 
 const isWin = process.platform === 'win32';
-const systemTemp = fs.realpathSync(os.tmpdir());
+const systemTemp = fs.realpathSync.native(os.tmpdir());
 const FOLDER_NAME = 'my data é';
 const getUserSetting = userSettings.getValue;
 
@@ -58,7 +58,7 @@ const fs = require('fs');
 const [first, ...rest] = process.argv.slice(1);
 const args = [require('path').basename(first || ''), ...rest];
 fs.appendFileSync(process.env.ENGINE_CALLS,
-  JSON.stringify({ args, cwd: fs.realpathSync(process.cwd()) }) + '\\n');
+  JSON.stringify({ args, cwd: fs.realpathSync.native(process.cwd()) }) + '\\n');
 if (args[0] === 'image') console.log('exists');
 // A first launch has no previous container to remove.
 if (args[0] === 'rm' && args[2] !== 'test-container') process.exit(1);
@@ -84,7 +84,9 @@ let home: string;
 let folder: string;
 
 beforeEach(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-')));
+  base = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-'))
+  );
   home = path.join(base, 'home');
   folder = path.join(home, FOLDER_NAME);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
