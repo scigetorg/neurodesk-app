@@ -127,18 +127,13 @@ function recordedRequests(): any[] {
 }
 
 describe('NdappxServer helpers', () => {
-  it('detects supported host architectures and gates Windows until NEURODESK_NDAPPX_PATH is set', () => {
-    expect(isNdappxSupported('darwin', 'arm64', {})).toBe(true);
-    expect(isNdappxSupported('darwin', 'x64', {})).toBe(false);
-    expect(isNdappxSupported('linux', 'x64', {})).toBe(true);
-    expect(isNdappxSupported('linux', 'arm64', {})).toBe(true);
-    expect(isNdappxSupported('win32', 'x64', {})).toBe(false);
-    expect(
-      isNdappxSupported('win32', 'x64', {
-        NEURODESK_NDAPPX_PATH: 'C:/nd/NeurodeskAppX.exe'
-      })
-    ).toBe(true);
-    expect(isNdappxSupported('win32', 'arm64', {})).toBe(false);
+  it('detects supported host architectures (macOS ARM64, Linux x64/ARM64, Windows x64)', () => {
+    expect(isNdappxSupported('darwin', 'arm64')).toBe(true);
+    expect(isNdappxSupported('darwin', 'x64')).toBe(false);
+    expect(isNdappxSupported('linux', 'x64')).toBe(true);
+    expect(isNdappxSupported('linux', 'arm64')).toBe(true);
+    expect(isNdappxSupported('win32', 'x64')).toBe(true);
+    expect(isNdappxSupported('win32', 'arm64')).toBe(false);
   });
 
   it('includes ndappx in telemetry ALLOWED_ENGINES', () => {

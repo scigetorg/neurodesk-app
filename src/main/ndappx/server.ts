@@ -43,24 +43,15 @@ const SHUTDOWN_TIMEOUT_SECONDS = 30;
 
 /**
  * NeurodeskAppX ships for Apple Silicon macOS, Linux x64/ARM64 and Windows x64.
- *
- * The currently pinned release (v0.10.1) predates `jupyter_first`, and native
- * Glass crashes on Windows RDP / OpenGL 1.1 display adapters. Until a
- * `jupyter_first`-capable release is published and pinned in `package.json`,
- * Windows support is hidden in Settings unless `NEURODESK_NDAPPX_PATH` points
- * to a newer local build.
  */
 export function isNdappxSupported(
   platform: string = process.platform,
-  arch: string = process.arch,
-  env: NodeJS.ProcessEnv = process.env
+  arch: string = process.arch
 ): boolean {
   return (
     (platform === 'darwin' && arch === 'arm64') ||
     (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
-    (platform === 'win32' &&
-      arch === 'x64' &&
-      Boolean(env.NEURODESK_NDAPPX_PATH))
+    (platform === 'win32' && arch === 'x64')
   );
 }
 
@@ -379,13 +370,7 @@ export class NdappxServer implements IServer {
     const platform = this._hooks?.platform ?? process.platform;
     const arch = this._hooks?.arch ?? process.arch;
     const env = this._hooks?.env ?? process.env;
-    if (
-      !(
-        (platform === 'darwin' && arch === 'arm64') ||
-        (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
-        (platform === 'win32' && arch === 'x64')
-      )
-    ) {
+    if (!isNdappxSupported(platform, arch)) {
       throw new Error(
         `This computer (${platform}/${arch}) is not supported by NeurodeskAppX. Please select Docker or Podman in Settings.`
       );

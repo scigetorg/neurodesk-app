@@ -32,8 +32,8 @@ export interface IVMRequestParams {
 
 /**
  * Determine the home mount mode. Windows WHP does not yet support persistent
- * image mounts even when /v1/info reports home_mode: "persistent", so default
- * to ephemeral on Windows until upstream adds Windows persistent mounts.
+ * image mounts; v0.11.1+ reports home_mode: "ephemeral" on Windows, and we
+ * also default to ephemeral on Windows defensively for older builds.
  */
 export function resolveHomeMode(
   defaults: Pick<IInfo['defaults'], 'home_mode'>,
