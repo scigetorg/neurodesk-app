@@ -15,6 +15,7 @@ let onShowProgressListener: ShowProgressListener;
 // The messages that the links on this page send.
 const ALLOWED_MESSAGES: string[] = [
   EventTypeMain.CancelSessionLaunch,
+  EventTypeMain.NativeReopenDesktop,
   EventTypeMain.ShowLogs,
   EventTypeMain.ShowWelcomeView
 ];

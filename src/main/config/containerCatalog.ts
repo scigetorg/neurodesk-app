@@ -8,6 +8,7 @@ import {
   CatalogEntryResult,
   IContainerCatalogEntry,
   isEntryCompatible,
+  isTrustedNdappxRegistry,
   isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
@@ -189,15 +190,31 @@ export class ContainerCatalog {
 
   private _validateEntry(id: string, raw: unknown): CatalogEntryResult {
     const result = validateCatalogEntry(id, raw);
-    if (
-      result.ok === true &&
-      !this._options.allowAnyRegistry &&
-      !isTrustedRegistry(result.entry.registry)
-    ) {
-      return {
-        ok: false,
-        errors: [`${id}.registry: ${result.entry.registry} is not trusted`]
-      };
+    if (result.ok === true && !this._options.allowAnyRegistry) {
+      if (!isTrustedRegistry(result.entry.registry)) {
+        return {
+          ok: false,
+          errors: [`${id}.registry: ${result.entry.registry} is not trusted`]
+        };
+      }
+      const ndappx = result.entry.ndappx;
+      if (ndappx?.registry && !isTrustedNdappxRegistry(ndappx.registry)) {
+        return {
+          ok: false,
+          errors: [`${id}.ndappx.registry: ${ndappx.registry} is not trusted`]
+        };
+      }
+      if (ndappx?.image) {
+        const lastColon = ndappx.image.lastIndexOf(':');
+        const repo =
+          lastColon > 0 ? ndappx.image.slice(0, lastColon) : ndappx.image;
+        if (!isTrustedNdappxRegistry(repo)) {
+          return {
+            ok: false,
+            errors: [`${id}.ndappx.image: ${ndappx.image} is not trusted`]
+          };
+        }
+      }
     }
     return result;
   }

@@ -64,6 +64,15 @@ describe('settings across restarts', () => {
     expect(restarted.getValue(SettingType.engineType)).toBe(
       EngineType.TinyRange
     );
+
+    settings.setValue(SettingType.engineType, EngineType.NeurodeskAppX);
+    settings.save();
+    expect(JSON.parse(fs.readFileSync(userFile, 'utf8')).engineType).toBe(
+      'ndappx'
+    );
+    expect(new UserSettings().getValue(SettingType.engineType)).toBe(
+      EngineType.NeurodeskAppX
+    );
   });
 
   it('uses the user’s launch settings and leaves a project’s conflicting file intact', () => {

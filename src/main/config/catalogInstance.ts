@@ -13,7 +13,7 @@ export const DEFAULT_CONTAINER_ID = 'neurodesk';
 /** The hosted catalog lists the same container under its domain. */
 const DEFAULT_CONTAINER_IDS = [DEFAULT_CONTAINER_ID, 'neuroimaging'];
 
-function isDefaultContainer(id: string): boolean {
+export function isDefaultContainer(id: string): boolean {
   return DEFAULT_CONTAINER_IDS.includes(id);
 }
 

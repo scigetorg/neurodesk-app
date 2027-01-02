@@ -87,6 +87,18 @@ export interface ContainerConfig {
   eessiCatalogUrl?: string;
   downloadUrls?: string[];
   tags?: string[];
+  /** Overrides for the NeurodeskAppX engine. */
+  ndappx?: {
+    /**
+     * Full image reference (repository:tag) for the VM. NeurodeskAppX needs a
+     * systemd image with neurodesktop-glass.service, which the Docker image
+     * is not, and Glass tags do not follow the Neurodesktop release versions,
+     * so this pins the tag. Takes precedence over `registry`.
+     */
+    image?: string;
+    /** Image repository for the VM, used with the selected version. */
+    registry?: string;
+  };
 }
 
 /**
@@ -511,6 +523,22 @@ export class ContainerConfigParser {
    */
   public getImageName(): string {
     return `${this.containerConfig.registry}:${this.version}`;
+  }
+
+  /**
+   * Image reference NeurodeskAppX pulls: `ndappx.image` when set, otherwise
+   * `ndappx.registry` with the selected version, or `null` when this entry
+   * does not configure a NeurodeskAppX VM image.
+   */
+  public getNdappxImageName(): string | null {
+    const ndappx = this.containerConfig.ndappx;
+    if (ndappx?.image) {
+      return ndappx.image;
+    }
+    if (ndappx?.registry) {
+      return `${ndappx.registry}:${this.version}`;
+    }
+    return null;
   }
 
   /**

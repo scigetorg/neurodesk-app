@@ -6,6 +6,7 @@ export const ALLOWED_ENGINES = new Set([
   'docker',
   'podman',
   'tinyrange',
+  'ndappx',
   'unknown'
 ]);
 export const ALLOWED_CVMFS_MODES = new Set(['true', 'false', 'unknown']);

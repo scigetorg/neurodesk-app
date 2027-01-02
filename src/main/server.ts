@@ -14,8 +14,8 @@ import * as path from 'path';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { getBaseContainerConfigPath, getTinyrangeBinaryPath } from './appPaths';
+import { NdappxServer } from './ndappx/server';
 import { EventTypeMain } from './eventtypes';
-import { showNotice } from './noticedialog/noticedialog';
 import { ensureShellEnvReady } from './shellEnv';
 import { IDisposable, SERVER_TOKEN_PREFIX } from './tokens';
 import {
@@ -38,13 +38,9 @@ import {
   escapeForScript,
   expandHome,
   findAdditionalDirectory,
-  findShellSign,
   getFreePort,
   getUserDataDir,
-  hasOtherHome,
-  hasUnreadHome,
   holdsHome,
-  isControlSign,
   quoteForShell
 } from './utils';
 
@@ -75,6 +71,7 @@ import {
 import { IContainerCatalogEntry } from './config/containerCatalogSchema';
 import { canonicalDirectory, IContainerMount } from './config/containerMounts';
 import { getDefaultStorageDirectory } from './config/storageMount';
+import { findStorageDirectory, showNotices } from './config/storagePath';
 import {
   defaultContainerId,
   getContainerCatalog,
@@ -1024,70 +1021,6 @@ function engineEnv(serverEnvVars: KeyValueMap): NodeJS.ProcessEnv {
   return { ...process.env, ...withPath(serverEnvVars) };
 }
 
-/** The default folder has no name that a user typed, so it is never refused. */
-function checkStorageSigns(
-  setting: string,
-  defaultFolder: string,
-  serverInfo: JupyterServer.IInfo,
-  engine: EngineType
-): void {
-  if (hasOtherHome(setting, serverInfo.serverEnvVars)) {
-    throw new Error(
-      `The storage directory "${setting}" can't be used, because the environment variables in the settings name another home folder. Open the settings and enter the full path of the folder.`
-    );
-  }
-  if (hasUnreadHome(setting, engine)) {
-    throw new Error(
-      `The storage directory "${setting}" can't be used, because earlier versions did not find your home folder with it and used another folder. Open the settings and enter the full path of the folder.`
-    );
-  }
-  if (!expandHome(setting).trim()) {
-    throw new Error(
-      `The storage directory "${setting}" can't be used, because it names no folder. Open the settings and enter the full path of a folder, or leave the field empty for the default folder.`
-    );
-  }
-  const sign = findShellSign(setting, engine);
-  const quoted = `"${setting.trim()}"`;
-  const canBeQuoted =
-    !isControlSign(sign) &&
-    path.isAbsolute(expandHome(setting)) &&
-    !findShellSign(quoted, engine) &&
-    !hasUnreadHome(quoted, engine);
-  if (sign && expandHome(setting) !== defaultFolder) {
-    throw new Error(
-      `The storage directory "${setting}" can't be used because of the sign ${
-        isControlSign(sign)
-          ? 'for a tab, a new line or something else that is not visible'
-          : sign.replace(/^ '?-/, '- after a space')
-      } in it: earlier versions could take it for another folder. Open the settings and enter the full path of a folder without this sign, or leave the field empty for the default folder. If the sign is in the name of your home folder, let the path start with ${
-        process.platform === 'win32' ? '%USERPROFILE%' : '~'
-      } instead.${
-        canBeQuoted
-          ? ' If it belongs to the name of the folder, put double quotes around the whole path.'
-          : ''
-      }`
-    );
-  }
-}
-
-/** The storage folder that the user chose. Its path must be clear. */
-function findStorageDirectory(
-  setting: string,
-  defaultFolder: string,
-  serverInfo: JupyterServer.IInfo,
-  engine: EngineType
-): string {
-  const folder = expandHome(setting);
-  checkStorageSigns(setting, defaultFolder, serverInfo, engine);
-  const clear = folder && dropParentSteps(folder);
-  if (folder && !clear) {
-    throw new Error(
-      `The storage directory "${setting}" can't be used. Enter its full path without ".." in the settings.`
-    );
-  }
-  return clear;
-}
-
 /** Docker and Podman read a ":" in a folder name as the end of the name. */
 function canMount(folder: string): boolean {
   return process.platform === 'win32' || !folder.includes(':');
@@ -1139,21 +1072,6 @@ function describeClosedFolder(folder: string, engineType: EngineType): string {
   return `${problem} The app does not change the permissions of this folder. To allow it, you can run: chmod o+rwx -- ${quoteForShell(
     folder
   )} - other users of this computer may then get access to the folder too.`;
-}
-
-const shownNotices = new Set<string>();
-
-/** Show each notice once, and let the launch go on. */
-function showNotices(notices: string[]): void {
-  const message = [...new Set(notices)].filter(
-    notice => !shownNotices.has(notice)
-  );
-  if (message.length === 0) {
-    return;
-  }
-  message.forEach(notice => shownNotices.add(notice));
-  log.warn(message.join('\n'));
-  showNotice('Folders', message);
 }
 
 /**
@@ -1261,7 +1179,7 @@ async function createLaunchScript(
     ? findStorageDirectory(
         customStorageDirectory,
         defaultFolder,
-        serverInfo,
+        serverInfo.serverEnvVars,
         engineType
       )
     : defaultFolder;
@@ -1564,7 +1482,23 @@ function signalGroup(
   }
 }
 
-export class JupyterServer {
+/**
+ * What the session window and server factory need from a server, whichever
+ * engine runs it.
+ */
+export interface IServer {
+  readonly info: JupyterServer.IInfo;
+  readonly launchDiagnostics: ILaunchDiagnostics;
+  readonly containerEntry: IContainerCatalogEntry;
+  readonly launching: boolean;
+  readonly stopping: boolean;
+  readonly stopped: boolean;
+  readonly started: Promise<boolean>;
+  start(port?: number, token?: string): Promise<JupyterServer.IInfo>;
+  stop(): Promise<void>;
+}
+
+export class JupyterServer implements IServer {
   constructor(options: JupyterServer.IOptions, progressView: ProgressView) {
     this._options = options;
     this._progressView = progressView;
@@ -2350,6 +2284,7 @@ export class JupyterServer {
   private _launcherEnded = false;
   private _info: JupyterServer.IInfo = {
     type: 'local',
+    displayMode: 'lab',
     engine: null,
     url: null,
     port: null,
@@ -2477,8 +2412,13 @@ export namespace JupyterServer {
 
   export interface IInfo {
     type: 'local' | 'remote';
+    /**
+     * 'lab': JupyterLab at `url`, shown in the lab view.
+     * 'native': the engine opens its own desktop window; `url` is null.
+     */
+    displayMode: 'lab' | 'native';
     engine: EngineType;
-    url: URL;
+    url: URL | null;
     port: number;
     token: string;
     workingDirectory: string;
@@ -2540,6 +2480,11 @@ export interface IServerFactory {
     progressView?: ProgressView,
     check?: () => void
   ) => Promise<JupyterServerFactory.IFactoryItem>;
+
+  /**
+   * Whether any tracked non-stopped server uses the given engine.
+   */
+  hasRunningEngine: (engine: EngineType) => boolean;
 
   /**
    * Kill all currently running servers.
@@ -2639,7 +2584,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
     try {
       // Nothing may be awaited between the last check and the list below, or
       // two launches at the same time could both pass.
-      let other: JupyterServer | undefined;
+      let other: IServer | undefined;
       while ((other = findConflict())) {
         if (!other.stopping) {
           throw new DesktopRunningError(
@@ -2699,6 +2644,15 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   }
 
   /**
+   * Whether any tracked non-stopped server uses the given engine.
+   */
+  hasRunningEngine(engine: EngineType): boolean {
+    return this._servers.some(
+      ({ server }) => !server.stopped && server.info.engine === engine
+    );
+  }
+
+  /**
    * Kill all currently running servers.
    *
    * @return a promise that is fulfilled when all servers are killed.
@@ -2735,10 +2689,10 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   /**
    * The server in use that a launch of this one would end. A desktop has one
    * container per user, which a launch replaces. All TinyRange desktops share
-   * one data folder, which a launch clears.
+   * one data folder, which a launch clears. NeurodeskAppX allows one active VM.
    */
-  private _findConflict(server: JupyterServer): JupyterServer | undefined {
-    const containerName = ({ info, containerEntry }: JupyterServer) =>
+  private _findConflict(server: IServer): IServer | undefined {
+    const containerName = ({ info, containerEntry }: IServer) =>
       info.containerName ??
       getUserScopedContainerName(containerEntry.containerName);
     return this._servers.find(
@@ -2748,6 +2702,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
         !other.stopped &&
         other.info.engine === server.info.engine &&
         (server.info.engine === EngineType.TinyRange ||
+          server.info.engine === EngineType.NeurodeskAppX ||
           containerName(other) === containerName(server))
     )?.server;
   }
@@ -2758,7 +2713,7 @@ export class JupyterServerFactory implements IServerFactory, IDisposable {
   ): JupyterServerFactory.IFactoryItem {
     let item: JupyterServerFactory.IFactoryItem = {
       factoryId: this._nextId++,
-      server: new JupyterServer(opts, progressView),
+      server: createServerForEngine(opts, progressView),
       closing: null,
       used: false
     };
@@ -2851,8 +2806,22 @@ export namespace JupyterServerFactory {
     closing: Promise<void>;
 
     /**
-     * The actual Jupyter server object.
+     * The actual server object.
      */
-    server: JupyterServer;
+    server: IServer;
   }
+}
+
+function createServerForEngine(
+  opts: JupyterServer.IOptions,
+  progressView?: ProgressView
+): IServer {
+  const workingDir =
+    opts?.workingDirectory || userSettings.resolvedWorkingDirectory;
+  const engine = new WorkspaceSettings(workingDir).getValue(
+    SettingType.engineType
+  );
+  return engine === EngineType.NeurodeskAppX
+    ? new NdappxServer(opts, progressView)
+    : new JupyterServer(opts, progressView);
 }

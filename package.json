@@ -3,6 +3,7 @@
   "jlab_version": "4.0.0-1",
   "version": "2.3.6",
   "tinyrange_version": "0.4.0",
+  "ndappx_version": "0.10.1",
   "description": "Sciget desktop app for scientific computing",
   "main": "./build/out/main/main.js",
   "scripts": {
@@ -107,6 +108,10 @@
         {
           "from": "tinyrange",
           "to": "app/tinyrange"
+        },
+        {
+          "from": "ndappx",
+          "to": "app/ndappx"
         }
       ]
     },
@@ -128,6 +133,10 @@
         {
           "from": "tinyrange",
           "to": "resources/app/tinyrange"
+        },
+        {
+          "from": "ndappx",
+          "to": "resources/app/ndappx"
         }
       ],
       "icon": "dist-resources/icon.ico"
@@ -191,6 +200,10 @@
             "!**/tinyqemu/{qemu-system-aarch64,qemu-system-x86_64}"
           ],
           "to": "app/tinyrange"
+        },
+        {
+          "from": "ndappx",
+          "to": "app/ndappx"
         }
       ]
     },

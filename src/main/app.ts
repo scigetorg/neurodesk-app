@@ -23,6 +23,7 @@ import {
   CtrlWBehavior,
   DEFAULT_WIN_HEIGHT,
   DEFAULT_WIN_WIDTH,
+  EngineType,
   LogLevel,
   SettingType,
   StartupMode,
@@ -1060,13 +1061,21 @@ export class JupyterApplication implements IApplication, IDisposable {
   }
 
   private _quit(): void {
+    // NeurodeskAppX shuts its VM down gracefully (up to two 30s shutdown
+    // attempts plus process exit); check active servers as well as the current
+    // setting so switching engines mid-session doesn't cut shutdown short.
+    const hasNdappx =
+      this._serverFactory?.hasRunningEngine(EngineType.NeurodeskAppX) ||
+      userSettings.getValue(SettingType.engineType) ===
+        EngineType.NeurodeskAppX;
+    const timeoutMs = hasNdappx ? 90000 : 15000;
     const forceExit = setTimeout(() => {
-      log.warn('Shutdown timed out after 15s, forcing exit');
+      log.warn(`Shutdown timed out after ${timeoutMs / 1000}s, forcing exit`);
       captureShutdownTimeout();
       void closeTelemetry(1500).finally(() => {
         process.exit(1);
       });
-    }, 15000);
+    }, timeoutMs);
     forceExit.unref();
 
     this.dispose()

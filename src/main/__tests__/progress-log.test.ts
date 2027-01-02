@@ -61,13 +61,14 @@ it('updates download progress without losing the Cancel link under the pointer',
   expect(document.querySelector('#progress-detail a')).toBeNull();
 });
 
-it('limits the progress page to three parameterless actions', () => {
+it('limits the progress page to four parameterless actions', () => {
   for (const channel of [...Object.values(EventTypeMain), 'unknown']) {
     bridge.electronAPI.sendMessageToMain(channel, 'unexpected payload');
   }
   expect(ipc.send.mock.calls.map(([event]) => event).sort()).toEqual(
     [
       EventTypeMain.CancelSessionLaunch,
+      EventTypeMain.NativeReopenDesktop,
       EventTypeMain.ShowLogs,
       EventTypeMain.ShowWelcomeView
     ].sort()

@@ -56,6 +56,7 @@ import { isFile, isFolder, SessionConfig } from '../config/sessionconfig';
 import { ISignal, Signal } from '@lumino/signaling';
 import { EventTypeMain } from '../eventtypes';
 import { EventManager } from '../eventmanager';
+import { INativeSessionStatus, NdappxServer } from '../ndappx/server';
 import {
   captureLocalSessionBlocked,
   captureLocalSessionCancelled,
@@ -71,6 +72,35 @@ export enum ContentViewType {
   Welcome = 'welcome',
   Lab = 'lab'
 }
+
+/** Failure hint and install link shown when a session cannot start. */
+const ENGINE_HELP: {
+  [engine: string]: { check: string; url: string; linkText: string };
+} = {
+  docker: {
+    check: 'Check if Docker is running and try again.',
+    url: 'https://docs.docker.com/engine/install/',
+    linkText: 'Install Docker'
+  },
+  podman: {
+    check: 'Check if Podman is running and try again.',
+    url: 'https://podman.io/docs/installation',
+    linkText: 'Install Podman'
+  },
+  tinyrange: {
+    check: 'Check if QEMU is running and try again.',
+    url:
+      'https://www.neurodesk.org/docs/getting-started/local/neurodeskapp/#install-qemu',
+    linkText: 'Install QEMU'
+  },
+  ndappx: {
+    check:
+      'Check that hardware virtualization is available (KVM on Linux, Windows Hypervisor Platform on Windows) and try again.',
+    url:
+      'https://github.com/neurodesk/crumblecracker/blob/main/docs/headless.md',
+    linkText: 'NeurodeskAppX requirements'
+  }
+};
 
 export interface IServerInfo {
   type: 'local' | 'remote';
@@ -328,6 +358,7 @@ export class SessionWindow implements IDisposable {
       try {
         await stopped.server.stop();
       } finally {
+        this._disconnectNdappxStatus(stopped.server);
         // Another session may have started while this one was stopping.
         if (this._server === stopped) {
           this._server = null;
@@ -434,6 +465,13 @@ export class SessionWindow implements IDisposable {
   }
 
   private _loadLabView() {
+    if (this._server?.server instanceof NdappxServer) {
+      this._connectNdappxStatus(this._server.server);
+    }
+    if (this._isNativeSession) {
+      this._loadNativeSessionView();
+      return;
+    }
     if (!this._sessionConfig?.url) {
       this._showProgressView(
         'Failed to load JupyterLab',
@@ -619,14 +657,7 @@ export class SessionWindow implements IDisposable {
           `
         );
 
-        let installEngineURL =
-          this._engineType === 'docker'
-            ? '<div class="message-row"><a href="https://docs.docker.com/engine/install/">Install Docker</a></div>'
-            : this._engineType === 'podman'
-            ? '<div class="message-row"><a href="https://podman.io/docs/installation">Install Podman</a></div>'
-            : '<div class="message-row"><a href="https://www.neurodesk.org/docs/getting-started/local/neurodeskapp/#install-qemu">Install QEMU</a></div>';
-        let engineName =
-          this._engineType.charAt(0).toUpperCase() + this._engineType.slice(1);
+        const engineHelp = ENGINE_HELP[this._engineType] || ENGINE_HELP.docker;
 
         this._beginLaunch();
         try {
@@ -662,12 +693,14 @@ export class SessionWindow implements IDisposable {
             return;
           }
           this._showProgressView(
-            `Failed to create session!\nCheck if ${
-              this._engineType === 'tinyrange' ? 'QEMU' : engineName
-            } is running and try again.`,
+            `Failed to create session!\n${engineHelp.check}`,
             `
-            <div class="message-row">${escapeXML(String(error))}</div>
-            ${installEngineURL}
+            <div class="message-row">${escapeXML(
+              error?.message || String(error)
+            )}</div>
+            <div class="message-row"><a href="${engineHelp.url}">${
+              engineHelp.linkText
+            }</a></div>
             <div class="message-row">
               <a href="https://github.com/scigetorg/neurodesk-app/blob/master/user-guide.md#uninstalling-sciget">Or follow these instructions to uninstall and reinstall Sciget</a>
             </div>
@@ -691,7 +724,9 @@ export class SessionWindow implements IDisposable {
         this._updateSessionWindowPositionConfig();
         this._sessionConfigChanged.emit();
 
-        if (type === 'notebook') {
+        if (this._isNativeSession) {
+          // The native session panel lives in the progress view.
+        } else if (type === 'notebook') {
           this.labView.labUIReady.then(() => {
             // this.labView.newNotebook();
             this._hideProgressView();
@@ -840,6 +875,22 @@ export class SessionWindow implements IDisposable {
     });
 
     this._evm.registerEventHandler(
+      EventTypeMain.NativeReopenDesktop,
+      async event => {
+        if (
+          event.sender !== this._progressView?.view?.view?.webContents ||
+          !this._isNativeSession
+        ) {
+          return;
+        }
+        const server = this._server?.server;
+        if (server instanceof NdappxServer) {
+          await server.reopenDesktop();
+        }
+      }
+    );
+
+    this._evm.registerEventHandler(
       EventTypeMain.ShowWelcomeView,
       async event => {
         if (event.sender !== this._progressView?.view?.view?.webContents) {
@@ -940,6 +991,7 @@ export class SessionWindow implements IDisposable {
   private _updateContentView() {
     this._removeWelcomeView();
     if (this._contentViewType === ContentViewType.Welcome) {
+      this._disconnectNdappxStatus();
       this._titleBarView.showServerStatus(false);
       if (this._labView) {
         this._window.contentView.removeChildView(this._labView.view);
@@ -1216,7 +1268,21 @@ export class SessionWindow implements IDisposable {
     this._updateSessionWindowPositionConfig();
     this._sessionConfigChanged.emit();
 
-    if (filesToOpen) {
+    if (this._isNativeSession) {
+      // The native session panel lives in the progress view.
+      if (
+        filesToOpen &&
+        filesToOpen.length > 0 &&
+        !this._window.isDestroyed()
+      ) {
+        void dialog.showMessageBox(this._window, {
+          type: 'info',
+          message: 'Open files from the desktop window',
+          detail:
+            'The native Neurodesk desktop window does not open host files directly. Open them from inside the desktop window instead.'
+        });
+      }
+    } else if (filesToOpen) {
       const { mounts } = this._server.server.info;
       this.labView.labUIReady.then(async () => {
         this._hideProgressView();
@@ -1327,6 +1393,109 @@ export class SessionWindow implements IDisposable {
     this._updateContentView();
   }
 
+  private get _isNativeSession(): boolean {
+    return this._server?.server?.info?.displayMode === 'native';
+  }
+
+  private _connectNdappxStatus(server: NdappxServer) {
+    if (this._ndappxStatusServer === server) {
+      return;
+    }
+    this._disconnectNdappxStatus();
+    server.statusChanged.connect(this._onNdappxStatus, this);
+    this._ndappxStatusServer = server;
+  }
+
+  private _disconnectNdappxStatus(only?: unknown) {
+    if (!this._ndappxStatusServer) {
+      return;
+    }
+    if (only !== undefined && this._ndappxStatusServer !== only) {
+      return;
+    }
+    this._ndappxStatusServer.statusChanged.disconnect(
+      this._onNdappxStatus,
+      this
+    );
+    this._ndappxStatusServer = null;
+  }
+
+  /**
+   * When NeurodeskAppX draws the desktop in its own native Glass window, this
+   * window shows the session status and controls in the progress view instead
+   * of JupyterLab.
+   */
+  private _loadNativeSessionView() {
+    const server = this._server?.server;
+    if (!(server instanceof NdappxServer)) {
+      return;
+    }
+    this.titleBarView.setTitle('Neurodesk desktop');
+    this._window.setTitle('Neurodesk desktop');
+    this._connectNdappxStatus(server);
+    this._onNdappxStatus(server, server.status);
+  }
+
+  private _onNdappxStatus(sender: NdappxServer, status: INativeSessionStatus) {
+    if (this._window.isDestroyed() || this._server?.server !== sender) {
+      return;
+    }
+    // In Jupyter-first ('lab') mode, only an unexpected VM/process end takes
+    // over the window; native Glass window open/close events do not apply.
+    if (!this._isNativeSession && status.state !== 'ended') {
+      return;
+    }
+    const link = (event: EventTypeMain, text: string) =>
+      `<div class="message-row"><a href="javascript:void(0);" onclick="sendMessageToMain('${event}')">${text}</a></div>`;
+    const message = status.message
+      ? `<div class="message-row">${escapeXML(status.message)}</div>`
+      : '';
+    const image = escapeXML(
+      sender.imageReference ||
+        `${sender.info.containerConfigName || ''} ${
+          sender.info.imageVersion || ''
+        }`.trim()
+    );
+    const imageRow = image
+      ? `<div class="message-row">Image: ${image}</div>`
+      : '';
+    const stop = link(EventTypeMain.ShowWelcomeView, 'Stop session');
+    const logs = link(EventTypeMain.ShowLogs, 'Show logs');
+
+    switch (status.state) {
+      case 'open':
+        this._showProgressView(
+          'Neurodesk desktop is running',
+          `<div class="message-row">The desktop is open in its own window.</div>${imageRow}${stop}${logs}`,
+          false
+        );
+        break;
+      case 'closed':
+        this._showProgressView(
+          'Neurodesk desktop window closed',
+          `<div class="message-row">The virtual machine is still running.</div>${message}${imageRow}${link(
+            EventTypeMain.NativeReopenDesktop,
+            'Reopen desktop'
+          )}${stop}${logs}`,
+          false
+        );
+        break;
+      case 'opening':
+        this._showProgressView('Opening desktop window', imageRow, true);
+        break;
+      case 'ended':
+        this._showProgressView(
+          'Neurodesk session ended',
+          `${message}${imageRow}${link(
+            EventTypeMain.ShowWelcomeView,
+            'Go to Welcome Page'
+          )}${logs}`,
+          false
+        );
+        break;
+    }
+  }
+
   private _closeSession() {
     if (this._isLaunching) {
       // The launch ends by itself and shows the welcome page or an error, so
@@ -1337,6 +1506,10 @@ export class SessionWindow implements IDisposable {
         log.error('Failed to stop the session:', error);
       });
       return;
+    }
+
+    if (this._isNativeSession) {
+      this._showProgressView('Stopping Neurodesk', '', true);
     }
 
     const showWelcome = (error?: Error) => {
@@ -1396,6 +1569,7 @@ export class SessionWindow implements IDisposable {
   private _serverFactory: IServerFactory;
   private _app: IApplication;
   private _server: JupyterServerFactory.IFactoryItem;
+  private _ndappxStatusServer: NdappxServer | null = null;
   private _remoteServerSelectDialog: RemoteServerSelectDialog;
   private _disposePromise: Promise<void>;
   private _disposed = false;

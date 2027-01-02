@@ -82,3 +82,24 @@ export function getTinyrangeBinaryPath(isWin: boolean): string {
     : path.join(process.resourcesPath, 'app', 'tinyrange', binary)
   ).replace(/\\/g, '/');
 }
+
+/**
+ * Path of the bundled NeurodeskAppX executable. NEURODESK_NDAPPX_PATH
+ * overrides it, e.g. to point at a local crumblecracker build.
+ */
+export function getNdappxBinaryPath(
+  platform: string = process.platform
+): string {
+  if (process.env.NEURODESK_NDAPPX_PATH) {
+    return process.env.NEURODESK_NDAPPX_PATH;
+  }
+  const binary =
+    platform === 'win32'
+      ? 'NeurodeskAppX.exe'
+      : platform === 'darwin'
+      ? path.join('NeurodeskAppX.app', 'Contents', 'MacOS', 'NeurodeskAppX')
+      : 'NeurodeskAppX';
+  return process.env.NODE_ENV === 'development' || !process.resourcesPath
+    ? path.join(__dirname, '..', '..', '..', 'ndappx', binary)
+    : path.join(process.resourcesPath, 'app', 'ndappx', binary);
+}

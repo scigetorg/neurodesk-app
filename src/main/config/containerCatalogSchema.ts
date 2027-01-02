@@ -30,6 +30,8 @@ export const CONTAINER_ID_PATTERN = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$/;
 export const REGISTRY_PATTERN = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 /** Docker image tag. */
 export const TAG_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+/** Full image reference (repository:tag) used by ndappx.image. */
+export const IMAGE_REF_PATTERN = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 /** Docker container and volume names. */
 export const DOCKER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 /** Same rule as validateStorageMount: a single directory name. */
@@ -62,6 +64,12 @@ const TRUSTED_ORGANISATIONS = new Map([
   ['ghcr.io', ['neurodesk', 'scigetorg']]
 ]);
 
+/** Organisations whose images the NeurodeskAppX VM engine may boot. */
+const TRUSTED_NDAPPX_ORGANISATIONS = new Map([
+  ['docker.io', ['vnmd']],
+  ['ghcr.io', ['neurodesk', 'scigetorg', 'tinyrange']]
+]);
+
 /** Whether an image repository belongs to a Neurodesk or SciGet organisation. */
 export function isTrustedRegistry(registry: string): boolean {
   if (!REGISTRY_PATTERN.test(registry)) {
@@ -73,6 +81,18 @@ export function isTrustedRegistry(registry: string): boolean {
   return (
     image.length > 0 &&
     (TRUSTED_ORGANISATIONS.get(host)?.includes(organisation) ?? false)
+  );
+}
+
+/** Whether an image repository is trusted for the NeurodeskAppX VM engine. */
+export function isTrustedNdappxRegistry(registry: string): boolean {
+  if (!REGISTRY_PATTERN.test(registry)) {
+    return false;
+  }
+  const [host, organisation, ...image] = registry.split('/');
+  return (
+    image.length > 0 &&
+    (TRUSTED_NDAPPX_ORGANISATIONS.get(host)?.includes(organisation) ?? false)
   );
 }
 
@@ -227,6 +247,43 @@ export function validateCatalogEntry(
       entry.minAppVersion = raw.minAppVersion;
     } else {
       fail('minAppVersion', 'must be a semver version such as 2.1.0');
+    }
+  }
+
+  if (raw.ndappx !== undefined) {
+    if (!isPlainObject(raw.ndappx)) {
+      fail('ndappx', 'must be an object');
+    } else {
+      const ndappx: { image?: string; registry?: string } = {};
+      if (raw.ndappx.image !== undefined) {
+        if (
+          typeof raw.ndappx.image === 'string' &&
+          IMAGE_REF_PATTERN.test(raw.ndappx.image)
+        ) {
+          ndappx.image = raw.ndappx.image;
+        } else {
+          fail(
+            'ndappx.image',
+            `must be a string matching ${IMAGE_REF_PATTERN}`
+          );
+        }
+      }
+      if (raw.ndappx.registry !== undefined) {
+        if (
+          typeof raw.ndappx.registry === 'string' &&
+          REGISTRY_PATTERN.test(raw.ndappx.registry)
+        ) {
+          ndappx.registry = raw.ndappx.registry;
+        } else {
+          fail(
+            'ndappx.registry',
+            `must be a string matching ${REGISTRY_PATTERN}`
+          );
+        }
+      }
+      if (ndappx.image !== undefined || ndappx.registry !== undefined) {
+        entry.ndappx = ndappx;
+      }
     }
   }
 

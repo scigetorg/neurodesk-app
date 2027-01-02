@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   isEntryCompatible,
+  isTrustedNdappxRegistry,
   isTrustedRegistry,
   parseCatalogDocument,
   validateCatalogEntry
@@ -32,7 +33,10 @@ const validEntry = () => ({
   eessiCatalogUrl: 'https://example.org/eessi.json',
   downloadUrls: ['https://example.org/releases/{file}'],
   tags: ['neuroimaging', 'MRI'],
-  minAppVersion: '2.1.0'
+  minAppVersion: '2.1.0',
+  ndappx: {
+    image: 'ghcr.io/tinyrange/neurodesktop-glass:latest-estargz'
+  }
 });
 
 // Each case changes one field that supplies a launch argument, display text,
@@ -110,7 +114,19 @@ const INVALID: Array<[string, string, unknown]> = [
   ['tags not a list', 'tags', 'mri'],
   ['too many tags', 'tags', Array(21).fill('mri')],
   ['minAppVersion not semver', 'minAppVersion', '2.1'],
-  ['minAppVersion as number', 'minAppVersion', 2]
+  ['minAppVersion as number', 'minAppVersion', 2],
+  ['ndappx not an object', 'ndappx', 'ghcr.io/tinyrange/glass:latest'],
+  ['ndappx image without tag', 'ndappx', { image: 'ghcr.io/tinyrange/glass' }],
+  [
+    'ndappx image with shell separator',
+    'ndappx',
+    { image: 'ghcr.io/tinyrange/glass:latest;id' }
+  ],
+  [
+    'ndappx registry with tag',
+    'ndappx',
+    { registry: 'ghcr.io/tinyrange/glass:latest' }
+  ]
 ];
 
 const REQUIRED = [
@@ -478,5 +494,20 @@ describe('isTrustedRegistry', () => {
     'constructor/vnmd/neurodesktop'
   ])('refuses "%s"', registry => {
     expect(isTrustedRegistry(registry)).toBe(false);
+  });
+
+  it.each([
+    'docker.io/vnmd/neurodesktop',
+    'ghcr.io/neurodesk/neurodesktop',
+    'ghcr.io/scigetorg/microdesktop',
+    'ghcr.io/tinyrange/neurodesktop-glass'
+  ])('trusts %s for ndappx', registry => {
+    expect(isTrustedNdappxRegistry(registry)).toBe(true);
+  });
+
+  it('refuses untrusted registries for ndappx', () => {
+    expect(isTrustedNdappxRegistry('ghcr.io/evil/neurodesktop-glass')).toBe(
+      false
+    );
   });
 });

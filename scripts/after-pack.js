@@ -25,8 +25,8 @@ function stripWorldWritableBits(targetPath) {
 }
 
 /**
- * TinyRange v0.4.0 publishes only darwin-arm64 (no darwin-x64 binary).
- * Remove the arm64 TinyRange directory from macOS x64 app bundles so Intel
+ * TinyRange v0.4.0 and NeurodeskAppX publish only darwin-arm64 (no darwin-x64
+ * binary). Remove those arm64 directories from macOS x64 app bundles so Intel
  * Mac packages never ship wrong-architecture binaries.
  */
 function pruneUnsupportedMacTinyRange(context) {
@@ -39,19 +39,21 @@ function pruneUnsupportedMacTinyRange(context) {
     return;
   }
   const appName = context.packager.appInfo.productFilename;
-  const tinyrangeDir = path.join(
-    context.appOutDir,
-    `${appName}.app`,
-    'Contents',
-    'Resources',
-    'app',
-    'tinyrange'
-  );
-  if (fs.existsSync(tinyrangeDir)) {
-    fs.rmSync(tinyrangeDir, { recursive: true, force: true });
-    console.log(
-      `[afterPack] Removed unsupported arm64 tinyrange from macOS x64 bundle: ${tinyrangeDir}`
+  for (const dirName of ['tinyrange', 'ndappx']) {
+    const engineDir = path.join(
+      context.appOutDir,
+      `${appName}.app`,
+      'Contents',
+      'Resources',
+      'app',
+      dirName
     );
+    if (fs.existsSync(engineDir)) {
+      fs.rmSync(engineDir, { recursive: true, force: true });
+      console.log(
+        `[afterPack] Removed unsupported arm64 ${dirName} from macOS x64 bundle: ${engineDir}`
+      );
+    }
   }
 }
 
