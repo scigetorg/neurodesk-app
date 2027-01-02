@@ -257,7 +257,7 @@ describe('SessionConfig', () => {
   });
 
   it('restores only existing notebooks from an older, unpinned session with relative paths', () => {
-    const folder = fs.realpathSync(
+    const folder = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'restore-'))
     );
     try {

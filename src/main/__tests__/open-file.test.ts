@@ -79,7 +79,7 @@ const answerAtOnce = (_url: unknown, respond: (response: unknown) => void) => {
 };
 
 describe('a session window', () => {
-  const directory = fs.realpathSync(
+  const directory = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'open-file-'))
   );
 
@@ -969,7 +969,7 @@ describe('a session window', () => {
         const showMessage = jest
           .spyOn(dialog, 'showMessageBox')
           .mockResolvedValue({ response: 0, checkboxChecked: false });
-        const folder = fs.realpathSync(
+        const folder = fs.realpathSync.native(
           fs.mkdtempSync(path.join(directory, 'chosen-'))
         );
         const name = what === 'a file' ? path.join(folder, 'a.ipynb') : folder;
