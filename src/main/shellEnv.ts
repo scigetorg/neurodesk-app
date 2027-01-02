@@ -27,7 +27,7 @@ export function getFallbackPathEntries(
     '/bin',
     '/usr/sbin',
     '/sbin',
-    path.join(homeDir, '.docker', 'bin')
+    path.posix.join(homeDir, '.docker', 'bin')
   ];
   if (platform === 'darwin') {
     entries.unshift('/opt/homebrew/bin', '/opt/homebrew/sbin');
@@ -178,8 +178,9 @@ export function startShellEnvDiscovery(
 
   // Apply standard fallback entries synchronously (fast, no I/O) so anything
   // launched immediately still sees Homebrew/Docker/system binaries.
+  const delimiter = path.posix.delimiter;
   const fallbacks = getFallbackPathEntries(process.platform);
-  process.env.PATH = mergePathEntries(process.env.PATH, fallbacks);
+  process.env.PATH = mergePathEntries(process.env.PATH, fallbacks, delimiter);
 
   const shellPath =
     process.env.SHELL ||
@@ -188,11 +189,12 @@ export function startShellEnvDiscovery(
   discoveryPromise = probeLoginShellPath(shellPath, timeoutMs)
     .then(shellPathValue => {
       if (shellPathValue) {
-        const existing = (process.env.PATH || '').split(path.delimiter);
-        process.env.PATH = mergePathEntries(shellPathValue, [
-          ...existing,
-          ...fallbacks
-        ]);
+        const existing = (process.env.PATH || '').split(delimiter);
+        process.env.PATH = mergePathEntries(
+          shellPathValue,
+          [...existing, ...fallbacks],
+          delimiter
+        );
         log.debug('Updated PATH from user login shell');
       }
     })

@@ -625,7 +625,7 @@ describe('ending a launch', () => {
       expect(script).toMatch(/^[\0-\x7f]*$/);
       expect(
         script.replace(/%(SCIGET_TEXT_\d+)%/g, (_, name) => env[name])
-      ).toContain(`"${storage}":/neurodesktop-storage`);
+      ).toContain(`"${storage.replace(/\\/g, '//')}":/neurodesktop-storage`);
       const stopped = server.stop();
       finishRemoval();
       await Promise.all([stopped, started]);
@@ -635,31 +635,39 @@ describe('ending a launch', () => {
   });
 
   it('stops only its own TinyRange processes', async () => {
+    const isWin = process.platform === 'win32';
     jest.spyOn(process, 'kill').mockReturnValue(true);
     mockChild.pid = 4242;
-    const server = createServer(EngineType.TinyRange);
-    const started = expect(server.start()).rejects.toThrow(
-      LaunchCancelledError
-    );
-    await settle();
-    await server.stop();
-    await started;
-    expect(server.info.containerName).toBe(
-      getUserScopedContainerName('neurodeskapp')
-    );
-    const commands = ((exec as unknown) as jest.Mock).mock.calls.map(
-      ([command]) => command
-    );
-    expect(commands).not.toContainEqual(
-      expect.stringMatching(/\b(rm -f|ps -q)\b/)
-    );
-    expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(true);
-    mockChild.pid = undefined;
-    expect(engine).toHaveBeenCalledTimes(1);
-    const [command] = engine.mock.calls[0];
-    expect(command).toMatch(/^kill -TERM -- -4242 /);
-    expect(new Set(command.match(/kill -\w+ -- \S+/g))).toEqual(
-      new Set(['TERM', '0', 'KILL'].map(name => `kill -${name} -- -4242`))
-    );
+    try {
+      const server = createServer(EngineType.TinyRange);
+      const started = expect(server.start()).rejects.toThrow(
+        LaunchCancelledError
+      );
+      await settle();
+      await server.stop();
+      await started;
+      expect(server.info.containerName).toBe(
+        getUserScopedContainerName('neurodeskapp')
+      );
+      const commands = ((exec as unknown) as jest.Mock).mock.calls.map(
+        ([command]) => command
+      );
+      expect(commands).not.toContainEqual(
+        expect.stringMatching(/\b(rm -f|ps -q)\b/)
+      );
+      expect((spawn as jest.Mock).mock.calls[0][2].detached).toBe(!isWin);
+      expect(engine).toHaveBeenCalledTimes(1);
+      const [command] = engine.mock.calls[0];
+      if (isWin) {
+        expect(command).toBe('taskkill /PID 4242 /T /F >NUL 2>&1 & ');
+      } else {
+        expect(command).toMatch(/^kill -TERM -- -4242 /);
+        expect(new Set(command.match(/kill -\w+ -- \S+/g))).toEqual(
+          new Set(['TERM', '0', 'KILL'].map(name => `kill -${name} -- -4242`))
+        );
+      }
+    } finally {
+      mockChild.pid = undefined;
+    }
   });
 });

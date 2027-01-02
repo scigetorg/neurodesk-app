@@ -148,21 +148,28 @@ describe('files passed on the command line', () => {
 describe('SessionConfig', () => {
   it('does not guess the folder of a Windows path such as D:name', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'session-drive-'));
-    fs.writeFileSync(path.join(directory, 'D:same.ipynb'), '{}');
-    fs.mkdirSync(path.join(directory, 'd:folder'));
+    const isWin = process.platform === 'win32';
+    const drive = isWin && /^[a-z]:/i.test(directory) ? directory[0] : 'D';
+    const fileArg = `${drive.toUpperCase()}:same.ipynb`;
+    const folderArg = `${drive.toLowerCase()}:folder`;
+    fs.writeFileSync(
+      path.join(directory, isWin ? 'same.ipynb' : fileArg),
+      '{}'
+    );
+    fs.mkdirSync(path.join(directory, isWin ? 'folder' : folderArg));
     const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const choose = (args: any) =>
       SessionConfig.createFromArgs({ $0: '', _: [], cwd: directory, ...args });
     try {
       for (const config of [
-        choose({ _: ['D:same.ipynb'] }),
-        choose({ _: ['D:same.ipynb'], workingDir: directory })
+        choose({ _: [fileArg] }),
+        choose({ _: [fileArg], workingDir: directory })
       ]) {
         expect(config?.filesToOpen).toEqual([]);
-        expect(config?.missing).toEqual(['D:same.ipynb']);
+        expect(config?.missing).toEqual([fileArg]);
       }
-      expect(choose({ workingDir: 'd:folder' })?.missing).toEqual(['d:folder']);
+      expect(choose({ workingDir: folderArg })?.missing).toEqual([folderArg]);
     } finally {
       Object.defineProperty(process, 'platform', original);
       fs.rmSync(directory, { recursive: true });

@@ -243,6 +243,26 @@ describe('a session window', () => {
     const at = (...parts: string[]) => path.join(directory, 'host', ...parts);
     const lab: Record<string, string> = {};
     let showMessage: jest.SpyInstance;
+    const canSymlinkFiles = (() => {
+      if (process.platform !== 'win32') {
+        return true;
+      }
+      const probeTarget = path.join(directory, '.symlink-probe-target');
+      const probeLink = path.join(directory, '.symlink-probe-link');
+      fs.writeFileSync(probeTarget, '');
+      try {
+        fs.symlinkSync(probeTarget, probeLink);
+        return true;
+      } catch (error: any) {
+        if (error?.code === 'EPERM') {
+          return false;
+        }
+        throw error;
+      } finally {
+        fs.rmSync(probeLink, { force: true });
+        fs.rmSync(probeTarget, { force: true });
+      }
+    })();
 
     beforeAll(() => {
       for (const file of [
@@ -261,9 +281,11 @@ describe('a session window', () => {
         ] = file;
       }
       delete lab['other/a.ipynb'];
-      fs.symlinkSync(at('extra/deep'), at('shortcut'));
-      fs.symlinkSync(at('extra/deep/a.ipynb'), at('link.ipynb'));
-      fs.symlinkSync(at('other'), at('hidden'));
+      fs.symlinkSync(at('extra/deep'), at('shortcut'), 'junction');
+      if (canSymlinkFiles) {
+        fs.symlinkSync(at('extra/deep/a.ipynb'), at('link.ipynb'));
+      }
+      fs.symlinkSync(at('other'), at('hidden'), 'junction');
       // The desktop's own home folder.
       lab['a.ipynb'] = 'a file of the desktop';
     });
@@ -352,14 +374,14 @@ describe('a session window', () => {
     });
 
     it('opens the file that was chosen when the storage link changes', async () => {
-      fs.symlinkSync(at('storage'), at('storage-link'));
+      fs.symlinkSync(at('storage'), at('storage-link'), 'junction');
       useFolders(at('storage-link'), '');
       const { server } = await new JupyterServerFactory().createServer({
         workingDirectory: at('storage')
       });
       await server.started;
       fs.unlinkSync(at('storage-link'));
-      fs.symlinkSync(at('extra'), at('storage-link'));
+      fs.symlinkSync(at('extra'), at('storage-link'), 'junction');
       const mounts = server.info.mounts!;
       expect(toJupyterPath(at('extra/a.ipynb'), mounts)).toBeUndefined();
       expect(toJupyterPath(at('storage/a.ipynb'), mounts)).toBe(
@@ -375,12 +397,14 @@ describe('a session window', () => {
         attach(session);
         fs.writeFileSync(at(folder, 'a.ipynb'), '{}');
         const chosen = at(folder, 'a.ipynb');
-        const name = chosen.replace(at('storage'), 'neurodesktop-storage');
+        const name = chosen
+          .replace(at('storage'), 'neurodesktop-storage')
+          .replace(/\\/g, '/');
         const before = lab[name];
         // The engine mounts the folder only after it has the image.
         spawn.mockImplementationOnce(() => {
           fs.renameSync(at(folder), at('moved'));
-          fs.symlinkSync(at('extra'), at(folder));
+          fs.symlinkSync(at('extra'), at(folder), 'junction');
           lab[name] = 'another file';
           return mockChild;
         });
@@ -406,7 +430,7 @@ describe('a session window', () => {
       const show = session._updateContentView;
       session._updateContentView = () => {
         fs.renameSync(at('storage'), at('moved'));
-        fs.symlinkSync(at('extra'), at('storage'));
+        fs.symlinkSync(at('extra'), at('storage'), 'junction');
         show();
       };
       try {
@@ -477,11 +501,10 @@ describe('a session window', () => {
       expect(spawn).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['a linked folder', 'shortcut/a.ipynb', 'extra/deep/a.ipynb'],
-      ['a link to the file', 'link.ipynb', 'extra/deep/a.ipynb'],
-      ['a linked folder that is not visible', 'hidden/a.ipynb', undefined]
-    ])('follows %s', async (_how, file, expected) => {
+    const expectFollows = async (
+      file: string,
+      expected: string | undefined
+    ) => {
       // The home folder is also the storage folder, with a file of that name.
       useFolders(at('storage'), at('extra'));
       jest.spyOn(utils, 'getUserHomeDir').mockReturnValue(at('storage'));
@@ -494,6 +517,17 @@ describe('a session window', () => {
       );
       expect(opened).toEqual(expected ? [expected] : []);
       expect(showMessage).toHaveBeenCalledTimes(expected ? 0 : 1);
+    };
+
+    it.each([
+      ['a linked folder', 'shortcut/a.ipynb', 'extra/deep/a.ipynb'],
+      ['a linked folder that is not visible', 'hidden/a.ipynb', undefined]
+    ])('follows %s', async (_how, file, expected) => {
+      await expectFollows(file, expected);
+    });
+
+    (canSymlinkFiles ? it : it.skip)('follows a link to the file', async () => {
+      await expectFollows('link.ipynb', 'extra/deep/a.ipynb');
     });
 
     it('does not look elsewhere for a saved file whose folder is gone', () => {
